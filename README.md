@@ -43,6 +43,50 @@ Supported Operating System:
 
 ## Building from source
 
+### Local Windows release build
+
+Use 64-bit PowerShell 7 on Windows x64 with a configured Delphi IDE and the
+Windows 32-bit VCL tools. The automated build has been tested with Delphi 13
+Community Edition using the English IDE. From the repository root run
+
+```powershell
+.\scripts\Build-All.ps1
+```
+
+This prepares the pinned distribution dependencies and w64devkit, builds both
+Win32 Release applications in an isolated copy, builds and tests the C++ helpers,
+and compiles the NSIS installer without a bundled compiler or fonts. It extracts
+the package to verify its contents without running setup. The installer and
+SHA-256 checksum go under `build/installers/`. The unpacked applications and
+runtime assets are in `build/delphi/Win32/Release/`.
+
+Use `-Offline` to reuse locally installed tools and cached archives. Use
+`-BdsRoot` to select a Delphi installation. The build checks the VCL styles for
+both projects and does not accept licenses or install missing styles. Run
+`./scripts/Install-Dependencies.ps1 -Project All -CheckOnly` to diagnose missing
+styles. The resource checks in that command refer to the source tree. AutoBuild
+compiles its own copy of those resources.
+
+To run individual steps after preparing the dependencies, use
+
+```powershell
+.\scripts\Build-Delphi.ps1 -Project Packman
+.\scripts\Build-Delphi.ps1 -Project DevCpp
+.\scripts\Build-Installer.ps1
+.\scripts\Build-Installer.ps1 -CheckOnly
+```
+
+Dev-C++ and Packman share a source hash. Changing any Delphi build input for
+either project invalidates both builds. After such a change or a manual build
+in Delphi, run `.\scripts\Build-Delphi.ps1` without `-Project` to rebuild both
+applications before packaging. Build logs are in `build/delphi/logs/`.
+
+`Build-Installer.ps1` checks the source and output hashes recorded by the
+scripted builds. Use `-CheckOnly` to validate existing inputs without
+downloading, rebuilding or packaging anything.
+
+### Manual Delphi build
+
 To build the Dev-C++ IDE, use Delphi 10.4 or later with Win32 support. From the repository root, run these commands in Windows PowerShell 5.1 or PowerShell 7.
 
 ```powershell
@@ -193,6 +237,7 @@ pass, it uploads only the two helpers as `devcpp-helpers-win32`.
 
 ### Added
 
+- [Build-All.ps1](scripts/Build-All.ps1) automates the Win32 release build, tests the C++ helpers, verifies the contents of the NSIS installer and writes a SHA-256 checksum.
 - The [PowerShell dependency script](scripts/Install-Dependencies.ps1) detects Delphi, checks the project's VCL styles, and compiles resources with the Borland Resource Compiler (`brcc32.exe`). Use `-CheckOnly` for a read-only check.
 
 ### Changed
@@ -203,6 +248,7 @@ pass, it uploads only the two helpers as `devcpp-helpers-win32`.
 
 ### Removed
 
+- Removed the prebuilt `Source/Packman.exe` from version control. The release build compiles Packman from source and includes it in the installer.
 - The build no longer requires the Material Patterns Blue package from GetIt. Delphi includes `Light.vsf`.
 
 ## Previous releases

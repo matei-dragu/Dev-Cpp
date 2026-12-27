@@ -14,8 +14,8 @@ directory containing Styles.
 Checking and preparing dependencies
 -----------------------------------
 
-Check the styles listed in Source\devcpp.dproj and the three compiled
-resources without changing any files.
+By default, the script checks only Dev-C++. To check its eight VCL styles
+and three compiled resources without changing any files, run
 
     .\scripts\Install-Dependencies.ps1 -CheckOnly
 
@@ -29,10 +29,21 @@ Icons.rc and VCL\vcl-styles-utils\Common\AwesomeFont.RC under Source.
 The build embeds the resulting .res files in devcpp.exe. If brcc32.exe
 produces an empty resource, try a shorter checkout path.
 
+The complete build includes Packman and requires 12 distinct VCL styles
+and four compiled resources. Packman adds Windows10Blue.vsf,
+Windows10Dark.vsf, Windows10Green.vsf, Windows10Purple.vsf and
+Source\Tools\Packman\PackmanIcons.res. To check both projects, run
+
+    .\scripts\Install-Dependencies.ps1 -Project All -CheckOnly
+
+This checks resources in the source tree. Build-All.ps1 compiles them in
+an isolated copy, so a successful build can still leave these files
+missing from the source tree.
+
 VCL styles and GetIt
 --------------------
 
-The project requires eight .vsf files under $(BDSCOMMONDIR)\Styles.
+Dev-C++ requires eight .vsf files under $(BDSCOMMONDIR)\Styles.
 Delphi 13 Community Edition includes Glossy.vsf, Light.vsf, Windows10.vsf
 and Windows10SlateGray.vsf. The other four are available through GetIt.
 
@@ -84,7 +95,14 @@ Building in Delphi
 		Source\VCL\SVGIconImageList\Packages\D10_4\SVGIconImageListGroupPackages.groupproj
 
 	2) Open Source\devcpp.dproj. Select Win32 and Release, then choose
-	   Project > Build devcpp. The IDE writes devcpp.exe to the repository root.
+	   Project > Build devcpp. The IDE writes devcpp.exe and devcpp.map to
+	   build\delphi\Win32\Release under the repository root. Debug builds
+	   use build\delphi\Win32\Debug. Packman uses the same output folders.
+
+	   To build both applications and stage runtime assets from PowerShell 7,
+	   run .\scripts\Build-Delphi.ps1. Use .\scripts\Build-All.ps1 to build
+	   the helpers and verified installer as well. See the root README for
+	   prerequisites and packaging instructions.
 
 	3) It is advisable to run CleanSource.bat before committing work, when you
 	   get errors complaining about old versions of code or when you want to 
@@ -99,8 +117,8 @@ PowerShell from the repository root on Windows x64.
     .\scripts\Build-Helpers.ps1
 
 The script writes ConsolePauser.exe and devcppPortable.exe to
-build\helpers\Win32. The setup scripts expect both files alongside
-devcpp.exe and the separately built Packman.exe.
+build\helpers\Win32. Build-Installer.ps1 stages both beside devcpp.exe and
+Packman.exe for the installer and the unpacked Win32 Release directory.
 
 	1) ConsolePauser.exe. This needs to be put in the root directory next to
 	   devcpp.exe. This executable is launched by devcpp.exe when a console 

@@ -1,7 +1,11 @@
 #requires -Version 5.1
 <#
 .SYNOPSIS
-Checks or prepares VCL styles and compiled resources for Source\devcpp.dproj.
+Checks or prepares VCL styles and compiled resources for the Delphi projects.
+.PARAMETER Project
+Check DevCpp (the default), Packman, or both projects.
+.PARAMETER PassThru
+Return the selected Delphi installation path on success.
 .PARAMETER CheckOnly
 Report missing styles and missing or stale resources without changing anything.
 .PARAMETER AcceptLicenses
@@ -19,7 +23,9 @@ param(
     [switch]$CheckOnly,
     [switch]$AcceptLicenses,
     [string]$BdsRoot,
-    [string]$BdsCommonDir
+    [string]$BdsCommonDir,
+    [ValidateSet('DevCpp', 'Packman', 'All')][string]$Project = 'DevCpp',
+    [switch]$PassThru
 )
 
 Set-StrictMode -Version 3.0
@@ -52,10 +58,10 @@ function Find-DelphiRoot {
     throw 'Delphi was not found. Specify -BdsRoot or start a RAD Studio command prompt.'
 }
 
-function Get-ProjectStyles {
-    [xml]$project = Get-Content -LiteralPath "$source\devcpp.dproj" -Raw
-    $nodes = $project.SelectNodes("//*[local-name()='Custom_Styles']")
-    if (!$nodes.Count) { throw 'Missing Custom_Styles in devcpp.dproj.' }
+function Get-ProjectStyles([string]$Path) {
+    [xml]$definition = Get-Content -LiteralPath "$source\$Path" -Raw
+    $nodes = $definition.SelectNodes("//*[local-name()='Custom_Styles']")
+    if (!$nodes.Count) { throw "Missing Custom_Styles in $Path." }
 
     foreach ($node in $nodes) {
         foreach ($entry in $node.InnerText.Split(';')) {
@@ -109,7 +115,7 @@ function Update-Resource([string]$RelativePath) {
     $rc = Get-Item -LiteralPath "$source\$RelativePath"
     $output = [IO.Path]::ChangeExtension($rc.FullName, '.res')
     $latest = $rc.LastWriteTimeUtc
-    # Include external assets referenced by these three resource scripts.
+    # Include external assets referenced by the resource scripts.
     foreach ($line in Get-Content -LiteralPath $rc.FullName) {
         if ($line -match '^\s*\S+\s+(?:ICON|RT_MANIFEST|lng|RCDATA)\s+(.+?)\s*$') {
             $asset = Get-Item -LiteralPath (Join-Path $rc.DirectoryName $Matches[1].Trim('"'))
@@ -131,7 +137,7 @@ function Update-Resource([string]$RelativePath) {
     $tempFile = Join-Path $rc.DirectoryName $tempName
     Push-Location -LiteralPath $rc.DirectoryName
     try {
-        & "$BdsRoot\bin\brcc32.exe" "-fo$tempName" $rc.Name
+        & "$BdsRoot\bin\brcc32.exe" "-fo$tempName" $rc.Name | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "brcc32 failed for $RelativePath (exit $LASTEXITCODE)." }
         if (!(Test-Path -LiteralPath $tempFile -PathType Leaf) -or
             (Get-Item -LiteralPath $tempFile).Length -le 32) {
@@ -162,8 +168,18 @@ try {
         $BdsCommonDir = [Environment]::ExpandEnvironmentVariables($Matches[1].Trim().Trim('"'))
     }
     $BdsCommonDir = (Get-Item -LiteralPath $BdsCommonDir).FullName
-    $styles = @(Get-ProjectStyles | Sort-Object -Unique)
-    if (!$styles.Count) { throw 'No VCL styles found in devcpp.dproj.' }
+    $resources = @('VCL\vcl-styles-utils\Common\AwesomeFont.RC')
+    $styles = @()
+    if ($Project -ne 'Packman') {
+        $styles += Get-ProjectStyles 'devcpp.dproj'
+        $resources += 'DefaultFiles.rc', 'Icons.rc'
+    }
+    if ($Project -ne 'DevCpp') {
+        $styles += Get-ProjectStyles 'Tools\Packman\Packman.dproj'
+        $resources += 'Tools\Packman\PackmanIcons.rc'
+    }
+    $styles = @($styles | Sort-Object -Unique)
+    if (!$styles.Count) { throw 'No VCL styles found.' }
     $ide = Get-Item -LiteralPath "$BdsRoot\bin\bds.exe" -ErrorAction SilentlyContinue
     if ($ide) { Write-Host "RAD Studio version   $($ide.VersionInfo.ProductVersion)" }
     Write-Host "Delphi installation  $BdsRoot"
@@ -196,7 +212,7 @@ foreach ($file in $styles) {
     }
 }
 
-foreach ($rcFile in 'DefaultFiles.rc', 'Icons.rc', 'VCL\vcl-styles-utils\Common\AwesomeFont.RC') {
+foreach ($rcFile in $resources) {
     try {
         Update-Resource $rcFile
     } catch {
@@ -209,5 +225,6 @@ if ($failures) {
     Write-Warning "Unresolved dependencies: $failures"
     exit 1
 }
-Write-Host "Ready: $($styles.Count) VCL styles and 3 resources."
+Write-Host "Ready: $($styles.Count) VCL styles and $($resources.Count) resources."
+if ($PassThru) { $BdsRoot }
 exit 0

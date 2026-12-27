@@ -3,7 +3,7 @@
         <ProjectGuid>{0B6930FF-C1A8-45A0-B448-2D23D500E0F7}</ProjectGuid>
         <MainSource>devcpp.dpr</MainSource>
         <Base>True</Base>
-        <Config Condition="'$(Config)'==''">Debug</Config>
+        <Config Condition="'$(Config)'==''">Release</Config>
         <TargetedPlatforms>1</TargetedPlatforms>
         <AppType>Application</AppType>
         <FrameworkType>VCL</FrameworkType>
@@ -59,8 +59,8 @@
         <DCC_MapFile>3</DCC_MapFile>
         <DCC_MinStackSize>32768</DCC_MinStackSize>
         <DCC_MaxStackSize>8388608</DCC_MaxStackSize>
-        <DCC_ExeOutput>..</DCC_ExeOutput>
-        <DCC_DcuOutput>Units</DCC_DcuOutput>
+        <DCC_ExeOutput>..\build\delphi\$(Platform)\$(Config)</DCC_ExeOutput>
+        <DCC_DcuOutput>..\build\delphi\$(Platform)\$(Config)\Units\devcpp</DCC_DcuOutput>
         <DCC_UnitSearchPath>VCL\SVGIconImageList\Svg;VCL\SVGIconImageList\Source;VCL\ClassBrowsing;VCL\devFileMonitor;VCL\devShortcuts;VCL\CompOptionsList;VCL\SynEdit\Source;VCL\vcl-styles-utils\Common;VCL\DDetours\Source;$(DCC_UnitSearchPath)</DCC_UnitSearchPath>
         <DebugSourcePath>C:\Program Files (x86)\Dev-Cpp\Source\VCL\SynEdit\Source\;C:\Program Files (x86)\Dev-Cpp\Source\VCL\ClassBrowsing\;$(DebugSourcePath)</DebugSourcePath>
         <DCC_UsePackage>vcl;rtl;vclactnband;vclx;vcldb;dbrtl;dbexpress;vclie;xmlrtl;inet;inetdbbde;inetdbxpress;dsnap;VclSmp;dbxcds;soaprtl;vclshlctrls;SynEdit_R7;$(DCC_UsePackage)</DCC_UsePackage>
@@ -114,7 +114,6 @@
     <PropertyGroup Condition="'$(Cfg_2_Win32)'!=''">
         <AppEnableRuntimeThemes>true</AppEnableRuntimeThemes>
         <AppDPIAwarenessMode>PerMonitorV2</AppDPIAwarenessMode>
-        <DCC_ExeOutput>C:\Dev-Cpp\</DCC_ExeOutput>
         <VerInfo_MinorVer>2</VerInfo_MinorVer>
         <VerInfo_Keys>CompanyName=Embarcadero;FileDescription=$(MSBuildProjectName);FileVersion=6.3.0.0;InternalName=Devcpp;LegalCopyright=;LegalTrademarks=;OriginalFilename=Embarcadero Devcpp;ProductName=$(MSBuildProjectName);ProductVersion=6.3.0.0;Comments=;ProgramID=com.embarcadero.$(MSBuildProjectName)</VerInfo_Keys>
         <Icon_MainIcon>..\devcpp.ico</Icon_MainIcon>
@@ -307,7 +306,7 @@
                 <Platform value="Win64">False</Platform>
             </Platforms>
             <Deployment Version="3">
-                <DeployFile LocalName="C:\Dev-Cpp\devcpp.exe" Configuration="Debug" Class="ProjectOutput">
+                <DeployFile LocalName="..\build\delphi\Win32\Debug\devcpp.exe" Configuration="Debug" Class="ProjectOutput">
                     <Platform Name="Win32">
                         <RemoteName>devcpp.exe</RemoteName>
                         <Overwrite>true</Overwrite>
