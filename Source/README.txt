@@ -84,7 +84,14 @@ Building in Delphi
 		Source\VCL\SVGIconImageList\Packages\D10_4\SVGIconImageListGroupPackages.groupproj
 
 	2) Open Source\devcpp.dproj. Select Win32 and Release, then choose
-	   Project > Build devcpp. The IDE writes devcpp.exe to the repository root.
+	   Project > Build devcpp. The IDE writes devcpp.exe and devcpp.map to
+	   build\delphi\Win32\Release under the repository root. Debug builds
+	   use build\delphi\Win32\Debug. Packman uses the same output folders.
+
+	   To build both applications and stage runtime assets from PowerShell 7,
+	   run .\scripts\Build-Delphi.ps1. Use .\scripts\Build-All.ps1 to build
+	   the helpers and verified installer as well. See the root README for
+	   prerequisites and packaging instructions.
 
 	3) It is advisable to run CleanSource.bat before committing work, when you
 	   get errors complaining about old versions of code or when you want to 
@@ -99,8 +106,8 @@ PowerShell from the repository root on Windows x64.
     .\scripts\Build-Helpers.ps1
 
 The script writes ConsolePauser.exe and devcppPortable.exe to
-build\helpers\Win32. The setup scripts expect both files alongside
-devcpp.exe and the separately built Packman.exe.
+build\helpers\Win32. Build-Installer.ps1 stages both beside devcpp.exe and
+Packman.exe for the installer and the unpacked Win32 Release directory.
 
 	1) ConsolePauser.exe. This needs to be put in the root directory next to
 	   devcpp.exe. This executable is launched by devcpp.exe when a console 

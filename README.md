@@ -43,6 +43,47 @@ Supported Operating System:
 
 ## Building from source
 
+### Local Windows release build
+
+Use 64-bit PowerShell 7 on Windows x64 with a configured Delphi IDE and the
+Windows 32-bit VCL tools. The automated build has been tested with Delphi 13
+Community Edition using the English IDE. From the repository root run
+
+```powershell
+.\scripts\Build-All.ps1
+```
+
+This prepares the pinned distribution dependencies and w64devkit, builds both
+Win32 Release applications in an isolated copy, builds and tests the C++ helpers,
+and compiles the NSIS installer without a bundled compiler or fonts. It extracts
+the package to verify its contents without running setup. The installer and
+SHA-256 checksum go under `build/installers/`. The unpacked applications and
+runtime assets are in `build/delphi/Win32/Release/`.
+
+Use `-Offline` to reuse locally installed tools and cached archives. Use
+`-BdsRoot` to select a Delphi installation. The build checks the VCL styles for
+both projects and does not accept licenses or install missing styles. Run
+`./scripts/Install-Dependencies.ps1 -Project All -CheckOnly` to diagnose missing
+styles. The resource checks in that command refer to the source tree. AutoBuild
+compiles its own copy of those resources.
+
+To run individual steps after preparing the dependencies, use
+
+```powershell
+.\scripts\Build-Delphi.ps1 -Project Packman
+.\scripts\Build-Delphi.ps1 -Project DevCpp
+.\scripts\Build-Installer.ps1
+.\scripts\Build-Installer.ps1 -CheckOnly
+```
+
+Omit `-Project` to rebuild both applications. Delphi writes its build logs under
+`build/delphi/logs/`. The installer script checks the source and output hashes
+recorded by the scripted builds before packaging. Rebuild both applications after
+changing shared sources or manually rebuilding in Delphi. `-CheckOnly` validates
+existing inputs without downloading, rebuilding or packaging anything.
+
+### Manual Delphi build
+
 To build the Dev-C++ IDE, use Delphi 10.4 or later with Win32 support. From the repository root, run these commands in Windows PowerShell 5.1 or PowerShell 7.
 
 ```powershell

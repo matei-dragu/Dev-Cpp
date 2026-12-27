@@ -26,20 +26,12 @@ if ($RunInstaller) {
 
 $repo = Split-Path -Parent $PSScriptRoot
 $build = Join-Path $repo 'build'
-$scriptName = 'devcppnocompilerNoFonts.nsi'
-$assets = 'Lang', 'Templates', 'Help', 'Icons', 'AStyle'
-$files = 'devcpp.ico', 'devcpp.exe.manifest', 'COPYING.txt', 'NEWS.txt'
-$helpers = 'ConsolePauser.exe', 'devcppPortable.exe'
+Import-Module "$PSScriptRoot\WindowsBuild.psm1" -Scope Local -Force
+$layout = Get-InstallerLayout
+$scriptName = $layout.Script
 
 function New-TestInstaller {
-    foreach ($name in @($scriptName) + $files + $assets) {
-        Copy-Item -LiteralPath (Join-Path $repo $name) -Destination $stage -Recurse
-    }
-    $null = New-Item -ItemType Directory -Path (Join-Path $stage 'installer')
-    Copy-Item -LiteralPath (Join-Path $repo 'installer/Uninstall.nsh') -Destination (Join-Path $stage 'installer')
-    foreach ($name in $helpers) {
-        Copy-Item -LiteralPath (Join-Path $build "helpers/Win32/$name") -Destination $stage
-    }
+    Copy-InstallerInputs $stage $layout
 
     # Never package local Delphi output or write stand-ins into the checkout.
     $probe = Join-Path $stage 'HelperProbe.exe'
@@ -57,12 +49,9 @@ function New-TestInstaller {
         [IO.File]::WriteAllText((Join-Path $stage "$name.map"), "Test fixture for $name")
     }
 
-    & $makeNsis /V2 (Join-Path $stage $scriptName) | Out-Host
-    if ($LASTEXITCODE -ne 0) { throw "NSIS compilation failed with exit code $LASTEXITCODE." }
-    $packages = @(Get-ChildItem -LiteralPath $stage -File -Filter '*_Setup.exe')
-    if ($packages.Count -ne 1 -or !$packages[0].Length) { throw 'Expected one non-empty test installer.' }
+    $package = Invoke-InstallerCompiler $stage $scriptName $makeNsis
     Write-Host "[OK] Compiled $scriptName with the Win32 helpers and test fixtures."
-    return $packages[0].FullName
+    return $package
 }
 
 function Invoke-Setup([string]$Path, [string]$Arguments) {
@@ -211,19 +200,9 @@ try {
     $definition = Get-Content -LiteralPath (Join-Path $stage $scriptName) -Raw
     if ($definition -notmatch '(?m)^!define\s+DEVCPP_VERSION\s+"([^"]+)"') { throw 'Missing installer version.' }
     $version = $Matches[1]
-    $payload = $files + $helpers + @('devcpp.exe', 'devcpp.map', 'Packman.exe', 'Packman.map')
-    foreach ($folder in $assets) {
-        $items = @(Get-ChildItem -LiteralPath (Join-Path $stage $folder) -File -Recurse)
-        if (!$items.Count) { throw "Empty asset folder $folder." }
-        $payload += $items | ForEach-Object { [IO.Path]::GetRelativePath($stage, $_.FullName) }
-    }
+    $payload = @(Get-InstallerPayload $stage $layout)
     if ($RunInstaller) { Test-InstallerLifecycle }
     else { Write-Host '[OK] Compile-only check completed without running the installer.' }
 } finally {
-    $resolved = (Resolve-Path -LiteralPath $stage).ProviderPath
-    if ((Split-Path -Parent $resolved) -ne $parent -or
-        (Get-Item -LiteralPath $resolved).Attributes.HasFlag([IO.FileAttributes]::ReparsePoint)) {
-        throw "Unexpected test directory $resolved."
-    }
-    Remove-Item -LiteralPath $resolved -Recurse -Force
+    Remove-BuildStage $stage $parent
 }
