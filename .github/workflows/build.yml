@@ -60,6 +60,14 @@ jobs:
         id: helpers
         run: ./scripts/Build-Helpers.ps1
 
+      - name: Validate Win32 executables
+        id: validate_helpers
+        run: ./scripts/Test-Helpers.ps1 -StaticOnly
+
+      - name: Run Win32 helper smoke tests
+        id: smoke_helpers
+        run: ./scripts/Test-Helpers.ps1 -RuntimeOnly
+
       - name: Upload Win32 helpers
         id: upload
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -87,6 +95,8 @@ jobs:
             '| Verify w64devkit | ${{ steps.check_toolchain.outcome }} |'
             '| Verify executable versions | ${{ steps.tools.outcome }} |'
             '| Build Win32 C++ helpers | ${{ steps.helpers.outcome }} |'
+            '| Validate Win32 executables | ${{ steps.validate_helpers.outcome }} |'
+            '| Run Win32 helper smoke tests | ${{ steps.smoke_helpers.outcome }} |'
             '| Upload Win32 helpers | ${{ steps.upload.outcome }} |'
             if ($env:VERSIONS) {
               ''
