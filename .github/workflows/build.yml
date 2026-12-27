@@ -1,8 +1,8 @@
-name: Build environment
+name: Windows build
 
 on:
   push:
-    branches: [build-pipeline-001, master]
+    branches: ['build-pipeline-*', master]
   pull_request:
     branches: [master]
   workflow_dispatch:
@@ -56,13 +56,27 @@ jobs:
           $versions | Format-Table -AutoSize
           "versions=$($versions | ConvertTo-Json -Compress)" >> $env:GITHUB_OUTPUT
 
+      - name: Build Win32 C++ helpers
+        id: helpers
+        run: ./scripts/Build-Helpers.ps1
+
+      - name: Upload Win32 helpers
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: devcpp-helpers-win32
+          path: |
+            build/helpers/Win32/ConsolePauser.exe
+            build/helpers/Win32/devcppPortable.exe
+          if-no-files-found: error
+
       - name: Generate build summary
         if: always()
         env:
           VERSIONS: ${{ steps.tools.outputs.versions }}
         run: |
           @(
-            '## Windows build environment'
+            '## Windows build'
             "$($PSVersionTable.OS) ($env:RUNNER_ARCH), PowerShell $($PSVersionTable.PSVersion)"
             ''
             '| Check | Result |'
@@ -72,6 +86,8 @@ jobs:
             '| Verify distribution dependencies | ${{ steps.check_distribution.outcome }} |'
             '| Verify w64devkit | ${{ steps.check_toolchain.outcome }} |'
             '| Verify executable versions | ${{ steps.tools.outcome }} |'
+            '| Build Win32 C++ helpers | ${{ steps.helpers.outcome }} |'
+            '| Upload Win32 helpers | ${{ steps.upload.outcome }} |'
             if ($env:VERSIONS) {
               ''
               '| Dependency | Version |'

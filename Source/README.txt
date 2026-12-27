@@ -92,11 +92,15 @@ Building in Delphi
 
 2. Compiling associated tools
 
-There are a couple of executables that need to be compiled and/or put in the
-right folder when building a full release. The source code of these files can be
-found in the Source\Tools subfolder. Precompiled versions are available in the
-Tools folder in the SourceForge repository. These three associated are required
-to be present by the setup scripts:
+To build the two Win32 C++ helpers from source, run these commands in
+PowerShell from the repository root on Windows x64.
+
+    .\scripts\Install-Toolchains.ps1 -Toolchain w64devkit
+    .\scripts\Build-Helpers.ps1
+
+The script writes ConsolePauser.exe and devcppPortable.exe to
+build\helpers\Win32. The setup scripts expect both files alongside
+devcpp.exe and the separately built Packman.exe.
 
 	1) ConsolePauser.exe. This needs to be put in the root directory next to
 	   devcpp.exe. This executable is launched by devcpp.exe when a console 
@@ -111,9 +115,8 @@ to be present by the setup scripts:
 	   %APPDATA%\Dev-Cpp. This file can be compiled using
 	   Source\Tools\DevCppPortable\DevCppPortable.dev
 	   
-	3) Packman.exe (legacy). This file is launched by the menu item located at
-	   Tools >> Package Manager and provides .pak plugin support. This file has
-	   not been touched since like 2005 so do what you wish with it.
+	3) Packman.exe provides .pak plugin support through Tools >> Package Manager.
+	   Build Source\Tools\Packman\Packman.dproj in Delphi using Win32 Release.
 	   
 3. Other tools
 
