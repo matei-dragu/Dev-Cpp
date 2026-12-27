@@ -228,6 +228,35 @@ TDM-GCC also requires `tar.exe` to extract its component archives.
 PowerShell 7 on Linux and macOS has extraction packages configured for x64 and ARM64 and
 requires `tar` with XZ and LZMA support. All compiler packages currently target Windows.
 
+### Testing compiler toolchains
+
+Use 64-bit PowerShell 7 on Windows. Install the selected toolchains once, then
+run [Test-Toolchains.ps1](scripts/Test-Toolchains.ps1) offline. These tests
+require no Delphi installation.
+
+```powershell
+.\scripts\Install-Toolchains.ps1 -Toolchain w64devkit
+.\scripts\Test-Toolchains.ps1 -Toolchain w64devkit
+
+# To test all enabled distributions instead
+.\scripts\Install-Toolchains.ps1 -All
+.\scripts\Test-Toolchains.ps1 -All
+```
+
+The test defaults to w64devkit. Use `-Toolchain w64devkit,winlibs` to select
+multiple distributions. Each must pass `-CheckOnly` before its tools run.
+For each target in [toolchains.yaml](installer/toolchains.yaml), the script
+builds a [sample project](scripts/tests/toolchain) with GNU Make, GCC, G++
+and windres. It checks the executable architecture, runs both programs with
+only the Windows system directory on PATH and checks their output, including
+a string loaded from the compiled resource. GDB must hit a C++ breakpoint,
+read the expected argument and continue to a normal exit.
+
+The script removes its temporary projects under `build/` and returns a
+nonzero exit code if any check fails. The [Windows workflow](.github/workflows/build.yml)
+tests w64devkit before building the helpers. WinLibs, MinGW-Builds and TDM-GCC
+run in separate parallel jobs so each reports its own result.
+
 ### Building the Windows helpers
 
 From the repository root on Windows x64, run
@@ -293,6 +322,7 @@ pass, it uploads only the two helpers as `devcpp-helpers-win32`.
 
 ### Added
 
+- [Compiler tests](scripts/Test-Toolchains.ps1) verify x86 and x64 builds, Windows resources and GDB breakpoints locally and in GitHub Actions.
 - [Release metadata](installer/release.yaml) drives application and installer versions. All five installer variants have distinct filenames.
 - [Build-All.ps1](scripts/Build-All.ps1) automates the Win32 release build, tests the C++ helpers, verifies the contents of the NSIS installer and writes a SHA-256 checksum.
 - The [PowerShell dependency script](scripts/Install-Dependencies.ps1) detects Delphi, checks the project's VCL styles, and compiles resources with the Borland Resource Compiler (`brcc32.exe`). Use `-CheckOnly` for a read-only check.

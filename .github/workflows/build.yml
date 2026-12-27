@@ -55,9 +55,9 @@ jobs:
         id: check_distribution
         run: ./scripts/Install-DistributionDependencies.ps1 -CheckOnly
 
-      - name: Verify w64devkit
+      - name: Verify w64devkit and test x86 and x64 targets
         id: check_toolchain
-        run: ./scripts/Install-Toolchains.ps1 -Toolchain w64devkit -CheckOnly
+        run: ./scripts/Test-Toolchains.ps1 -Toolchain w64devkit
 
       - name: Verify executable versions
         id: tools
@@ -110,7 +110,7 @@ jobs:
             '| Validate release metadata | ${{ steps.release.outcome }} |'
             '| Install w64devkit | ${{ steps.toolchain.outcome }} |'
             '| Verify distribution dependencies | ${{ steps.check_distribution.outcome }} |'
-            '| Verify w64devkit | ${{ steps.check_toolchain.outcome }} |'
+            '| Verify w64devkit and test x86 and x64 targets | ${{ steps.check_toolchain.outcome }} |'
             '| Verify executable versions | ${{ steps.tools.outcome }} |'
             '| Build Win32 C++ helpers | ${{ steps.helpers.outcome }} |'
             '| Validate Win32 executables | ${{ steps.validate_helpers.outcome }} |'
@@ -126,3 +126,29 @@ jobs:
               }
             }
           ) >> $env:GITHUB_STEP_SUMMARY
+
+  # The Windows build already installs and tests w64devkit.
+  toolchains:
+    name: ${{ matrix.toolchain }} (x86 and x64)
+    runs-on: windows-2022
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: [winlibs, mingw-builds, tdm-gcc]
+    env:
+      TOOLCHAIN: ${{ matrix.toolchain }}
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install pinned compiler
+        run: ./scripts/Install-Toolchains.ps1 -Toolchain $env:TOOLCHAIN
+
+      - name: Verify compiler and test x86 and x64 targets
+        run: ./scripts/Test-Toolchains.ps1 -Toolchain $env:TOOLCHAIN
