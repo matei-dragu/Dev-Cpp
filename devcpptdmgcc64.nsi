@@ -379,19 +379,6 @@ Function BackupAssoc
   
 FunctionEnd
 
-;restore file association
-Function un.RestoreAssoc
-  ;$0 is an extension - for example ".dev"
-
-  DeleteRegKey HKCR "$0"
-  ReadRegStr $1 HKLM "${DEVCPP_UNINSTALL_KEY}\Backup" "$0"
-  StrCmp $1 "" no_backup
-    WriteRegStr HKCR "$0" "" "$1"
-    Call un.RefreshShellIcons
-  no_backup:
-  
-FunctionEnd
-
 ;http://nsis.sourceforge.net/archive/viewpage.php?pageid=202
 ;After changing file associations, you can call this macro to refresh the shell immediatly. 
 ;It calls the shell32 function SHChangeNotify. This will force windows to reload your changes from the registry.
