@@ -61,6 +61,22 @@ If the script reports missing VCL styles, install them in Delphi's GetIt Package
 
 Run the script again with `-CheckOnly`. Once it reports that all dependencies are ready, open [Source/devcpp.dproj](Source/devcpp.dproj) in Delphi, select **Win32** and **Release**, and build the project. See the [build guide](Source/README.txt) for the package list, form designer setup, and GetIt troubleshooting.
 
+## Distribution tooling
+
+Only distribution scripts that read YAML need the parser. Import [DistributionYaml.psm1](scripts/DistributionYaml.psm1)
+and call `Read-DistributionYaml -Path <file>` with a UTF-8 file containing one YAML mapping.
+On first use, PowerShellGet saves the pinned version of `powershell-yaml` from PSGallery
+under `build\dependencies\` in this checkout. Subsequent reads work offline.
+
+To prepare the cache ahead of time or verify it without downloading anything, run these commands from the repository root.
+
+```powershell
+.\scripts\Install-DistributionDependencies.ps1
+.\scripts\Install-DistributionDependencies.ps1 -CheckOnly
+```
+
+If Windows PowerShell 5.1 prompts for a NuGet provider, you can prepare the cache with PowerShell 7 and use it from either shell.
+
 # Dev C++ Release Notes
 
 ## Version 7.x (unreleased)
