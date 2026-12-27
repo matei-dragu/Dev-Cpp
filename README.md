@@ -138,6 +138,7 @@ From the repository root on Windows x64, run
 ```powershell
 .\scripts\Install-Toolchains.ps1 -Toolchain w64devkit
 .\scripts\Build-Helpers.ps1
+.\scripts\Test-Helpers.ps1
 ```
 
 The build checks the local toolchain and produces two 32-bit executables in
@@ -145,8 +146,23 @@ The build checks the local toolchain and produces two 32-bit executables in
 exits. `devcppPortable.exe` launches the IDE with a local configuration directory.
 Place both beside `devcpp.exe` to use them. Building the helpers requires no Delphi installation.
 
-The **Windows build** workflow runs the same script and uploads both files as
-the `devcpp-helpers-win32` artifact on successful builds.
+[Test-Helpers.ps1](scripts/Test-Helpers.ps1) runs both checks by default. To reproduce
+the two [Windows build](.github/workflows/build.yml) steps separately, run
+
+```powershell
+.\scripts\Test-Helpers.ps1 -StaticOnly
+.\scripts\Test-Helpers.ps1 -RuntimeOnly
+```
+
+The static check uses w64devkit's `objdump` to verify the x86 executables, console
+and GUI subsystems, DLL imports and portable launcher icon. The smoke tests compile
+`HelperProbe.exe` in a temporary directory under `build/` to check argument forwarding,
+exit reporting and missing programs. Only the portable launcher test copies the probe
+to `devcpp.exe`, the filename the launcher expects, to verify its configuration path.
+The tests remove the temporary directory afterward.
+
+GitHub Actions reports both checks in the build summary and uploads only the two
+helpers as `devcpp-helpers-win32` after both checks pass.
 
 # Dev C++ Release Notes
 
