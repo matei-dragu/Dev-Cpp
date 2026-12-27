@@ -3,7 +3,7 @@ object LangForm: TLangForm
   Top = 516
   BorderIcons = []
   BorderStyle = bsDialog
-  Caption = 'Embarcadero Dev-C++ first time configuration'
+  Caption = 'First time configuration'
   ClientHeight = 320
   ClientWidth = 560
   Color = clWindow
@@ -92,10 +92,7 @@ object LangForm: TLangForm
       Width = 273
       Height = 73
       AutoSize = False
-      Caption = 
-        'If you need help using Embarcadero Dev-C++, please refer to the ' +
-        'Embarcadero Dev-C++ help file in the Help menu or send the devel' +
-        'oper a message (he doesn'#39't mind!).'
+      Caption = ''
       WordWrap = True
     end
     object Finish3: TLabel
@@ -104,10 +101,7 @@ object LangForm: TLangForm
       Width = 284
       Height = 75
       AutoSize = False
-      Caption = 
-        'You can also download packages (like libraries or tools) to use ' +
-        'with Embarcadero Dev-C++ using WebUpdate, which you will find in' +
-        ' Tools menu >> Check for Packages.'
+      Caption = ''
       WordWrap = True
     end
     object Finish1: TLabel
@@ -116,9 +110,7 @@ object LangForm: TLangForm
       Width = 284
       Height = 45
       AutoSize = False
-      Caption = 
-        'Embarcadero Dev-C++ has been configured successfully, you may no' +
-        'w click OK to proceed to its loading.'
+      Caption = ''
       WordWrap = True
     end
   end

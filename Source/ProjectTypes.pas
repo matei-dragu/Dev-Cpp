@@ -110,7 +110,7 @@ type
 implementation
 
 uses
-  devcfg, SysUtils;
+  devcfg, SysUtils, Version;
 
 constructor TProjVersionInfo.Create;
 begin
@@ -124,7 +124,7 @@ begin
   CharsetID := $04E4; // Windows multilingual
   CompanyName := '';
   FileVersion := '';
-  FileDescription := 'Developed using the Dev-C++ IDE';
+  FileDescription := 'Developed using the ' + DEVCPP + ' IDE';
   InternalName := '';
   LegalCopyright := '';
   LegalTrademarks := '';

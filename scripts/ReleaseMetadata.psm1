@@ -29,7 +29,7 @@ function Get-ReleaseMetadata {
     Assert-ReleaseFields $config 'release.yaml' @('schemaVersion', 'product', 'components', 'installers')
     if ($config.schemaVersion -isnot [int] -or $config.schemaVersion -ne 1) { throw 'Unsupported release schemaVersion.' }
     $product = $config.product
-    $productFields = @('name', 'version', 'channel', 'revision')
+    $productFields = @('name', 'slug', 'version', 'channel', 'revision')
     if ($product -is [Collections.IDictionary] -and $product.Contains('windowTitle')) {
         $productFields += 'windowTitle'
     }
@@ -43,6 +43,14 @@ function Get-ReleaseMetadata {
             $product[$key] -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9 .+-]{0,63}\z')) {
             throw "Invalid product.$key."
         }
+    }
+    # The name is also a Start Menu directory. Keep it a single Windows path component.
+    if ($product.name -match '[ .]\z|\A(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|\z)') {
+        throw 'Invalid product.name for Windows shortcuts.'
+    }
+    if ($product.slug -isnot [string] -or $product.slug.Length -gt 64 -or
+        $product.slug -cnotmatch '\A[A-Za-z0-9]+(-[A-Za-z0-9]+)*\z') {
+        throw 'Invalid product.slug. Use letters and digits separated by single hyphens.'
     }
     $packman = $config.components.packman.version
     Assert-ReleaseVersion $product.version 'product.version'
@@ -84,11 +92,12 @@ function Get-ReleaseMetadata {
         $installers[$id] = [pscustomobject]@{
             Id = $id
             Script = $variants[$id]
-            FileName = "Dev-Cpp-$version-$id-Setup.exe"
+            FileName = "$($product.slug)-$version-$id-Setup.exe"
         }
     }
     [pscustomobject]@{
         Name = $product.name
+        Slug = $product.slug
         WindowTitle = if ($product.Contains('windowTitle')) { $product.windowTitle } else { $product.name }
         Version = $version
         FileVersion = "$($product.version).$revision"

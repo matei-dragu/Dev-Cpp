@@ -22,7 +22,7 @@ unit FileAssocs;
 interface
 
 uses
-  Windows, SysUtils, Classes, Forms, Registry, ShlObj;
+  Windows, SysUtils, Classes, Forms, Registry, ShlObj, Version;
 
 procedure RegisterFiletype(const extension, filetype, description, verb, serverapp, IcoNum: String);
 procedure RegisterDDEServer(const filetype, verb, topic, servername, macro: String);
@@ -51,9 +51,9 @@ const
     ('h', 'C Header File', '6', ''),
     ('hpp', 'C++ Header File', '7', ''),
     ('hxx', 'C++ Header File', '7', ''),
-    ('dev', 'Dev-C++ Project File', '3', 'xxx'),
+    ('dev', DEVCPP + ' Project File', '3', 'xxx'),
     ('rc', 'Resource Source File', '8', ''),
-    ('template', 'Dev-C++ Template File', '1', ''));
+    ('template', DEVCPP + ' Template File', '1', ''));
 
 implementation
 

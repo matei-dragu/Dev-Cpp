@@ -44,7 +44,8 @@ jobs:
         run: |
           ./scripts/Test-ReleaseMetadata.ps1
           Import-Module ./scripts/ReleaseMetadata.psm1
-          "version=$((Get-ReleaseMetadata).Version)" >> $env:GITHUB_OUTPUT
+          $release = Get-ReleaseMetadata
+          "version=$($release.Name) $($release.Version)" >> $env:GITHUB_OUTPUT
 
       - name: Install w64devkit
         id: toolchain
@@ -77,7 +78,7 @@ jobs:
         id: smoke_helpers
         run: ./scripts/Test-Helpers.ps1 -RuntimeOnly
 
-      - name: Test NSIS installation and removal
+      - name: Test NSIS installation, upgrade and removal
         id: installer
         timeout-minutes: 5
         run: ./scripts/Test-Installer.ps1 -RunInstaller
@@ -100,7 +101,7 @@ jobs:
         run: |
           @(
             '## Windows build'
-            if ($env:RELEASE_VERSION) { "Dev-C++ $env:RELEASE_VERSION" }
+            if ($env:RELEASE_VERSION) { $env:RELEASE_VERSION }
             "$($PSVersionTable.OS) ($env:RUNNER_ARCH), PowerShell $($PSVersionTable.PSVersion)"
             ''
             '| Check | Result |'
@@ -114,7 +115,7 @@ jobs:
             '| Build Win32 C++ helpers | ${{ steps.helpers.outcome }} |'
             '| Validate Win32 executables | ${{ steps.validate_helpers.outcome }} |'
             '| Run Win32 helper smoke tests | ${{ steps.smoke_helpers.outcome }} |'
-            '| Test NSIS installation and removal | ${{ steps.installer.outcome }} |'
+            '| Test NSIS installation, upgrade and removal | ${{ steps.installer.outcome }} |'
             '| Upload Win32 helpers | ${{ steps.upload.outcome }} |'
             if ($env:VERSIONS) {
               ''

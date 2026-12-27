@@ -444,7 +444,7 @@ begin
     Exit;
 
   ResFile := TStringList.Create;
-  ResFile.Add('/* THIS FILE WILL BE OVERWRITTEN BY DEV-C++ */');
+  ResFile.Add('/* THIS FILE WILL BE OVERWRITTEN BY ' + DEVCPP + ' */');
   ResFile.Add('/* DO NOT EDIT! */');
   ResFile.Add('');
 
@@ -587,7 +587,7 @@ begin
   Res := ChangeFileExt(Res, H_EXT);
   ResFile.Clear;
   Def := StringReplace(ExtractFilename(UpperCase(Res)), '.', '_', [rfReplaceAll]);
-  ResFile.Add('/* THIS FILE WILL BE OVERWRITTEN BY DEV-C++ */');
+  ResFile.Add('/* THIS FILE WILL BE OVERWRITTEN BY ' + DEVCPP + ' */');
   ResFile.Add('/* DO NOT EDIT ! */');
   ResFile.Add('');
   ResFile.Add('#ifndef ' + Def);
@@ -779,7 +779,7 @@ begin
       fOptions.VersionInfo.CompanyName := ReadString('VersionInfo', 'CompanyName', '');
       fOptions.VersionInfo.FileVersion := ReadString('VersionInfo', 'FileVersion', '0.1');
       fOptions.VersionInfo.FileDescription := ReadString('VersionInfo', 'FileDescription',
-        'Developed using the Embarcadero Dev-C++ IDE');
+        'Developed using the ' + DEVCPP + ' IDE');
       fOptions.VersionInfo.InternalName := ReadString('VersionInfo', 'InternalName', '');
       fOptions.VersionInfo.LegalCopyright := ReadString('VersionInfo', 'LegalCopyright', '');
       fOptions.VersionInfo.LegalTrademarks := ReadString('VersionInfo', 'LegalTrademarks', '');
@@ -1475,7 +1475,7 @@ begin
   sl := TStringList.Create;
   try
     sl.Add('<html>');
-    sl.Add('<head><title>Embarcadero Dev-C++ project: ' + Self.Name + '</title></head>');
+    sl.Add('<head><title>' + DEVCPP + ' project: ' + Self.Name + '</title></head>');
     sl.Add('<body bgcolor=#FFFFFF>');
     sl.Add('<h2>Project: ' + Self.Name + '</h2>');
     sl.Add('<b>Index of files:</b>');

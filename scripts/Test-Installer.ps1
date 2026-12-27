@@ -1,8 +1,8 @@
 #requires -Version 7.0
 <#
 .SYNOPSIS
-Compile a disposable no-compiler, no-fonts installer. Only GitHub-hosted Windows
-runners may run the install, reinstall and uninstall checks with -RunInstaller.
+Compile disposable installers for the current, previous and example products.
+Only GitHub-hosted Windows runners may run the lifecycle tests with -RunInstaller.
 #>
 [CmdletBinding()]
 param([switch]$RunInstaller)
@@ -31,6 +31,7 @@ Import-Module "$PSScriptRoot\ReleaseMetadata.psm1" -Scope Local
 $metadata = Get-ReleaseMetadata
 $layout = Get-InstallerLayout $metadata
 $scriptName = $layout.Script
+$previousName = 'Embarcadero Dev-C++'
 
 function New-TestInstaller {
     Copy-InstallerInputs $stage $layout
@@ -73,6 +74,21 @@ function Test-VariantHeaders {
     Write-Host '[OK] Verified filenames and embedded versions for all five NSIS variants.'
 }
 
+function New-IdentityFixture([string]$Name, [string]$Slug) {
+    # Reuse the probe payload. Only the temporary release mapping changes.
+    $config = Read-DistributionYaml -Path "$repo/installer/release.yaml" -Offline
+    $config.product.name = $Name
+    $config.product.slug = $Slug
+    $null = $config.product.Remove('windowTitle')
+    $sample = Join-Path $stage 'identity.yaml'
+    $config | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath $sample -Encoding utf8
+    $identity = Get-ReleaseMetadata -Path $sample -Commit ''
+    $testLayout = Get-InstallerLayout $identity
+    Set-InstallerRelease $stage $identity
+    $path = Invoke-InstallerCompiler $stage $testLayout $makeNsis
+    [pscustomobject]@{ Identity = $identity; Setup = $path }
+}
+
 function Invoke-Setup([string]$Path, [string]$Arguments) {
     # NSIS expects /D= and _?= last, with the full directory unquoted even for spaces.
     $start = [Diagnostics.ProcessStartInfo]::new($Path, $Arguments)
@@ -96,7 +112,7 @@ function Assert-Registration([int]$ExpectedCount) {
     $roots = 'HKLM:\SOFTWARE', 'HKLM:\SOFTWARE\WOW6432Node', 'HKCU:\SOFTWARE', 'HKCU:\SOFTWARE\WOW6432Node'
     $entries = @(foreach ($root in $roots) {
         Get-ItemProperty -Path "$root\$uninstallRoot\*" -Name DisplayName -ErrorAction SilentlyContinue |
-            Where-Object { $_.DisplayName -eq $metadata.Name }
+            Where-Object { $_.DisplayName -in $metadata.Name, $previousName, $example.Identity.Name }
     })
     if ($entries.Count -ne $ExpectedCount) {
         throw "Expected $ExpectedCount Dev-C++ uninstall entries, found $($entries.Count)."
@@ -109,13 +125,14 @@ function Assert-Association([string]$Extension, [string]$Expected) {
     if ([string]$actual -ne $Expected) { throw "Expected $Extension default '$Expected', found '$actual'." }
 }
 
-function Install-AndVerify {
-    Invoke-Setup $setup "/S /D=$install"
+function Install-AndVerify($Package) {
+    $identity = $Package.Identity
+    Invoke-Setup $Package.Setup "/S /D=$install"
     Assert-Registration 1
     $registration = Get-ItemProperty -LiteralPath $key
     $expected = @{
-        DisplayName = $metadata.Name
-        DisplayVersion = $metadata.Version
+        DisplayName = $identity.Name
+        DisplayVersion = $identity.Version
         DisplayIcon = "$install\devcpp.exe"
         Publisher = 'Embarcadero Technologies Inc.'
         UninstallString = '"{0}\uninstall.exe"' -f $install
@@ -130,15 +147,29 @@ function Install-AndVerify {
         Assert-Association $ext "DevCpp$ext"
         if ($backup.$ext -ne "Original$ext") { throw "Missing or overwritten backup for $ext." }
     }
-    Assert-Association '.devpak' 'DevCpp.devpak'
+    $fileTypes = @{ '.dev' = 'Project'; '.devpak' = 'Package'; '.devpackage' = 'Package'; '.template' = 'Template' }
+    foreach ($ext in $fileTypes.Keys) {
+        Assert-Association $ext "DevCpp$ext"
+        Assert-Association "DevCpp$ext" "$($identity.Name) $($fileTypes[$ext]) File"
+    }
     foreach ($path in $payload) {
         $original = (Get-FileHash -LiteralPath (Join-Path $stage $path)).Hash
         $installed = (Get-FileHash -LiteralPath (Join-Path $install $path)).Hash
         if ($original -ne $installed) { throw "Installed file differs from the fixture at $path." }
     }
     if (!(Get-Item -LiteralPath "$install\uninstall.exe").Length) { throw 'Empty uninstaller.' }
-    foreach ($path in $shortcuts) {
+    $folder = Join-Path $programs $identity.Name
+    $link = if ($identity.Name -eq $previousName) { 'Dev-C++' } else { $identity.Name }
+    $shortcuts = @{
+        "$desktopRoot\$($identity.Name).lnk" = 'devcpp.exe'
+        "$folder\$link.lnk" = 'devcpp.exe'
+        "$folder\License.lnk" = 'copying.txt'
+        "$folder\Uninstall $link.lnk" = 'uninstall.exe'
+    }
+    foreach ($path in $shortcuts.Keys) {
         if (!(Test-Path -LiteralPath $path -PathType Leaf)) { throw "Missing shortcut $path." }
+        $target = $shell.CreateShortcut($path).TargetPath
+        if ($target -ne (Join-Path $install $shortcuts[$path])) { throw "Unexpected target $target for $path." }
     }
     Write-Host "[OK] Verified $($payload.Count) files, registration, shortcuts and association backups."
 }
@@ -150,14 +181,16 @@ function Uninstall-AndVerify([string]$ExpectedC = 'Original.c', [switch]$KeepUse
     Copy-Item -LiteralPath "$install\uninstall.exe" -Destination $copy -Force
     Invoke-Setup $copy "/S _?=$install"
     Assert-Registration 0
-    foreach ($path in $menu, $desktop) {
+    foreach ($path in $shortcutPaths) {
         if (Test-Path -LiteralPath $path) { throw "Uninstall left $path." }
     }
     Assert-Association '.cpp' 'Original.cpp'
     Assert-Association '.c' $ExpectedC
     Assert-Association '.devpak' ''
-    foreach ($ext in '.c', '.cpp', '.devpak') {
+    foreach ($ext in '.dev', '.devpackage', '.template', '.c', '.cpp', '.devpak') {
         if (Test-Path -LiteralPath "Registry::HKEY_CLASSES_ROOT\DevCpp$ext") { throw "Orphaned DevCpp$ext." }
+    }
+    foreach ($ext in '.c', '.cpp', '.devpak') {
         if ([Microsoft.Win32.Registry]::GetValue("HKEY_CLASSES_ROOT\$ext", 'OtherEditor', $null) -ne 'Keep') {
             throw "Uninstall deleted unrelated $ext metadata."
         }
@@ -179,11 +212,19 @@ function Test-InstallerLifecycle {
     $userFile = Join-Path $install 'user-file.cpp'
     $uninstallRoot = 'Microsoft\Windows\CurrentVersion\Uninstall'
     $key = "HKLM:\SOFTWARE\WOW6432Node\$uninstallRoot\Embarcadero Dev-Cpp"
-    $menu = Join-Path ([Environment]::GetFolderPath('CommonPrograms')) 'Embarcadero Dev-C++'
-    $desktop = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) 'Embarcadero Dev-C++.lnk'
-    $shortcuts = $desktop, "$menu\Dev-C++.lnk", "$menu\License.lnk", "$menu\Uninstall Dev-C++.lnk"
+    $programs = [Environment]::GetFolderPath('CommonPrograms')
+    $desktopRoot = [Environment]::GetFolderPath('DesktopDirectory')
+    $settingsDir = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'Embarcadero\Dev-Cpp'
+    if (Test-Path -LiteralPath $settingsDir) { throw "Unexpected existing settings at $settingsDir." }
+    $shell = New-Object -ComObject WScript.Shell
+    $shortcutPaths = foreach ($name in $metadata.Name, $previousName, $example.Identity.Name) {
+        Join-Path $programs $name
+        Join-Path $desktopRoot "$name.lnk"
+    }
     Assert-Registration 0
-    if ((Test-Path -LiteralPath $menu) -or (Test-Path -LiteralPath $desktop)) { throw 'Existing Dev-C++ shortcuts.' }
+    foreach ($path in $shortcutPaths) {
+        if (Test-Path -LiteralPath $path) { throw "Existing shortcut path $path." }
+    }
     foreach ($ext in '.c', '.cpp') {
         [Microsoft.Win32.Registry]::SetValue("HKEY_CLASSES_ROOT\$ext", '', "Original$ext")
     }
@@ -192,14 +233,30 @@ function Test-InstallerLifecycle {
         [Microsoft.Win32.Registry]::SetValue("HKEY_CLASSES_ROOT\$ext", 'OtherEditor', 'Keep')
     }
 
-    Write-Host 'Clean installation and removal'
-    Install-AndVerify
+    Write-Host 'Alternative product installation and removal'
+    Install-AndVerify $example
     Uninstall-AndVerify
 
-    Write-Host 'Fresh installation, in-place reinstall and removal after changing the .c default'
-    Install-AndVerify
+    Write-Host 'Clean installation and removal'
+    Install-AndVerify $current
+    Uninstall-AndVerify
+
+    Write-Host 'Upgrade from the previous branding, reinstall and removal'
+    Install-AndVerify $previous
+    $oldMenu = Join-Path $programs $previousName
+    $null = New-Item -ItemType Directory -Path $settingsDir
+    $settings = "$settingsDir\devcpp.cfg", "$settingsDir\devcpp.ini", "$install\devcpp.ini"
+    foreach ($path in $settings) { [IO.File]::WriteAllText($path, 'preserve settings') }
     [IO.File]::WriteAllText($userFile, 'int main() {}')
-    Install-AndVerify
+    Install-AndVerify $current
+    if ((Test-Path -LiteralPath $oldMenu) -or (Test-Path -LiteralPath "$desktopRoot\$previousName.lnk")) {
+        throw 'Upgrade left old shortcuts.'
+    }
+    Install-AndVerify $current
+    foreach ($path in $settings) {
+        if ([IO.File]::ReadAllText($path) -cne 'preserve settings') { throw "Upgrade changed $path." }
+    }
+    Write-Host '[OK] Upgraded shortcuts, settings and registration.'
     [Microsoft.Win32.Registry]::SetValue('HKEY_CLASSES_ROOT\.c', '', 'NewEditor.c')
     Uninstall-AndVerify -ExpectedC 'NewEditor.c' -KeepUserFile
 }
@@ -215,8 +272,10 @@ $parent = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($parent
 $stage = Join-Path $parent ('.installer-test-' + [IO.Path]::GetRandomFileName())
 $null = New-Item -ItemType Directory -Path $stage
 try {
-    $setup = New-TestInstaller
+    $current = [pscustomobject]@{ Identity = $metadata; Setup = New-TestInstaller }
     Test-VariantHeaders
+    $previous = New-IdentityFixture $previousName 'Dev-Cpp'
+    $example = New-IdentityFixture 'Example Studio' 'Example-Studio'
     $payload = @(Get-InstallerPayload $stage $layout)
     if ($RunInstaller) { Test-InstallerLifecycle }
     else { Write-Host '[OK] Compile-only check completed without running the installer.' }

@@ -31,7 +31,7 @@ Import-Module "$PSScriptRoot\ReleaseMetadata.psm1" -Scope Local
 $metadata = Get-ReleaseMetadata
 $layout = Get-InstallerLayout $metadata
 $applications = Get-ApplicationRelease $metadata
-foreach ($file in @($layout.Script, 'installer\Uninstall.nsh', 'installer\Release.nsh') + $layout.Files) {
+foreach ($file in @($layout.Script) + $layout.Includes + $layout.Files) {
     if (!(Get-Item -LiteralPath "$repo\$file").Length) { throw "Empty installer input $file." }
 }
 $payload = @(Get-InstallerPayload $repo $layout)

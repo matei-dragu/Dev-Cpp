@@ -140,7 +140,7 @@ object ProjectOptionsFrm: TProjectOptionsFrm
           Top = 21
           Width = 105
           Height = 30
-          Hint = 'Select a icon from Dev-C++'#39's icon collection'
+          Hint = 'Select an icon from the icon collection'
           Caption = 'Library'
           ImageIndex = 58
           ImageName = 'iconsnew-64'

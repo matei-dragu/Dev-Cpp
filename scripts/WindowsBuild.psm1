@@ -26,6 +26,7 @@ function Set-InstallerRelease([string]$Root, $Metadata, [switch]$CheckOnly) {
     $definitions = @"
 ; Generated from installer/release.yaml by Sync-ReleaseMetadata.ps1.
 !define DEVCPP_NAME "$($Metadata.Name)"
+!define DEVCPP_SLUG "$($Metadata.Slug)"
 !define DEVCPP_VERSION "$($Metadata.Version)"
 !define DEVCPP_FILE_VERSION "$($Metadata.FileVersion)"
 "@
@@ -36,6 +37,7 @@ function Get-InstallerLayout($Metadata) {
     [pscustomobject]@{
         Script = $Metadata.DefaultInstaller.Script
         Metadata = $Metadata
+        Includes = 'installer\Uninstall.nsh', 'installer\Release.nsh', 'installer\Shortcuts.nsh'
         Assets = 'Lang', 'Templates', 'Help', 'Icons', 'AStyle'
         Files = 'devcpp.ico', 'devcpp.exe.manifest', 'COPYING.txt', 'NEWS.txt'
         Helpers = 'ConsolePauser.exe', 'devcppPortable.exe'
@@ -48,7 +50,9 @@ function Copy-InstallerInputs([string]$Stage, $Layout) {
         Copy-Item -LiteralPath "$repo\$name" -Destination $Stage -Recurse
     }
     $null = New-Item -ItemType Directory -Path "$Stage\installer"
-    Copy-Item -LiteralPath "$repo\installer\Uninstall.nsh", "$repo\installer\Release.nsh" -Destination "$Stage\installer"
+    foreach ($include in $Layout.Includes) {
+        Copy-Item -LiteralPath "$repo\$include" -Destination "$Stage\installer"
+    }
     Set-InstallerRelease $Stage $Layout.Metadata
     foreach ($name in $Layout.Helpers) {
         Copy-Item -LiteralPath "$repo\build\helpers\Win32\$name" -Destination $Stage

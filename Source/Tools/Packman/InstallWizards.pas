@@ -104,7 +104,7 @@ var
 implementation
 
 uses
-  LibTar, ExtractionProgressDialog, System.IOUtils, AbUnzper, AbArcTyp, Main;
+  LibTar, ExtractionProgressDialog, System.IOUtils, AbUnzper, AbArcTyp, Main, Version;
 
 const
   PageCount = 5;
@@ -444,7 +444,7 @@ begin
       IntToStr(InstallInfo.Version) + '.' + #13#10#13#10 +
       'This means the package format has changed.' + #13#10 +
       'It is highly recommended to upgrade to the latest version of ' +
-      'Embarcadero Dev-C++ and Package Manager.'), 'Incompatible version', MB_ICONERROR);
+      DEVCPP + ' and Package Manager.'), 'Incompatible version', MB_ICONERROR);
     Close;
     DontShowError := True;
     PMExitCode := PACKMAN_EXITCODE_VERSION_NOT_SUPPORTED;
@@ -647,7 +647,7 @@ end;
 procedure TInstallWizard.AboutBtnClick(Sender: TObject);
 begin
   Application.MessageBox(
-    'Embarcadero Dev-C++ Package Installation Wizard' + #13#10 +
+    DEVCPP + ' Package Installation Wizard' + #13#10 +
     'Copyright (c) 2002 Hongli Lai' + #13#10 + #13#10 +
     'Licensed under the GNU General Public License.',
     'About', MB_ICONASTERISK);
@@ -710,6 +710,9 @@ end;
 
 procedure TInstallWizard.FormCreate(Sender: TObject);
 begin
+  Caption := DEVCPP + ' Package Installation Wizard';
+  Label1.Caption := Caption;
+  Label3.Caption := 'Welcome to the ' + Caption + '. This wizard will install %s.';
   DontShowError := False;
 end;
 

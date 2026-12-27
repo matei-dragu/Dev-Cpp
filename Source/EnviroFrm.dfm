@@ -408,8 +408,7 @@ object EnviroForm: TEnviroForm
         Height = 31
         AutoSize = False
         Caption = 
-          'Current Options directory. Click the button to reset Embarcadero' +
-          ' Dev-C++.'
+          'Current options directory. Click the button to reset settings.'
       end
       object edUserDir: TEdit
         Left = 16
@@ -562,8 +561,7 @@ object EnviroForm: TEnviroForm
         Alignment = taCenter
         AutoSize = False
         Caption = 
-          'Just check or un-check for which file types Embarcadero Dev-C++ ' +
-          'will be registered as the default application to open them...'
+          'Select the file types to open by default.'
         WordWrap = True
       end
       object lstAssocFileTypes: TCheckListBox

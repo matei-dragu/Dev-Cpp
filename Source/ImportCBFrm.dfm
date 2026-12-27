@@ -63,7 +63,7 @@ object ImportCBForm: TImportCBForm
       Top = 68
       Width = 122
       Height = 13
-      Caption = 'Dev-C++ project filename:'
+      Caption = 'Project filename:'
     end
     object btnBrowseDev: TSpeedButton
       Left = 314

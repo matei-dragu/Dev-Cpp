@@ -1,4 +1,4 @@
-1. Compiling devcpp.exe for Dev-C++ 7.x (unreleased)
+1. Compiling devcpp.exe for Matei Dev-Cpp 7.x (unreleased)
 
 Prerequisites
 -------------
@@ -14,7 +14,7 @@ directory containing Styles.
 Checking and preparing dependencies
 -----------------------------------
 
-By default, the script checks only Dev-C++. To check its eight VCL styles
+By default, the script checks only the IDE. To check its eight VCL styles
 and four compiled resources without changing any files, run
 
     .\scripts\Install-Dependencies.ps1 -CheckOnly
@@ -45,8 +45,11 @@ missing from the source tree.
 Release versions
 ----------------
 
-Edit installer\release.yaml to change versions. With the distribution
-dependencies installed, refresh the manual build defaults in PowerShell 7.
+Edit installer\release.yaml to change the product name, installer filename
+prefix or versions. Set product.name for visible labels and product.slug
+for filenames. The optional product.windowTitle overrides only the IDE title.
+With distribution dependencies installed, refresh the manual build defaults
+in PowerShell 7.
 
     .\scripts\Sync-ReleaseMetadata.ps1
     .\scripts\Test-ReleaseMetadata.ps1
@@ -58,10 +61,15 @@ so a display version such as 7.0.0-dev can use numeric file version 7.0.0.0.
 The sync command also updates installer\ReleaseVersion.nsh for manual NSIS
 builds. Normal builds generate these files in their isolated copies.
 
+Use <PRODUCT_NAME> in translated interface strings. MultiLangSupport.pas
+expands the placeholder after selecting a translation or its English fallback.
+Keep the existing language file encoding, numeric keys and format arguments.
+Preserve historical credits, project URLs and the existing configuration path.
+
 VCL styles and GetIt
 --------------------
 
-Dev-C++ requires eight .vsf files under $(BDSCOMMONDIR)\Styles.
+Matei Dev-Cpp requires eight .vsf files under $(BDSCOMMONDIR)\Styles.
 Delphi 13 Community Edition includes Glossy.vsf, Light.vsf, Windows10.vsf
 and Windows10SlateGray.vsf. The other four are available through GetIt.
 
@@ -145,7 +153,7 @@ Packman.exe for the installer and the unpacked Win32 Release directory.
 	   Source\Tools\ConsolePauser\ConsolePauser.dev
 	   
 	2) devcppPortable.exe. This file should be provided with all builds of
-	   Dev-C++ (also the nonportable ones) and should also be placed in the root
+	   Matei Dev-Cpp (including nonportable builds) and placed in the root
 	   directory. Launching this executable will run devcpp.exe and tell it to
 	   store configuration files in the program directory instead of in
 	   %APPDATA%\Dev-Cpp. This file can be compiled using
@@ -186,7 +194,7 @@ of the provided compiler):
 	
 5. Shortcut Map
 
-This is an up to date map of the default shortcuts of Dev-C++. All Ctrl+(Letter)
+This is a map of the default shortcuts of Matei Dev-Cpp. All Ctrl+(Letter)
 combinations are in use, except for the following letters: UJKL. The Shift 
 modifier should be added to a shortcut to signify a multiplicated version
 of the regular shortcut. The use of Ctrl+Alt+(Key) or Shift+(Key) should be

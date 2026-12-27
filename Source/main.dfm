@@ -4791,7 +4791,6 @@ object MainForm: TMainForm
       end
       object ExitItem: TMenuItem
         Action = actExit
-        Caption = 'E&xit Embarcadero Dev-C++'
         GroupIndex = 9
       end
     end
@@ -5554,7 +5553,7 @@ object MainForm: TMainForm
     object actExit: TAction
       Tag = 10
       Category = 'File'
-      Caption = 'E&xit Dev-C++'
+      Caption = 'E&xit'
       ImageIndex = 11
       ShortCut = 32883
       OnExecute = actExitExecute

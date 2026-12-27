@@ -269,7 +269,7 @@ object InstallWizard: TInstallWizard
       Top = 13
       Width = 279
       Height = 19
-      Caption = 'Dev-C++ Package Installation Wizard'
+      Caption = 'Package Installation Wizard'
       Font.Charset = ANSI_CHARSET
       Font.Color = clWindowText
       Font.Height = -16
@@ -1102,9 +1102,7 @@ object InstallWizard: TInstallWizard
         Width = 361
         Height = 33
         AutoSize = False
-        Caption = 
-          'Welcome to the Dev-C++ Package Installation Wizard. This Wizard ' +
-          'will install %s.'
+        Caption = ''
         WordWrap = True
       end
       object Label4: TLabel

@@ -357,8 +357,21 @@ begin
     Result := fDefaultLangStrings.Values[IntToStr(ID)];
   if result = '' then
     result := format('<ID %d translation missing>', [ID])
-  else
+  else begin
     result := StringReplace(result, '<CR>', #13#10, [rfReplaceAll]);
+    // Older translations predate product placeholders. Preserve the names of
+    // historical resources, community links and donation recipients.
+    case ID of
+      ID_AB_LBLFORUM, ID_AB_LBLMAIL, ID_AB_LBLEMAIL, ID_AB_DONATE: ;
+    else
+      if (Pos('++', result) > 0) and (Pos('://', result) = 0) then begin
+        result := StringReplace(result, 'Embarcadero Dev-C++', '<PRODUCT_NAME>', [rfReplaceAll, rfIgnoreCase]);
+        result := StringReplace(result, 'Dev-C++', '<PRODUCT_NAME>', [rfReplaceAll, rfIgnoreCase]);
+        result := StringReplace(result, 'DevC++', '<PRODUCT_NAME>', [rfReplaceAll, rfIgnoreCase]);
+      end;
+    end;
+    result := StringReplace(result, '<PRODUCT_NAME>', DEVCPP, [rfReplaceAll]);
+  end;
 end;
 
 function TdevMultiLangSupport.GetLangName: String;
