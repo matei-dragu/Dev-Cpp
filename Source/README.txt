@@ -14,8 +14,8 @@ directory containing Styles.
 Checking and preparing dependencies
 -----------------------------------
 
-Check the styles listed in Source\devcpp.dproj and the three compiled
-resources without changing any files.
+By default, the script checks only Dev-C++. To check its eight VCL styles
+and three compiled resources without changing any files, run
 
     .\scripts\Install-Dependencies.ps1 -CheckOnly
 
@@ -29,10 +29,21 @@ Icons.rc and VCL\vcl-styles-utils\Common\AwesomeFont.RC under Source.
 The build embeds the resulting .res files in devcpp.exe. If brcc32.exe
 produces an empty resource, try a shorter checkout path.
 
+The complete build includes Packman and requires 12 distinct VCL styles
+and four compiled resources. Packman adds Windows10Blue.vsf,
+Windows10Dark.vsf, Windows10Green.vsf, Windows10Purple.vsf and
+Source\Tools\Packman\PackmanIcons.res. To check both projects, run
+
+    .\scripts\Install-Dependencies.ps1 -Project All -CheckOnly
+
+This checks resources in the source tree. Build-All.ps1 compiles them in
+an isolated copy, so a successful build can still leave these files
+missing from the source tree.
+
 VCL styles and GetIt
 --------------------
 
-The project requires eight .vsf files under $(BDSCOMMONDIR)\Styles.
+Dev-C++ requires eight .vsf files under $(BDSCOMMONDIR)\Styles.
 Delphi 13 Community Edition includes Glossy.vsf, Light.vsf, Windows10.vsf
 and Windows10SlateGray.vsf. The other four are available through GetIt.
 

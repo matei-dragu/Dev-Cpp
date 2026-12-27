@@ -76,11 +76,14 @@ To run individual steps after preparing the dependencies, use
 .\scripts\Build-Installer.ps1 -CheckOnly
 ```
 
-Omit `-Project` to rebuild both applications. Delphi writes its build logs under
-`build/delphi/logs/`. The installer script checks the source and output hashes
-recorded by the scripted builds before packaging. Rebuild both applications after
-changing shared sources or manually rebuilding in Delphi. `-CheckOnly` validates
-existing inputs without downloading, rebuilding or packaging anything.
+Dev-C++ and Packman share a source hash. Changing any Delphi build input for
+either project invalidates both builds. After such a change or a manual build
+in Delphi, run `.\scripts\Build-Delphi.ps1` without `-Project` to rebuild both
+applications before packaging. Build logs are in `build/delphi/logs/`.
+
+`Build-Installer.ps1` checks the source and output hashes recorded by the
+scripted builds. Use `-CheckOnly` to validate existing inputs without
+downloading, rebuilding or packaging anything.
 
 ### Manual Delphi build
 
@@ -234,6 +237,7 @@ pass, it uploads only the two helpers as `devcpp-helpers-win32`.
 
 ### Added
 
+- [Build-All.ps1](scripts/Build-All.ps1) automates the Win32 release build, tests the C++ helpers, verifies the contents of the NSIS installer and writes a SHA-256 checksum.
 - The [PowerShell dependency script](scripts/Install-Dependencies.ps1) detects Delphi, checks the project's VCL styles, and compiles resources with the Borland Resource Compiler (`brcc32.exe`). Use `-CheckOnly` for a read-only check.
 
 ### Changed
@@ -244,6 +248,7 @@ pass, it uploads only the two helpers as `devcpp-helpers-win32`.
 
 ### Removed
 
+- Removed the prebuilt `Source/Packman.exe` from version control. The release build compiles Packman from source and includes it in the installer.
 - The build no longer requires the Material Patterns Blue package from GetIt. Delphi includes `Light.vsf`.
 
 ## Previous releases
