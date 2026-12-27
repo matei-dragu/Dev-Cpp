@@ -125,7 +125,9 @@ exit code 1. Verification checks installation records and hashes of required fil
 running the compilers.
 
 For cross-platform packaging, the script selects 7-Zip for the machine unpacking the files.
-Use Windows PowerShell 5.1 or PowerShell 7 on Windows with the system `tar.exe` (bsdtar).
+On Windows, use Windows PowerShell 5.1 or PowerShell 7. The script uses an installed
+7-Zip or falls back to `tar.exe` with LZMA support to unpack the pinned 7-Zip reader.
+TDM-GCC also requires `tar.exe` to extract its component archives.
 PowerShell 7 on Linux and macOS has extraction packages configured for x64 and ARM64 and
 requires `tar` with XZ and LZMA support. All compiler packages currently target Windows.
 

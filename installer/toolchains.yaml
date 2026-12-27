@@ -131,7 +131,7 @@ toolchains:
           - bin/libgcc_s_dw2-1.dll
 
 # Pinned extraction tools for the machine running Install-Toolchains.ps1.
-# The Windows archives are unpacked with bsdtar, never launched.
+# The Windows archives are unpacked with 7-Zip or bsdtar, never launched.
 sevenZip:
   version: "26.06"
   packages:
