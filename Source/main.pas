@@ -5345,46 +5345,33 @@ end;
 procedure TMainForm.UpdateAppTitle;
 var
   e: TEditor;
+  WindowPrefix, TaskbarPrefix, Activity: string;
 begin
   if Assigned(fProject) then begin
-    if fDebugger.Executing then begin
-      Caption := Format('%s - [%s] - [Debugging] - %s %s',
-        [fProject.Name, ExtractFilename(fProject.Filename), DEVCPP, DEVCPP_VERSION]);
-      Application.Title := Format('%s - [Debugging] - %s', [fProject.Name, DEVCPP]);
-    end else if devExecutor.Running then begin
-      Caption := Format('%s - [%s] - [Executing] - %s %s',
-        [fProject.Name, ExtractFilename(fProject.Filename), DEVCPP, DEVCPP_VERSION]);
-      Application.Title := Format('%s - [Executing] - %s', [fProject.Name, DEVCPP]);
-    end else if fCompiler.Compiling then begin
-      Caption := Format('%s - [%s] - [Compiling] - %s %s',
-        [fProject.Name, ExtractFilename(fProject.Filename), DEVCPP, DEVCPP_VERSION]);
-      Application.Title := Format('%s - [Compiling] - %s', [fProject.Name, DEVCPP]);
-    end else begin
-      Caption := Format('%s - [%s] - %s %s',
-        [fProject.Name, ExtractFilename(fProject.Filename), DEVCPP, DEVCPP_VERSION]);
-      Application.Title := Format('%s - %s', [fProject.Name, DEVCPP]);
-    end;
+    WindowPrefix := Format('%s - [%s]', [fProject.Name, ExtractFileName(fProject.FileName)]);
+    TaskbarPrefix := fProject.Name;
   end else begin
     e := fEditorList.GetEditor;
-    if Assigned(e) then begin
-      if fDebugger.Executing then begin
-        Caption := Format('%s - [Debugging] - %s %s', [e.FileName, DEVCPP, DEVCPP_VERSION]);
-        Application.Title := Format('%s - [Debugging] - %s', [ExtractFileName(e.FileName), DEVCPP]);
-      end else if devExecutor.Running then begin
-        Caption := Format('%s - [Executing] - %s %s', [e.FileName, DEVCPP, DEVCPP_VERSION]);
-        Application.Title := Format('%s - [Executing] - %s', [ExtractFileName(e.FileName), DEVCPP]);
-      end else if fCompiler.Compiling then begin
-        Caption := Format('%s - [Compiling] - %s %s', [e.FileName, DEVCPP, DEVCPP_VERSION]);
-        Application.Title := Format('%s - [Compiling] - %s', [ExtractFileName(e.FileName), DEVCPP]);
-      end else begin
-        Caption := Format('%s - %s %s', [e.FileName, DEVCPP, DEVCPP_VERSION]);
-        Application.Title := Format('%s - %s', [ExtractFileName(e.FileName), DEVCPP]);
-      end;
-    end else begin
-      Caption := Format('%s %s', [DEVCPP, DEVCPP_VERSION]);
+    if not Assigned(e) then begin
+      Caption := DEVCPP_TITLE;
       Application.Title := Caption;
+      Exit;
     end;
+    WindowPrefix := e.FileName;
+    TaskbarPrefix := ExtractFileName(e.FileName);
   end;
+
+  if fDebugger.Executing then
+    Activity := ' - [Debugging]'
+  else if devExecutor.Running then
+    Activity := ' - [Executing]'
+  else if fCompiler.Compiling then
+    Activity := ' - [Compiling]'
+  else
+    Activity := '';
+
+  Caption := WindowPrefix + Activity + ' - ' + DEVCPP_TITLE;
+  Application.Title := TaskbarPrefix + Activity + ' - ' + DEVCPP_TITLE;
 end;
 
 procedure TMainForm.actAbortCompilationUpdate(Sender: TObject);
@@ -6341,6 +6328,7 @@ end;
 procedure TMainForm.FormCreate(Sender: TObject);
 
 begin
+  Caption := DEVCPP_TITLE;
   LabelNumVersion.Caption := DEVCPP_VERSION;
   fFirstShow := true;
   CreateRuntimeComponents;

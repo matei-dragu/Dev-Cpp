@@ -29,13 +29,20 @@ function Get-ReleaseMetadata {
     Assert-ReleaseFields $config 'release.yaml' @('schemaVersion', 'product', 'components', 'installers')
     if ($config.schemaVersion -isnot [int] -or $config.schemaVersion -ne 1) { throw 'Unsupported release schemaVersion.' }
     $product = $config.product
-    Assert-ReleaseFields $product 'product' @('name', 'version', 'channel', 'revision')
+    $productFields = @('name', 'version', 'channel', 'revision')
+    if ($product -is [Collections.IDictionary] -and $product.Contains('windowTitle')) {
+        $productFields += 'windowTitle'
+    }
+    Assert-ReleaseFields $product 'product' $productFields
     Assert-ReleaseFields $config.components 'components' @('packman')
     Assert-ReleaseFields $config.components.packman 'components.packman' @('version')
     Assert-ReleaseFields $config.installers 'installers' @('default')
-    # Product names are used literally in Pascal, Windows resources and NSIS.
-    if ($product.name -isnot [string] -or $product.name -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9 .+-]{0,63}\z') {
-        throw 'Invalid product.name.'
+    # Names are used literally in Pascal, Windows resources and NSIS.
+    foreach ($key in 'name', 'windowTitle') {
+        if ($product.Contains($key) -and ($product[$key] -isnot [string] -or
+            $product[$key] -cnotmatch '\A[A-Za-z0-9][A-Za-z0-9 .+-]{0,63}\z')) {
+            throw "Invalid product.$key."
+        }
     }
     $packman = $config.components.packman.version
     Assert-ReleaseVersion $product.version 'product.version'
@@ -82,6 +89,7 @@ function Get-ReleaseMetadata {
     }
     [pscustomobject]@{
         Name = $product.name
+        WindowTitle = if ($product.Contains('windowTitle')) { $product.windowTitle } else { $product.name }
         Version = $version
         FileVersion = "$($product.version).$revision"
         PackmanVersion = $packman

@@ -84,7 +84,7 @@ try {
             default { "9.10.42-$channel.12" }
         }
         $ciVersion = if ($channel -eq 'dev') { '9.10.42-dev+g0123456' } else { $expected }
-        if ($local.Version -cne $expected -or $ci.Version -cne $ciVersion -or
+        if ($local.WindowTitle -cne $local.Name -or $local.Version -cne $expected -or $ci.Version -cne $ciVersion -or
             $ci.FileVersion -cne "9.10.42.$revision" -or $ci.PackmanFileVersion -cne '3.1.2.0' -or
             $ci.DefaultInstaller.FileName -cne "Dev-Cpp-$ciVersion-no-compiler-no-fonts-Setup.exe") {
             throw "Incorrect $channel release metadata."
@@ -101,6 +101,20 @@ try {
     [IO.File]::WriteAllText("$stage/installer/ReleaseVersion.nsh", 'stale')
     Assert-Rejected { Set-DelphiRelease $stage $ci -CheckOnly } 'stale Delphi defaults'
     Assert-Rejected { Set-InstallerRelease $stage $ci -CheckOnly } 'stale installer defaults'
+    $customTitle = $fixture.Replace('  channel: dev', "  windowTitle: Example IDE`n  channel: dev")
+    [IO.File]::WriteAllText($sample, $customTitle)
+    $custom = Get-ReleaseMetadata -Path $sample -Commit ''
+    Set-DelphiRelease $stage $custom
+    Set-InstallerRelease $stage $custom
+    $constants = Get-Content -LiteralPath "$stage/Source/Release.inc"
+    if ("  DEVCPP_TITLE = 'Example IDE ' + DEVCPP_VERSION;" -cnotin $constants -or
+        "  DEVCPP = 'Dev-C++';" -cnotin $constants -or
+        '!define DEVCPP_NAME "Dev-C++"' -cnotin (Get-Content -LiteralPath "$stage/installer/ReleaseVersion.nsh")) {
+        throw 'The window title must be independent of the product and installer names.'
+    }
+    [IO.File]::WriteAllText($sample, $customTitle.Replace('Example IDE', "Bad'Title"))
+    Assert-Rejected { Get-ReleaseMetadata -Path $sample -Commit '' } 'invalid window title'
+    Write-Host '[OK] IDE title override and product name fallback.'
     $cases = @(
         'schemaVersion: 2', 'channel: nightly', 'channel: alpha', 'revision: -1',
         'revision: 1', 'revision: "0"', 'revision: 65536', 'channel: [dev]',

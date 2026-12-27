@@ -9,6 +9,7 @@ function Set-DelphiRelease([string]$Root, $Metadata, [switch]$CheckOnly) {
 // Generated from installer/release.yaml by Sync-ReleaseMetadata.ps1.
   DEVCPP = '$($Metadata.Name)';
   DEVCPP_VERSION = '$($Metadata.Version)';
+  DEVCPP_TITLE = '$($Metadata.WindowTitle) ' + DEVCPP_VERSION;
   PACKMAN_VERSION = '$($Metadata.PackmanVersion)';
 "@
     Set-ReleaseFile "$Root/Source/Release.inc" $constants -CheckOnly:$CheckOnly
