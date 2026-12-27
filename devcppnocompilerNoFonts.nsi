@@ -8,6 +8,7 @@
 !define DISPLAY_NAME "Embarcadero Dev-C++ ${DEVCPP_VERSION}"
 
 !include "MUI2.nsh"
+!include "installer\Uninstall.nsh"
 
 ####################################################################
 # Installer Attributes
@@ -95,15 +96,7 @@ Section "Embarcadero Dev-C++ program files (required)" SectionMain
   
   SetOutPath $INSTDIR
 
-  ; Allways create an uninstaller
-  WriteUninstaller "$INSTDIR\uninstall.exe"
-  
-  # registering into windows reg (regedit)
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Embarcadero Dev-Cpp" "DisplayName" "Embarcadero Dev-C++"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Embarcadero Dev-Cpp" "UninstallString" "$INSTDIR\uninstall.exe"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Embarcadero Dev-Cpp" "DisplayVersion" "${DEVCPP_VERSION}"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Embarcadero Dev-Cpp" "DisplayIcon" "$INSTDIR\devcpp.exe"
-  WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Embarcadero Dev-Cpp" "Publisher" "Embarcadero Technologies Inc."
+  !insertmacro RegisterDevCpp
 
   ; Write required files
   File "devcpp.exe"
@@ -348,7 +341,7 @@ Function BackupAssoc
   ;$0 is an extension - for example ".dev"
 
   ;check if backup already exists
-  ReadRegStr $1 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Embarcadero Dev-Cpp\Backup" "$0" 
+  ReadRegStr $1 HKLM "${DEVCPP_UNINSTALL_KEY}\Backup" "$0"
   ;don't backup if backup exists in registry
   StrCmp $1 "" 0 no_assoc
 
@@ -357,7 +350,7 @@ Function BackupAssoc
   StrCmp $1 "DevCpp$0" no_assoc
 
   StrCmp $1 "" no_assoc
-    WriteRegStr HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Embarcadero Dev-Cpp\Backup" "$0" "$1"
+    WriteRegStr HKLM "${DEVCPP_UNINSTALL_KEY}\Backup" "$0" "$1"
   no_assoc:
   
 FunctionEnd
@@ -367,7 +360,7 @@ Function un.RestoreAssoc
   ;$0 is an extension - for example ".dev"
 
   DeleteRegKey HKCR "$0"
-  ReadRegStr $1 HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Embarcadero Dev-Cpp\Backup" "$0"
+  ReadRegStr $1 HKLM "${DEVCPP_UNINSTALL_KEY}\Backup" "$0"
   StrCmp $1 "" no_backup
     WriteRegStr HKCR "$0" "" "$1"
     Call un.RefreshShellIcons
@@ -391,21 +384,6 @@ Function un.RefreshShellIcons
   ; By jerome tremblay - april 2003
   System::Call 'shell32.dll::SHChangeNotify(i, i, i, i) v \
   (${SHCNE_ASSOCCHANGED}, ${SHCNF_IDLIST}, 0, 0)'
-FunctionEnd
-
-Function un.DeleteDirIfEmpty
-  FindFirst $R0 $R1 "$0\*.*"
-  strcmp $R1 "." 0 NoDelete
-   FindNext $R0 $R1
-   strcmp $R1 ".." 0 NoDelete
-    ClearErrors
-    FindNext $R0 $R1
-    IfErrors 0 NoDelete
-     FindClose $R0
-     Sleep 1000
-     RMDir "$0"
-  NoDelete:
-   FindClose $R0
 FunctionEnd
 
 ####################################################################
@@ -479,12 +457,6 @@ Section "Uninstall"
   RMDir /r "$INSTDIR\Templates"
   RMDir /r "$INSTDIR\Astyle"
 
-  StrCpy $0 "$INSTDIR"
-  Call un.DeleteDirIfEmpty
-
-  ; Remove registry keys
-  DeleteRegKey HKLM "Software\Microsoft\Windows\CurrentVersion\Uninstall\Embarcadero Dev-C++"
-
   IfSilent +2 ; Don't ask when running in silent mode
   MessageBox MB_YESNO "Do you want to remove all the remaining configuration files?" IDNO Done
 
@@ -501,4 +473,5 @@ Section "Uninstall"
   Delete "$INSTDIR\devcpp.ci"
 
 Done:
+  !insertmacro UnregisterDevCpp
 SectionEnd
