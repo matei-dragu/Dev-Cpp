@@ -131,6 +131,23 @@ TDM-GCC also requires `tar.exe` to extract its component archives.
 PowerShell 7 on Linux and macOS has extraction packages configured for x64 and ARM64 and
 requires `tar` with XZ and LZMA support. All compiler packages currently target Windows.
 
+### Building the Windows helpers
+
+From the repository root on Windows x64, run
+
+```powershell
+.\scripts\Install-Toolchains.ps1 -Toolchain w64devkit
+.\scripts\Build-Helpers.ps1
+```
+
+The build checks the local toolchain and produces two 32-bit executables in
+`build/helpers/Win32/`. `ConsolePauser.exe` keeps a console open after a program
+exits. `devcppPortable.exe` launches the IDE with a local configuration directory.
+Place both beside `devcpp.exe` to use them. Building the helpers requires no Delphi installation.
+
+The **Windows build** workflow runs the same script and uploads both files as
+the `devcpp-helpers-win32` artifact on successful builds.
+
 # Dev C++ Release Notes
 
 ## Version 7.x (unreleased)
