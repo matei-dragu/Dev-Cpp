@@ -1,0 +1,123 @@
+#requires -Version 7.0
+<#
+.SYNOPSIS
+Validate release.yaml, the manual build defaults, installer variants and
+release channel rules without Delphi, NSIS or network access.
+#>
+[CmdletBinding()]
+param()
+
+Set-StrictMode -Version 3.0
+$ErrorActionPreference = 'Stop'
+Import-Module "$PSScriptRoot/ReleaseMetadata.psm1" -Scope Local
+Import-Module "$PSScriptRoot/WindowsBuild.psm1" -Scope Local
+Import-Module "$PSScriptRoot/DelphiBuild.psm1" -Scope Local
+$root = Split-Path -Parent $PSScriptRoot
+$release = Get-ReleaseMetadata
+& "$PSScriptRoot/Sync-ReleaseMetadata.ps1" -CheckOnly
+
+# Check the actual Delphi project wiring even on runners without a compiler.
+foreach ($stem in 'devcpp', 'Tools/Packman/Packman') {
+    $base = Join-Path $root "Source/$stem"
+    [xml]$project = Get-Content -LiteralPath "$base.dproj" -Raw
+    $program = Get-Content -LiteralPath "$base.dpr" -Raw
+    $resource = (Split-Path $stem -Leaf) + 'Version'
+    $versions = $project.SelectNodes("//*[local-name()='VerInfo_IncludeVerInfo']")
+    $inputs = $project.SelectNodes("//*[local-name()='RcCompile']/@Include").Value
+    if ($versions.Count -ne 1 -or $versions[0].InnerText -ne 'false' -or
+        "$resource.rc" -notin $inputs -or $program -notmatch "\{\`$R '$resource\.res' '$resource\.rc'\}") {
+        throw "Unexpected version resource setup in $stem."
+    }
+}
+$names = @($release.Installers.Values.FileName | Sort-Object -Unique)
+$scripts = @(Get-ChildItem -LiteralPath $root -File -Filter 'devcpp*.nsi')
+if ($names.Count -ne 5 -or $scripts.Count -ne $names.Count) { throw 'Expected five distinct installer names.' }
+foreach ($variant in $release.Installers.Values) {
+    $lines = Get-Content -LiteralPath (Join-Path $root $variant.Script)
+    if (('!define DEVCPP_VARIANT "' + $variant.Id + '"') -cnotin $lines -or
+        '!include "installer\Release.nsh"' -cnotin $lines -or
+        $lines -match '^\s*(!define\s+DEVCPP_(VERSION|FILE_VERSION)|OutFile\s)' -or
+        $variant.FileName -notmatch '\ADev-Cpp-[a-zA-Z0-9.+-]+-Setup\.exe\z') {
+        throw "Invalid release settings in $($variant.Script)."
+    }
+}
+Write-Host "[OK] $($release.Version) and five unique installer filenames."
+
+# Use independent examples so the tests also work after promoting the release.
+$build = Join-Path $root 'build'
+$stage = Join-Path $build ('.release-test-' + [IO.Path]::GetRandomFileName())
+$sample = Join-Path $stage 'release.yaml'
+$commit = '0123456789abcdef0123456789abcdef01234567'
+$fixture = @'
+schemaVersion: 1
+product:
+  name: "Dev-C++"
+  version: "9.10.42"
+  channel: dev
+  revision: 0
+components:
+  packman:
+    version: "3.1.2"
+installers:
+  default: no-compiler-no-fonts
+'@
+
+function Assert-Rejected([scriptblock]$Action, [string]$Case) {
+    try { & $Action | Out-Null }
+    catch { return }
+    throw "Accepted invalid release metadata ($Case)."
+}
+
+$null = New-Item -ItemType Directory -Path $stage
+try {
+    $null = [IO.Directory]::CreateDirectory("$stage/Source/Tools/Packman")
+    $null = [IO.Directory]::CreateDirectory("$stage/installer")
+    foreach ($channel in 'dev', 'alpha', 'beta', 'rc', 'stable') {
+        $revision = if ($channel -in 'dev', 'stable') { 0 } else { 12 }
+        $yaml = $fixture.Replace('channel: dev', "channel: $channel").Replace('revision: 0', "revision: $revision")
+        [IO.File]::WriteAllText($sample, $yaml)
+        $local = Get-ReleaseMetadata -Path $sample -Commit ''
+        $ci = Get-ReleaseMetadata -Path $sample -Commit $commit
+        $expected = switch ($channel) {
+            'dev' { '9.10.42-dev' }
+            'stable' { '9.10.42' }
+            default { "9.10.42-$channel.12" }
+        }
+        $ciVersion = if ($channel -eq 'dev') { '9.10.42-dev+g0123456' } else { $expected }
+        if ($local.Version -cne $expected -or $ci.Version -cne $ciVersion -or
+            $ci.FileVersion -cne "9.10.42.$revision" -or $ci.PackmanFileVersion -cne '3.1.2.0' -or
+            $ci.DefaultInstaller.FileName -cne "Dev-Cpp-$ciVersion-no-compiler-no-fonts-Setup.exe") {
+            throw "Incorrect $channel release metadata."
+        }
+        Set-DelphiRelease $stage $ci
+        Set-InstallerRelease $stage $ci
+        Set-DelphiRelease $stage $ci -CheckOnly
+        Set-InstallerRelease $stage $ci -CheckOnly
+        foreach ($path in 'Source/Release.inc', 'Source/DevCppVersion.rc', 'installer/ReleaseVersion.nsh') {
+            if (![IO.File]::ReadAllText("$stage/$path").Contains($ciVersion)) { throw "Missing $ciVersion in $path." }
+        }
+    }
+    [IO.File]::WriteAllText("$stage/Source/Release.inc", 'stale')
+    [IO.File]::WriteAllText("$stage/installer/ReleaseVersion.nsh", 'stale')
+    Assert-Rejected { Set-DelphiRelease $stage $ci -CheckOnly } 'stale Delphi defaults'
+    Assert-Rejected { Set-InstallerRelease $stage $ci -CheckOnly } 'stale installer defaults'
+    $cases = @(
+        'schemaVersion: 2', 'channel: nightly', 'channel: alpha', 'revision: -1',
+        'revision: 1', 'revision: "0"', 'revision: 65536', 'channel: [dev]',
+        'version: "01.2.3"', 'version: "1.2"', 'version: "65536.0.0"', 'version: "1.2.3-dev"',
+        'name: "bad;name"', 'default: unknown'
+    )
+    foreach ($case in $cases) {
+        $key = $case.Split(':')[0]
+        $line = [regex]::new("(?m)^( *)$($key): .*")
+        [IO.File]::WriteAllText($sample, $line.Replace($fixture, '$1' + $case, 1))
+        Assert-Rejected { Get-ReleaseMetadata -Path $sample -Commit '' } $case
+    }
+    [IO.File]::WriteAllText($sample, $fixture.Replace('3.1.2', '3.1'))
+    Assert-Rejected { Get-ReleaseMetadata -Path $sample -Commit '' } 'Packman version'
+    [IO.File]::WriteAllText($sample, $fixture)
+    Assert-Rejected { Get-ReleaseMetadata -Path $sample -Commit 'not-a-sha' } 'invalid commit'
+    Write-Host '[OK] All release channels, CI versions, stale defaults and invalid inputs.'
+} finally {
+    Remove-BuildStage $stage $build
+}

@@ -1,0 +1,23 @@
+// Generated from installer/release.yaml by Sync-ReleaseMetadata.ps1.
+1 VERSIONINFO
+ FILEVERSION 7,0,0,0
+ PRODUCTVERSION 7,0,0,0
+ FILETYPE 1
+ BEGIN
+   BLOCK "StringFileInfo"
+   BEGIN
+     BLOCK "040904E4"
+     BEGIN
+       VALUE "CompanyName", "Embarcadero Technologies, Inc.\0"
+       VALUE "FileDescription", "Embarcadero Dev-C++\0"
+       VALUE "FileVersion", "7.0.0.0\0"
+       VALUE "OriginalFilename", "devcpp.exe\0"
+       VALUE "ProductName", "Embarcadero Dev-C++\0"
+       VALUE "ProductVersion", "7.0.0-dev\0"
+     END
+   END
+   BLOCK "VarFileInfo"
+   BEGIN
+     VALUE "Translation", 0x0409, 1252
+   END
+ END

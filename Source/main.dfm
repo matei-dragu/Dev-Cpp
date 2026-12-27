@@ -1606,7 +1606,7 @@ object MainForm: TMainForm
           Top = 309
           Width = 17
           Height = 19
-          Caption = '6.3'
+          Caption = ''
           Font.Charset = DEFAULT_CHARSET
           Font.Color = clRed
           Font.Height = -13

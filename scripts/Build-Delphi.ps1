@@ -18,6 +18,8 @@ $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'Delphi AutoBuild requires Windows and a configured Delphi IDE.' }
 Import-Module "$PSScriptRoot\DelphiBuild.psm1" -Scope Local -Force
 Import-Module "$PSScriptRoot\WindowsBuild.psm1" -Scope Local -Force
+Import-Module "$PSScriptRoot\ReleaseMetadata.psm1" -Scope Local
+$metadata = Get-ReleaseMetadata
 $repo = Split-Path -Parent $PSScriptRoot
 $build = Join-Path $repo 'build'
 $release = 'build\delphi\Win32\Release'
@@ -106,13 +108,13 @@ function Invoke-DelphiBuild([string]$Name) {
         $lines | Select-Object -Last 12 | Out-Host
         throw "Delphi did not confirm a Win32 Release build. See $logs\$Name.err"
     }
-    $resources = if ($Name -eq 'Packman') { 'PackmanIcons.res' } else { 'Icons.res', 'DefaultFiles.res' }
+    $resources = if ($Name -eq 'Packman') { 'PackmanIcons.res', 'PackmanVersion.res' } else { 'Icons.res', 'DefaultFiles.res', 'DevCppVersion.res' }
     foreach ($file in $resources) {
         if ((Get-Item -LiteralPath "$folder\$file").Length -le 32) {
             throw "Empty $file after AutoBuild. Try a shorter checkout path."
         }
     }
-    Assert-DelphiOutput "$work\$release" $Name
+    Assert-DelphiOutput "$work\$release" $Name $metadata
     @{
         source = $sourceHash
         exe = (Get-FileHash -LiteralPath "$work\$release\$Name.exe").Hash
@@ -125,7 +127,8 @@ $null = [IO.Directory]::CreateDirectory($logs)
 $work = Join-Path $build ('d' + [guid]::NewGuid().ToString('N').Substring(0, 5))
 $null = New-Item -ItemType Directory -Path $work
 try {
-    $sourceHash = Get-DelphiSourceHash -CopyTo $work
+    $sourceHash = Get-DelphiSourceHash $metadata -CopyTo $work
+    Set-DelphiRelease $work $metadata
     $null = New-Item -ItemType Directory -Path "$work\scripts"
     Copy-Item -LiteralPath "$PSScriptRoot\Install-Dependencies.ps1" -Destination "$work\scripts"
     $delphi = & "$work\scripts\Install-Dependencies.ps1" -Project $Project -BdsRoot $BdsRoot -PassThru
@@ -136,7 +139,7 @@ try {
     # Publish only after every requested project has passed its checks.
     $null = [IO.Directory]::CreateDirectory($output)
     if ('devcpp' -in $names) {
-        $layout = Get-InstallerLayout
+        $layout = Get-InstallerLayout $metadata
         foreach ($asset in $layout.Assets + $layout.Files + 'ClangFormat') {
             Copy-Item -LiteralPath "$repo\$asset" -Destination $output -Recurse -Force
         }

@@ -15,7 +15,7 @@ Checking and preparing dependencies
 -----------------------------------
 
 By default, the script checks only Dev-C++. To check its eight VCL styles
-and three compiled resources without changing any files, run
+and four compiled resources without changing any files, run
 
     .\scripts\Install-Dependencies.ps1 -CheckOnly
 
@@ -25,20 +25,38 @@ It reports missing styles and leaves package installation to you.
     .\scripts\Install-Dependencies.ps1
 
 Delphi's Borland Resource Compiler (brcc32.exe) compiles DefaultFiles.rc,
-Icons.rc and VCL\vcl-styles-utils\Common\AwesomeFont.RC under Source.
+Icons.rc, DevCppVersion.rc and VCL\vcl-styles-utils\Common\AwesomeFont.RC
+under Source.
 The build embeds the resulting .res files in devcpp.exe. If brcc32.exe
 produces an empty resource, try a shorter checkout path.
 
 The complete build includes Packman and requires 12 distinct VCL styles
-and four compiled resources. Packman adds Windows10Blue.vsf,
-Windows10Dark.vsf, Windows10Green.vsf, Windows10Purple.vsf and
-Source\Tools\Packman\PackmanIcons.res. To check both projects, run
+and six compiled resources. Packman adds Windows10Blue.vsf,
+Windows10Dark.vsf, Windows10Green.vsf and Windows10Purple.vsf, plus
+PackmanIcons.res and PackmanVersion.res under Source\Tools\Packman.
+To check both projects, run
 
     .\scripts\Install-Dependencies.ps1 -Project All -CheckOnly
 
 This checks resources in the source tree. Build-All.ps1 compiles them in
 an isolated copy, so a successful build can still leave these files
 missing from the source tree.
+
+Release versions
+----------------
+
+Edit installer\release.yaml to change versions. With the distribution
+dependencies installed, refresh the manual build defaults in PowerShell 7.
+
+    .\scripts\Sync-ReleaseMetadata.ps1
+    .\scripts\Test-ReleaseMetadata.ps1
+
+Source\Release.inc supplies the application captions. DevCppVersion.rc
+and Tools\Packman\PackmanVersion.rc store the Windows versions separately
+from Delphi's automatic version fields. Leave the automatic fields disabled
+so a display version such as 7.0.0-dev can use numeric file version 7.0.0.0.
+The sync command also updates installer\ReleaseVersion.nsh for manual NSIS
+builds. Normal builds generate these files in their isolated copies.
 
 VCL styles and GetIt
 --------------------

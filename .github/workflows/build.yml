@@ -15,6 +15,8 @@ jobs:
     name: Windows x64
     runs-on: windows-2022
     timeout-minutes: 20
+    env:
+      DEVCPP_BUILD_SHA: ${{ github.sha }}
     defaults:
       run:
         shell: pwsh
@@ -36,6 +38,13 @@ jobs:
       - name: Install distribution dependencies
         id: distribution
         run: ./scripts/Install-DistributionDependencies.ps1
+
+      - name: Validate release metadata
+        id: release
+        run: |
+          ./scripts/Test-ReleaseMetadata.ps1
+          Import-Module ./scripts/ReleaseMetadata.psm1
+          "version=$((Get-ReleaseMetadata).Version)" >> $env:GITHUB_OUTPUT
 
       - name: Install w64devkit
         id: toolchain
@@ -87,14 +96,17 @@ jobs:
         if: always()
         env:
           VERSIONS: ${{ steps.tools.outputs.versions }}
+          RELEASE_VERSION: ${{ steps.release.outputs.version }}
         run: |
           @(
             '## Windows build'
+            if ($env:RELEASE_VERSION) { "Dev-C++ $env:RELEASE_VERSION" }
             "$($PSVersionTable.OS) ($env:RUNNER_ARCH), PowerShell $($PSVersionTable.PSVersion)"
             ''
             '| Check | Result |'
             '| --- | --- |'
             '| Install distribution dependencies | ${{ steps.distribution.outcome }} |'
+            '| Validate release metadata | ${{ steps.release.outcome }} |'
             '| Install w64devkit | ${{ steps.toolchain.outcome }} |'
             '| Verify distribution dependencies | ${{ steps.check_distribution.outcome }} |'
             '| Verify w64devkit | ${{ steps.check_toolchain.outcome }} |'

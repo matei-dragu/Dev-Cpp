@@ -1,22 +1,81 @@
 #requires -Version 7.0
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
+Import-Module "$PSScriptRoot/ReleaseMetadata.psm1" -Scope Local
 $repo = Split-Path -Parent $PSScriptRoot
 
-function Get-DelphiSourceHash([string]$CopyTo) {
+function Set-DelphiRelease([string]$Root, $Metadata, [switch]$CheckOnly) {
+    $constants = @"
+// Generated from installer/release.yaml by Sync-ReleaseMetadata.ps1.
+  DEVCPP = '$($Metadata.Name)';
+  DEVCPP_VERSION = '$($Metadata.Version)';
+  PACKMAN_VERSION = '$($Metadata.PackmanVersion)';
+"@
+    Set-ReleaseFile "$Root/Source/Release.inc" $constants -CheckOnly:$CheckOnly
+
+    # Delphi feeds ProductVersion into the numeric PRODUCTVERSION directive.
+    # Standard Windows resources let the display string include a SemVer suffix.
+    foreach ($app in 'devcpp', 'Packman') {
+        if ($app -eq 'devcpp') {
+            $path = 'Source/DevCppVersion.rc'
+            $name = $Metadata.Name
+            $file = $Metadata.FileVersion
+            $version = $Metadata.Version
+            $company = 'Embarcadero Technologies, Inc.'
+        } else {
+            $path = 'Source/Tools/Packman/PackmanVersion.rc'
+            $name = 'Packman'
+            $file = $Metadata.PackmanFileVersion
+            $version = $Metadata.PackmanVersion
+            $company = ''
+        }
+        $numeric = $file.Replace('.', ',')
+        $resource = @"
+// Generated from installer/release.yaml by Sync-ReleaseMetadata.ps1.
+1 VERSIONINFO
+ FILEVERSION $numeric
+ PRODUCTVERSION $numeric
+ FILETYPE 1
+ BEGIN
+   BLOCK "StringFileInfo"
+   BEGIN
+     BLOCK "040904E4"
+     BEGIN
+       VALUE "CompanyName", "$company\0"
+       VALUE "FileDescription", "$name\0"
+       VALUE "FileVersion", "$file\0"
+       VALUE "OriginalFilename", "$app.exe\0"
+       VALUE "ProductName", "$name\0"
+       VALUE "ProductVersion", "$version\0"
+     END
+   END
+   BLOCK "VarFileInfo"
+   BEGIN
+     VALUE "Translation", 0x0409, 1252
+   END
+ END
+"@
+        Set-ReleaseFile (Join-Path $Root $path) $resource -CheckOnly:$CheckOnly
+    }
+}
+
+function Get-DelphiSourceHash($Metadata, [string]$CopyTo) {
     # Use the working tree, including edits that have not been committed. Avoid
     # IDE state, old compiler output and stale resources in the isolated build.
-    $paths = @('devcpp.ico', 'devcpp.exe.manifest', 'Lang\English.lng')
+    $paths = @('devcpp.ico', 'devcpp.exe.manifest', 'Lang\English.lng', 'installer\release.yaml')
     $paths += Get-ChildItem -LiteralPath "$repo\Source" -File -Recurse |
         Where-Object {
             $_.Extension -in '.dproj', '.dpr', '.pas', '.dfm', '.inc', '.obj', '.rc', '.res', '.dcr',
                 '.bmp', '.png', '.jpg', '.ico', '.svg', '.ttf', '.vsf', '.manifest' -and
-            $_.Name -notin 'devcpp.res', 'Packman.res', 'DefaultFiles.res', 'Icons.res', 'AwesomeFont.res', 'PackmanIcons.res' -and
+            $_.Name -notin 'devcpp.res', 'Packman.res', 'DefaultFiles.res', 'Icons.res', 'AwesomeFont.res', 'PackmanIcons.res',
+                'DevCppVersion.res', 'PackmanVersion.res' -and
             $_.FullName -notmatch '\\__(history|recovery)\\'
         } | ForEach-Object { [IO.Path]::GetRelativePath($repo, $_.FullName) }
 
     $hash = [Security.Cryptography.IncrementalHash]::CreateHash('SHA256')
     try {
+        # CI can add a commit identifier without modifying release.yaml.
+        $hash.AppendData([Text.Encoding]::UTF8.GetBytes($Metadata.Version))
         [array]::Sort($paths, [StringComparer]::Ordinal)
         foreach ($relative in $paths) {
             $bytes = [IO.File]::ReadAllBytes("$repo\$relative")
@@ -35,18 +94,12 @@ function Get-DelphiSourceHash([string]$CopyTo) {
     }
 }
 
-function Assert-DelphiOutput([string]$Directory, [string]$Name) {
-    $project = if ($Name -eq 'Packman') { 'Tools\Packman\Packman.dproj' } else { 'devcpp.dproj' }
-    [xml]$xml = Get-Content -LiteralPath "$repo\Source\$project" -Raw
-    $release = $xml.Project.PropertyGroup | Where-Object { $_.GetAttribute('Condition') -eq "'`$(Cfg_1_Win32)'!=''" }
-    if ($release.VerInfo_Keys -notmatch '(?:^|;)FileVersion=([^;]+)') {
-        throw "Missing Win32 Release file version in $project."
-    }
-    $version = $Matches[1]
+function Assert-DelphiOutput([string]$Directory, [string]$Name, $Metadata) {
     $exe = Get-Item -LiteralPath "$Directory\$Name.exe"
-    $product = if ($Name -eq 'Packman') { 'Packman' } else { 'Embarcadero Dev C++' }
-    if ($exe.VersionInfo.ProductName -ne $product -or $exe.VersionInfo.FileVersion -ne $version) {
-        throw "Expected $product $version at $exe."
+    if ($Name -eq 'Packman') {
+        Assert-ReleaseBinary $exe.FullName 'Packman' $Metadata.PackmanFileVersion $Metadata.PackmanVersion
+    } else {
+        Assert-ReleaseBinary $exe.FullName $Metadata.Name $Metadata.FileVersion $Metadata.Version
     }
     $reader = [IO.BinaryReader]::new($exe.OpenRead())
     try {
@@ -62,12 +115,12 @@ function Assert-DelphiOutput([string]$Directory, [string]$Name) {
     if ("$Name.res" -notin $tail -or !($tail -match '^Program entry point at ')) {
         throw "Missing or invalid Delphi map for $Name."
     }
-    Write-Host "[OK] $Name.exe $version (Win32 Release) and $Name.map"
+    Write-Host "[OK] $Name.exe $($exe.VersionInfo.ProductVersion) (Win32 Release) and $Name.map"
 }
 
-function Get-ApplicationRelease {
+function Get-ApplicationRelease($Metadata) {
     $directory = Join-Path $repo 'build\delphi\Win32\Release'
-    $sourceHash = Get-DelphiSourceHash
+    $sourceHash = Get-DelphiSourceHash $Metadata
     foreach ($name in 'devcpp', 'Packman') {
         $record = "$Directory\$name.build.json"
         if (!(Test-Path -LiteralPath $record -PathType Leaf)) {
@@ -75,7 +128,7 @@ function Get-ApplicationRelease {
         }
         $receipt = Get-Content -LiteralPath $record -Raw | ConvertFrom-Json
         if ($receipt.source -ne $sourceHash) { throw "Stale $name build. Run scripts\Build-Delphi.ps1 again." }
-        Assert-DelphiOutput $Directory $name
+        Assert-DelphiOutput $Directory $name $Metadata
         foreach ($ext in 'exe', 'map') {
             if ((Get-FileHash -LiteralPath "$Directory\$name.$ext").Hash -ne $receipt.$ext) {
                 throw "$name.$ext has changed since the Delphi build."
@@ -85,4 +138,4 @@ function Get-ApplicationRelease {
     return $directory
 }
 
-Export-ModuleMember -Function Get-DelphiSourceHash, Assert-DelphiOutput, Get-ApplicationRelease
+Export-ModuleMember -Function Set-DelphiRelease, Get-DelphiSourceHash, Assert-DelphiOutput, Get-ApplicationRelease

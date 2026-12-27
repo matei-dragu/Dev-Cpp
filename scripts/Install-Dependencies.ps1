@@ -172,11 +172,11 @@ try {
     $styles = @()
     if ($Project -ne 'Packman') {
         $styles += Get-ProjectStyles 'devcpp.dproj'
-        $resources += 'DefaultFiles.rc', 'Icons.rc'
+        $resources += 'DefaultFiles.rc', 'Icons.rc', 'DevCppVersion.rc'
     }
     if ($Project -ne 'DevCpp') {
         $styles += Get-ProjectStyles 'Tools\Packman\Packman.dproj'
-        $resources += 'Tools\Packman\PackmanIcons.rc'
+        $resources += 'Tools\Packman\PackmanIcons.rc', 'Tools\Packman\PackmanVersion.rc'
     }
     $styles = @($styles | Sort-Object -Unique)
     if (!$styles.Count) { throw 'No VCL styles found.' }

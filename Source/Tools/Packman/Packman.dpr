@@ -26,11 +26,12 @@ uses
   Config in 'Config.pas';
 
 {$R *.res}
+{$R 'PackmanVersion.res' 'PackmanVersion.rc'}
 {$R 'PackmanIcons.res' 'PackmanIcons.rc'}
 
 begin
   Application.Initialize;
-  Application.Title := 'Package Manager';
   Application.CreateForm(TMainForm, MainForm);
+  Application.Title := MainForm.Caption;
   Application.Run;
 end.

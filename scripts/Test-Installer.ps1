@@ -27,7 +27,9 @@ if ($RunInstaller) {
 $repo = Split-Path -Parent $PSScriptRoot
 $build = Join-Path $repo 'build'
 Import-Module "$PSScriptRoot\WindowsBuild.psm1" -Scope Local -Force
-$layout = Get-InstallerLayout
+Import-Module "$PSScriptRoot\ReleaseMetadata.psm1" -Scope Local
+$metadata = Get-ReleaseMetadata
+$layout = Get-InstallerLayout $metadata
 $scriptName = $layout.Script
 
 function New-TestInstaller {
@@ -49,9 +51,26 @@ function New-TestInstaller {
         [IO.File]::WriteAllText((Join-Path $stage "$name.map"), "Test fixture for $name")
     }
 
-    $package = Invoke-InstallerCompiler $stage $scriptName $makeNsis
+    $package = Invoke-InstallerCompiler $stage $layout $makeNsis
     Write-Host "[OK] Compiled $scriptName with the Win32 helpers and test fixtures."
     return $package
+}
+
+function Test-VariantHeaders {
+    # Compile the shared header with each legacy script's actual variant ID.
+    # These tiny probes need neither fonts nor a legacy compiler payload.
+    foreach ($variant in $metadata.Installers.Values) {
+        if ($variant.Id -eq $metadata.DefaultInstaller.Id) { continue }
+        $header = Get-Content -LiteralPath (Join-Path $repo $variant.Script) |
+            Where-Object { $_ -match '^!define DEVCPP_VARIANT |^!include "installer\\Release\.nsh"' }
+        $scriptPath = Join-Path $stage $variant.Script
+        @($header; 'Section'; 'SectionEnd') | Set-Content -LiteralPath $scriptPath -Encoding utf8
+        & $makeNsis /V2 $scriptPath | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "Failed to compile release header for $($variant.Script)." }
+        $file = Join-Path $stage $variant.FileName
+        Assert-ReleaseBinary $file $metadata.Name $metadata.FileVersion $metadata.Version
+    }
+    Write-Host '[OK] Verified filenames and embedded versions for all five NSIS variants.'
 }
 
 function Invoke-Setup([string]$Path, [string]$Arguments) {
@@ -77,7 +96,7 @@ function Assert-Registration([int]$ExpectedCount) {
     $roots = 'HKLM:\SOFTWARE', 'HKLM:\SOFTWARE\WOW6432Node', 'HKCU:\SOFTWARE', 'HKCU:\SOFTWARE\WOW6432Node'
     $entries = @(foreach ($root in $roots) {
         Get-ItemProperty -Path "$root\$uninstallRoot\*" -Name DisplayName -ErrorAction SilentlyContinue |
-            Where-Object { $_.DisplayName -eq 'Embarcadero Dev-C++' }
+            Where-Object { $_.DisplayName -eq $metadata.Name }
     })
     if ($entries.Count -ne $ExpectedCount) {
         throw "Expected $ExpectedCount Dev-C++ uninstall entries, found $($entries.Count)."
@@ -95,8 +114,8 @@ function Install-AndVerify {
     Assert-Registration 1
     $registration = Get-ItemProperty -LiteralPath $key
     $expected = @{
-        DisplayName = 'Embarcadero Dev-C++'
-        DisplayVersion = $version
+        DisplayName = $metadata.Name
+        DisplayVersion = $metadata.Version
         DisplayIcon = "$install\devcpp.exe"
         Publisher = 'Embarcadero Technologies Inc.'
         UninstallString = '"{0}\uninstall.exe"' -f $install
@@ -197,9 +216,7 @@ $stage = Join-Path $parent ('.installer-test-' + [IO.Path]::GetRandomFileName())
 $null = New-Item -ItemType Directory -Path $stage
 try {
     $setup = New-TestInstaller
-    $definition = Get-Content -LiteralPath (Join-Path $stage $scriptName) -Raw
-    if ($definition -notmatch '(?m)^!define\s+DEVCPP_VERSION\s+"([^"]+)"') { throw 'Missing installer version.' }
-    $version = $Matches[1]
+    Test-VariantHeaders
     $payload = @(Get-InstallerPayload $stage $layout)
     if ($RunInstaller) { Test-InstallerLifecycle }
     else { Write-Host '[OK] Compile-only check completed without running the installer.' }

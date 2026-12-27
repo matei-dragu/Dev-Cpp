@@ -118,7 +118,7 @@ implementation
 
 uses
   InstallWizards, PackmanUtils, RemoveForms, VerifyForms, AboutForms,
-  PackmanExitCodesU, Vcl.Themes, SVGInterfaces, SVGIconImageCollection,
+  PackmanExitCodesU, Version, Vcl.Themes, SVGInterfaces, SVGIconImageCollection,
   SVGIconVirtualImageList, SVGIconImageList;
 
 {$R *.dfm}
@@ -199,6 +199,7 @@ var
   //StyleName: string;
   StyleParam:string;
 begin
+  Caption := DEVCPP + ' Package Manager (version ' + PACKMAN_VERSION + ')';
   AddStylesToMenu;
 
   Randomize;
