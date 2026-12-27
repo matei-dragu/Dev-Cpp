@@ -2,11 +2,58 @@
 # Download and unpack pinned release assets. Never launch a toolchain installer.
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
+$downloadSeconds = 180
+$extractSeconds = 120
 
 function Assert-ReleaseAsset($Asset) {
     if ($Asset.url -cnotmatch '^https://[^/?#\s]+/(?:[^?#\s]+/)?[a-zA-Z0-9][a-zA-Z0-9_.+-]*$' -or
         $Asset.sha256 -notmatch '^[0-9a-f]{64}$') {
         throw "Invalid HTTPS release URL or SHA-256 for '$($Asset.url)'."
+    }
+}
+
+function Save-ReleaseDownload([string]$Url, [string]$File, [string]$Name) {
+    # Use one deadline for connection, redirects and streaming the entire body.
+    Add-Type -AssemblyName System.Net.Http
+    $client = [Net.Http.HttpClient]::new()
+    try {
+        $client.Timeout = [Threading.Timeout]::InfiniteTimeSpan
+        $client.DefaultRequestHeaders.UserAgent.ParseAdd('Dev-Cpp-Toolchains/1.0')
+        for ($attempt = 1; $attempt -le 3; $attempt++) {
+            Write-Host "  Downloading $Name (attempt $attempt/3, $downloadSeconds second limit)"
+            $deadline = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds($downloadSeconds))
+            $response = $null
+            $output = $null
+            try {
+                $response = $client.GetAsync($Url, [Net.Http.HttpCompletionOption]::ResponseHeadersRead,
+                    $deadline.Token).GetAwaiter().GetResult()
+                $null = $response.EnsureSuccessStatusCode()
+                $source = $response.Content.ReadAsStreamAsync().GetAwaiter().GetResult()
+                $output = [IO.File]::Create($File)
+                # .NET Framework streams can ignore cancellation during a blocked read.
+                # Stop waiting at the deadline even if the copy has yet to complete.
+                $copy = $source.CopyToAsync($output, 81920, $deadline.Token)
+                $timeout = [Threading.Tasks.Task]::Delay(-1, $deadline.Token)
+                $null = [Threading.Tasks.Task]::WhenAny($copy, $timeout).GetAwaiter().GetResult()
+                $deadline.Token.ThrowIfCancellationRequested()
+                $null = $copy.GetAwaiter().GetResult()
+                return
+            } catch [Net.Http.HttpRequestException], [OperationCanceledException], [IO.IOException] {
+                if ($response -and !$response.IsSuccessStatusCode -and
+                    [int]$response.StatusCode -notin 408, 429, 500, 502, 503, 504) { throw }
+                $reason = if ($deadline.IsCancellationRequested) { "timed out after $downloadSeconds seconds" }
+                          else { $_.Exception.Message }
+                if ($attempt -eq 3) { throw "Download of $Name failed after $attempt attempts. $reason" }
+                Write-Warning "Download of $Name failed. $reason Retrying."
+            } finally {
+                if ($response) { $response.Dispose() }
+                if ($output) { $output.Dispose() }
+                $deadline.Dispose()
+            }
+            Start-Sleep -Seconds (2 * $attempt)
+        }
+    } finally {
+        $client.Dispose()
     }
 }
 
@@ -27,17 +74,57 @@ function Get-ReleaseArchive($Asset, [string]$Cache, [switch]$Offline) {
     [IO.Directory]::CreateDirectory($Cache) | Out-Null
     $partial = Join-Path $Cache ([IO.Path]::GetRandomFileName())
     try {
-        Write-Host "  Downloading $name"
-        $ProgressPreference = 'SilentlyContinue'
-        Invoke-WebRequest -UseBasicParsing -Uri $Asset.url -OutFile $partial
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        Save-ReleaseDownload $Asset.url $partial $name
         if ((Get-FileHash -LiteralPath $partial -Algorithm SHA256).Hash -ne $Asset.sha256) {
             throw "SHA-256 mismatch for downloaded $name."
         }
         Move-Item -LiteralPath $partial -Destination $path -Force
+        Write-Host ('  [OK] Downloaded and verified {0} in {1:N1}s' -f $name, $timer.Elapsed.TotalSeconds)
     } finally {
         if (Test-Path -LiteralPath $partial) { Remove-Item -LiteralPath $partial -Force }
     }
     return $path
+}
+
+function Invoke-ArchiveCommand([string]$Program, [string[]]$Arguments, [Diagnostics.Stopwatch]$Timer) {
+    # Listing and extraction share the same budget for each archive.
+    $remaining = $extractSeconds * 1000 - $Timer.ElapsedMilliseconds
+    if ($remaining -le 0) { throw "Archive processing exceeded $extractSeconds seconds." }
+    $start = [Diagnostics.ProcessStartInfo]::new($Program)
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.RedirectStandardInput = $true
+    $start.RedirectStandardOutput = $true
+    $start.RedirectStandardError = $true
+    $start.StandardOutputEncoding = [Text.Encoding]::UTF8
+    if ($PSVersionTable.PSVersion.Major -ge 7) {
+        foreach ($arg in $Arguments) { $start.ArgumentList.Add($arg) }
+    } else {
+        # Windows PowerShell 5.1 lacks ArgumentList. Paths cannot contain quotes.
+        $start.Arguments = '"' + ($Arguments -join '" "') + '"'
+    }
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        $process.StandardInput.Close()
+        $stdout = $process.StandardOutput.ReadToEndAsync()
+        $stderr = $process.StandardError.ReadToEndAsync()
+        if (!$process.WaitForExit([int]$remaining)) {
+            throw "Timed out after $extractSeconds seconds running $Program $Arguments."
+        }
+        if (!$stdout.Wait(5000) -or !$stderr.Wait(5000)) { throw "Timed out reading output from $Program." }
+        if ($process.ExitCode -ne 0) {
+            throw "$Program $Arguments exited with $($process.ExitCode). $($stderr.Result)"
+        }
+        return $stdout.Result
+    } finally {
+        if (!$process.HasExited) {
+            if ($PSVersionTable.PSVersion.Major -ge 7) { $process.Kill($true) }
+            else { $process.Kill() }
+            $null = $process.WaitForExit(5000)
+        }
+        $process.Dispose()
+    }
 }
 
 function Get-ArchiveReader($Config, [string]$Downloads, [string]$Workspace, [switch]$Offline) {
@@ -54,6 +141,7 @@ function Get-ArchiveReader($Config, [string]$Downloads, [string]$Workspace, [swi
     # Always extract the pinned reader without launching its installer.
     $dir = Join-Path $Workspace '7zip'
     [IO.Directory]::CreateDirectory($dir) | Out-Null
+    $timer = [Diagnostics.Stopwatch]::StartNew()
     if ($os -eq 'windows') {
         $reader = Join-Path $dir '7z.exe'
         # Windows Server 2022 ships tar without LZMA support. Use an installed
@@ -65,43 +153,64 @@ function Get-ArchiveReader($Config, [string]$Downloads, [string]$Workspace, [swi
         }
         if ($bootstrap) {
             Write-Host "  Unpacking 7-Zip $($Config.version) with $bootstrap"
-            & $bootstrap e -t7z -y -bso0 "-o$dir" $archive 7z.exe 7z.dll
+            $null = Invoke-ArchiveCommand $bootstrap @('e', '-t7z', '-y', '-bso0', "-o$dir", $archive, '7z.exe', '7z.dll') $timer
         } else {
             Write-Host "  Unpacking 7-Zip $($Config.version) with tar.exe"
-            & tar.exe -xf $archive -C $dir 7z.exe 7z.dll
+            $null = Invoke-ArchiveCommand 'tar.exe' @('-xf', $archive, '-C', $dir, '7z.exe', '7z.dll') $timer
         }
-        if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $reader -PathType Leaf) -or
+        if (!(Test-Path -LiteralPath $reader -PathType Leaf) -or
             !(Test-Path -LiteralPath (Join-Path $dir '7z.dll') -PathType Leaf)) {
             throw "Could not unpack 7-Zip $($Config.version) on $platform. Install 7-Zip or use tar.exe with LZMA support."
         }
     } else {
         $reader = Join-Path $dir '7zz'
-        & tar -xf $archive -C $dir
-        if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $reader -PathType Leaf)) {
+        $null = Invoke-ArchiveCommand 'tar' @('-xf', $archive, '-C', $dir) $timer
+        if (!(Test-Path -LiteralPath $reader -PathType Leaf)) {
             throw "Could not unpack 7-Zip $($Config.version) with tar on $platform."
         }
     }
     return $reader
 }
 
-function Assert-ArchivePaths([string[]]$Names) {
+function Expand-CheckedArchive($Reader, $Type, $Archive, $Destination, $Timer) {
+    $listing = Invoke-ArchiveCommand $Reader @('l', $Type, '-ba', '-slt', '-sccUTF-8', $Archive) $Timer
+    $entries = [regex]::Matches($listing, '(?m)^Path = ([^\r\n]+)')
+    if (!$entries.Count) { throw "No entries found in $Archive." }
     # Treat both separators as significant, including when staging on Unix.
-    $bad = $Names -match '(^[/\\]|:|(^|[/\\])\.\.([/\\]|$))'
-    if ($bad) { throw "Unsafe archive path '$($bad[0])'." }
+    foreach ($entry in $entries) {
+        $name = $entry.Groups[1].Value
+        if ($name -match '(^[/\\]|:|(^|[/\\])\.\.([/\\]|$))') { throw "Unsafe archive path '$name'." }
+    }
+    if ($listing -match '(?m)^(Symbolic Link|Hard Link) = [^\r\n]|^Attributes = .* l[rwx-]') {
+        throw "Link entries are not allowed in $Archive."
+    }
+    # TAR payloads may only contain regular files and directories.
+    if ($Type -eq '-ttar' -and [regex]::Matches($listing, '(?m)^Mode = [-d]').Count -ne $entries.Count) {
+        throw "Unexpected entry type in $Archive."
+    }
+    $null = Invoke-ArchiveCommand $Reader @('x', $Type, '-y', '-bso0', "-o$Destination", $Archive) $Timer
 }
 
 function Expand-TdmArchive([string]$Reader, [string]$Archive, $Package, [string]$Stage) {
     # The NSIS payload includes the ordered component manifest and all of
     # its tarballs. Ignore the download URLs and NSIS plugins completely.
     $parts = Join-Path $Stage 'components'
-    & $Reader e -tNsis -y -bso0 "-o$parts" $Archive '-ir!*.tar.*' '-ir!inner-manifest-tdm64.txt'
-    if ($LASTEXITCODE -ne 0) { throw "Failed to unpack the NSIS payload of $Archive." }
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $null = Invoke-ArchiveCommand $Reader @('e', '-tNsis', '-y', '-bso0', "-o$parts", $Archive,
+        '-ir!*.tar.*', '-ir!inner-manifest-tdm64.txt') $timer
     [xml]$manifest = Get-Content -LiteralPath (Join-Path $parts 'inner-manifest-tdm64.txt') -Raw
     $root = Join-Path $Stage 'payload'
     [IO.Directory]::CreateDirectory($root) | Out-Null
-    foreach ($component in $manifest.SelectNodes('//Archive')) {
+    $components = $manifest.SelectNodes('//Archive')
+    if (!$components.Count) { throw "Missing component list in $Archive." }
+    $index = 0
+    foreach ($component in $components) {
         $name = ([uri]$component.path).Segments[-1]
         if ($name -notmatch '^[a-z0-9_+.-]+\.tar\.(xz|lzma)$') { throw "Invalid TDM component $name." }
+        $type = '-t' + $Matches[1]
+        $index++
+        Write-Host ('  [{0:D2}/{1:D2}] Extracting {2}' -f $index, $components.Count, $name)
+        $timer.Restart()
         $file = Join-Path $parts $name
         if ($Package.Contains('componentHashes') -and $Package.componentHashes.Contains($name)) {
             if ((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $Package.componentHashes[$name]) {
@@ -110,13 +219,16 @@ function Expand-TdmArchive([string]$Reader, [string]$Archive, $Package, [string]
         } elseif ((Get-Item -LiteralPath $file).Length -ne [long]$component.arcsize) {
             throw "Unexpected size of $name."
         }
-        $paths = & tar -tf $file
-        if ($LASTEXITCODE -ne 0) { throw "Cannot read $name." }
-        Assert-ArchivePaths $paths
-        $details = & tar -tvf $file
-        if ($LASTEXITCODE -ne 0 -or ($details -match '^[^-d]')) { throw "Unexpected entry type in $name." }
-        & tar -xf $file -C $root
-        if ($LASTEXITCODE -ne 0) { throw "Failed to extract $name." }
+        # Decompress once, then validate and extract the same TAR with the pinned reader.
+        # Keep binary data out of PowerShell pipelines, including on Windows PowerShell 5.1.
+        $tar = Join-Path $parts ([IO.Path]::GetFileNameWithoutExtension($name))
+        try {
+            $null = Invoke-ArchiveCommand $Reader @('e', $type, '-y', '-bso0', "-o$parts", $file) $timer
+            Expand-CheckedArchive $Reader '-ttar' $tar $root $timer
+        } finally {
+            if (Test-Path -LiteralPath $tar -PathType Leaf) { Remove-Item -LiteralPath $tar -Force }
+        }
+        Write-Host ('  [OK] {0} in {1:N1}s' -f $name, $timer.Elapsed.TotalSeconds)
     }
     return $root
 }
@@ -125,15 +237,7 @@ function Expand-ToolchainArchive([string]$Reader, [string]$Archive, $Package, [s
     if ($Package.format -eq 'nsis-tar') { return Expand-TdmArchive $Reader $Archive $Package $Stage }
 
     $type = if ($Package.format -eq 'zip') { '-tzip' } else { '-t7z' }
-    $listing = & $Reader l $type -ba -slt $Archive
-    if ($LASTEXITCODE -ne 0) { throw "Cannot read $Archive." }
-    if ($listing -match '^(Symbolic Link|Hard Link) = .|^Attributes = .* l[rwx-]') {
-        throw "Link entries are not allowed in $Archive."
-    }
-    $paths = ($listing -cmatch '^Path = ') -creplace '^Path = ', ''
-    Assert-ArchivePaths $paths
-    & $Reader x $type -y -bso0 "-o$Stage" $Archive
-    if ($LASTEXITCODE -ne 0) { throw "Failed to extract $Archive." }
+    Expand-CheckedArchive $Reader $type $Archive $Stage ([Diagnostics.Stopwatch]::StartNew())
     return Join-Path $Stage $Package.root
 }
 

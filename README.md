@@ -221,12 +221,19 @@ all its packages. It leaves the system PATH unchanged. A failed check or install
 exit code 1. Verification checks installation records and hashes of required files without
 running the compilers.
 
-For cross-platform packaging, the script selects 7-Zip for the machine unpacking the files.
-On Windows, use Windows PowerShell 5.1 or PowerShell 7. The script uses an installed
-7-Zip or falls back to `tar.exe` with LZMA support to unpack the pinned 7-Zip reader.
-TDM-GCC also requires `tar.exe` to extract its component archives.
-PowerShell 7 on Linux and macOS has extraction packages configured for x64 and ARM64 and
-requires `tar` with XZ and LZMA support. All compiler packages currently target Windows.
+The script uses the pinned 7-Zip reader for all four compiler distributions.
+For TDM-GCC it processes the components in manifest order, decompresses each
+XZ or LZMA file once, checks the TAR entries, then extracts the files. The log
+shows component numbers, filenames and elapsed times. Each archive has a
+120-second processing limit. Downloads have a 180-second limit per attempt,
+with up to two retries for transient failures. A checksum mismatch stops the
+installation before the downloaded archive is used.
+
+Only the initial unpacking of the verified 7-Zip reader depends on host tools.
+On Windows, use Windows PowerShell 5.1 or PowerShell 7 and either an installed
+7-Zip or `tar.exe` with LZMA support. On Linux and macOS, use PowerShell 7
+and `tar` with XZ support on x64 or ARM64. All compiler packages currently
+target Windows.
 
 ### Testing compiler toolchains
 
