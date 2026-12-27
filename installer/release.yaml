@@ -1,0 +1,15 @@
+schemaVersion: 1
+
+product:
+  name: "Embarcadero Dev-C++"
+  version: "7.0.0"
+  # dev and stable use 0. Number alpha, beta and rc releases from 1.
+  channel: dev
+  revision: 0
+
+components:
+  packman:
+    version: "2.3.0"
+
+installers:
+  default: no-compiler-no-fonts

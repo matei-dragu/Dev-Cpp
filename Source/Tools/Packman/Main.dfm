@@ -1,7 +1,7 @@
 object MainForm: TMainForm
   Left = 289
   Top = 166
-  Caption = 'Embarcadero Dev-C++ Package Manager (version 2.3.0)'
+  Caption = 'Embarcadero Dev-C++ Package Manager'
   ClientHeight = 523
   ClientWidth = 867
   Color = clBtnFace

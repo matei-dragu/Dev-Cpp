@@ -5382,7 +5382,7 @@ begin
       end;
     end else begin
       Caption := Format('%s %s', [DEVCPP, DEVCPP_VERSION]);
-      Application.Title := Format('%s', [DEVCPP]);
+      Application.Title := Caption;
     end;
   end;
 end;
@@ -6341,6 +6341,7 @@ end;
 procedure TMainForm.FormCreate(Sender: TObject);
 
 begin
+  LabelNumVersion.Caption := DEVCPP_VERSION;
   fFirstShow := true;
   CreateRuntimeComponents;
 

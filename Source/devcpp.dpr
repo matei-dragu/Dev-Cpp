@@ -94,6 +94,7 @@ uses
   ClangFormatterOptionsFrm in 'ClangFormatterOptionsFrm.pas' {ClangFormatterOptionsForm};
 
 {$R *.res}
+{$R 'DevCppVersion.res' 'DevCppVersion.rc'}
 
 var
   AppData, INIFileName, ExeFolder: String;
@@ -196,7 +197,7 @@ begin
 
   // Create main window
   Application.Initialize;
-  Application.Title := 'Embarcadero Dev C++';
+  Application.Title := Version.DEVCPP + ' ' + Version.DEVCPP_VERSION;
   Application.CreateForm(TMainForm, MainForm);
   Application.MainFormOnTaskBar := True;
   Application.Run;

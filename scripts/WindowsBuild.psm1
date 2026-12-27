@@ -1,6 +1,7 @@
 #requires -Version 7.0
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
+Import-Module "$PSScriptRoot/ReleaseMetadata.psm1" -Scope Local
 $repo = Split-Path -Parent $PSScriptRoot
 
 function Remove-BuildStage([string]$Path, [string]$Parent) {
@@ -21,9 +22,20 @@ function Remove-BuildStage([string]$Path, [string]$Parent) {
     }
 }
 
-function Get-InstallerLayout {
+function Set-InstallerRelease([string]$Root, $Metadata, [switch]$CheckOnly) {
+    $definitions = @"
+; Generated from installer/release.yaml by Sync-ReleaseMetadata.ps1.
+!define DEVCPP_NAME "$($Metadata.Name)"
+!define DEVCPP_VERSION "$($Metadata.Version)"
+!define DEVCPP_FILE_VERSION "$($Metadata.FileVersion)"
+"@
+    Set-ReleaseFile "$Root/installer/ReleaseVersion.nsh" $definitions -CheckOnly:$CheckOnly
+}
+
+function Get-InstallerLayout($Metadata) {
     [pscustomobject]@{
-        Script = 'devcppnocompilerNoFonts.nsi'
+        Script = $Metadata.DefaultInstaller.Script
+        Metadata = $Metadata
         Assets = 'Lang', 'Templates', 'Help', 'Icons', 'AStyle'
         Files = 'devcpp.ico', 'devcpp.exe.manifest', 'COPYING.txt', 'NEWS.txt'
         Helpers = 'ConsolePauser.exe', 'devcppPortable.exe'
@@ -36,7 +48,8 @@ function Copy-InstallerInputs([string]$Stage, $Layout) {
         Copy-Item -LiteralPath "$repo\$name" -Destination $Stage -Recurse
     }
     $null = New-Item -ItemType Directory -Path "$Stage\installer"
-    Copy-Item -LiteralPath "$repo\installer\Uninstall.nsh" -Destination "$Stage\installer"
+    Copy-Item -LiteralPath "$repo\installer\Uninstall.nsh", "$repo\installer\Release.nsh" -Destination "$Stage\installer"
+    Set-InstallerRelease $Stage $Layout.Metadata
     foreach ($name in $Layout.Helpers) {
         Copy-Item -LiteralPath "$repo\build\helpers\Win32\$name" -Destination $Stage
     }
@@ -51,12 +64,15 @@ function Get-InstallerPayload([string]$Stage, $Layout) {
     }
 }
 
-function Invoke-InstallerCompiler([string]$Stage, [string]$ScriptName, [string]$Compiler) {
-    & $Compiler /V2 (Join-Path $Stage $ScriptName) | Out-Host
+function Invoke-InstallerCompiler([string]$Stage, $Layout, [string]$Compiler) {
+    & $Compiler /V2 (Join-Path $Stage $Layout.Script) | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "NSIS compilation failed with exit code $LASTEXITCODE." }
-    $packages = @(Get-ChildItem -LiteralPath $Stage -File -Filter '*_Setup.exe')
-    if ($packages.Count -ne 1 -or !$packages[0].Length) { throw 'Expected one non-empty installer.' }
-    return $packages[0].FullName
+    $metadata = $Layout.Metadata
+    $package = Get-Item -LiteralPath (Join-Path $Stage $metadata.DefaultInstaller.FileName)
+    if (!$package.Length) { throw "Empty installer $package." }
+    Assert-ReleaseBinary $package.FullName $metadata.Name $metadata.FileVersion $metadata.Version
+    Write-Host "[OK] $($package.Name) version $($metadata.Version)"
+    return $package.FullName
 }
 
-Export-ModuleMember -Function Remove-BuildStage, Get-InstallerLayout, Copy-InstallerInputs, Get-InstallerPayload, Invoke-InstallerCompiler
+Export-ModuleMember -Function Remove-BuildStage, Set-InstallerRelease, Get-InstallerLayout, Copy-InstallerInputs, Get-InstallerPayload, Invoke-InstallerCompiler

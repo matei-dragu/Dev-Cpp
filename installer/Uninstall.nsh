@@ -3,7 +3,7 @@
 
 !macro RegisterDevCpp
   WriteUninstaller "$INSTDIR\uninstall.exe"
-  WriteRegStr HKLM "${DEVCPP_UNINSTALL_KEY}" "DisplayName" "Embarcadero Dev-C++"
+  WriteRegStr HKLM "${DEVCPP_UNINSTALL_KEY}" "DisplayName" "${DEVCPP_NAME}"
   WriteRegStr HKLM "${DEVCPP_UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'
   WriteRegStr HKLM "${DEVCPP_UNINSTALL_KEY}" "DisplayVersion" "${DEVCPP_VERSION}"
   WriteRegStr HKLM "${DEVCPP_UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\devcpp.exe"

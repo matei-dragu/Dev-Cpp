@@ -3,9 +3,7 @@
 
 !define COMPILERNAME "No Compiler"
 !define COMPILERFOLDER ""
-!define DEVCPP_VERSION "6.3"
-!define FINALNAME "Embarcadero_Dev-Cpp_${DEVCPP_VERSION}_${COMPILERNAME}_Setup.exe"
-!define DISPLAY_NAME "Embarcadero Dev-C++ ${DEVCPP_VERSION}"
+!define DEVCPP_VARIANT "no-compiler-fonts"
 
 !include "MUI2.nsh"
 !include "installer\Uninstall.nsh"
@@ -15,9 +13,7 @@
 ####################################################################
 # Installer Attributes
 
-Name "${DISPLAY_NAME}"
-OutFile "${FINALNAME}"
-Caption "${DISPLAY_NAME}"
+!include "installer\Release.nsh"
 RequestExecutionLevel admin
 
 LicenseData "copying.txt"

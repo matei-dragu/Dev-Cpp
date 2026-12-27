@@ -3,7 +3,7 @@ A fast, portable, simple, and free C/C++ IDE. Dev C++ has been downloaded over 6
 
 Embarcadero Dev-C++ is a new and improved fork (sponsored by Embarcadero) of Bloodshed Dev-C++ and Orwell Dev-C++. It is a full-featured Integrated Development Environment (IDE) and code editor for the C/C++ programming language. It uses Mingw port of GCC (GNU Compiler Collection) as its compiler. Embarcadero Dev-C++ can also be used in combination with Cygwin or any other GCC based compiler. Embarcadero Dev-C++ is built using the latest version of Embarcadero Delphi. Embarcadero Dev-C++ has a low memory footprint because it is a native Windows application and does not use Electron.
 
-Dev-C++ 7.x is in development. [Earlier releases are available from Embarcadero](https://github.com/Embarcadero/Dev-Cpp/releases).
+Dev-C++ 7.x is in development, starting with `7.0.0-dev`. [Earlier releases are available from Embarcadero](https://github.com/Embarcadero/Dev-Cpp/releases).
 
 Keystone Features:
  - C++17/C++20 (partial) support.
@@ -84,6 +84,41 @@ applications before packaging. Build logs are in `build/delphi/logs/`.
 `Build-Installer.ps1` checks the source and output hashes recorded by the
 scripted builds. Use `-CheckOnly` to validate existing inputs without
 downloading, rebuilding or packaging anything.
+
+### Release versions
+
+[installer/release.yaml](installer/release.yaml) sets the Dev-C++ version,
+release channel and revision. Packman has its own version. The automated build
+applies these values to temporary copies and checks both executables and the
+installer before publishing local outputs. Changing the release metadata
+requires rebuilding both applications.
+
+| Channel | Revision | Example display version | Windows file version |
+| --- | --- | --- | --- |
+| `dev` | 0 | `7.0.0-dev` | `7.0.0.0` |
+| `alpha`, `beta`, `rc` | 1–65535 | `7.0.0-rc.2` | `7.0.0.2` |
+| `stable` | 0 | `7.0.0` | `7.0.0.0` |
+
+GitHub Actions sets `DEVCPP_BUILD_SHA` to the checked-out commit SHA.
+Development builds append its first seven characters, as in
+`7.0.0-dev+g13435ef`. Other channels keep their release version.
+
+After editing the YAML, run these commands from the repository root in
+PowerShell 7. The first command prepares the local YAML parser.
+
+```powershell
+.\scripts\Install-DistributionDependencies.ps1
+.\scripts\Sync-ReleaseMetadata.ps1
+.\scripts\Test-ReleaseMetadata.ps1
+```
+
+Keep the generated Delphi and NSIS defaults with the YAML change so manual
+builds use the same version. Use `Sync-ReleaseMetadata.ps1 -CheckOnly` to
+check them without writing files. CI rejects stale defaults.
+
+The default installer is `Dev-Cpp-7.0.0-dev-no-compiler-no-fonts-Setup.exe`
+for a local `7.0.0-dev` build. Each NSIS variant has a distinct filename.
+The automated release build currently packages only `no-compiler-no-fonts`.
 
 ### Manual Delphi build
 
@@ -218,8 +253,10 @@ temporary test installer without running it. From the repository root, run
 [Test-Installer.ps1](scripts/Test-Installer.ps1) compiles
 [`devcppnocompilerNoFonts.nsi`](devcppnocompilerNoFonts.nsi) with the real helpers
 and assets. It uses copies of the Win32 test probe for `devcpp.exe` and
-`Packman.exe` and placeholder map files. It removes the temporary package afterward.
-This check does not build or launch the Delphi applications.
+`Packman.exe` and placeholder map files. It also compiles the shared version
+header for the other four variants to verify filenames and Windows version
+fields without bundling legacy toolchains or fonts. It removes the temporary
+packages afterward. This check does not build or launch the Delphi applications.
 
 On a disposable GitHub-hosted Windows runner, the workflow adds `-RunInstaller`
 to test silent installation, removal, a fresh install and an in-place reinstall.
@@ -237,6 +274,7 @@ pass, it uploads only the two helpers as `devcpp-helpers-win32`.
 
 ### Added
 
+- [Release metadata](installer/release.yaml) drives application and installer versions. All five installer variants have distinct filenames.
 - [Build-All.ps1](scripts/Build-All.ps1) automates the Win32 release build, tests the C++ helpers, verifies the contents of the NSIS installer and writes a SHA-256 checksum.
 - The [PowerShell dependency script](scripts/Install-Dependencies.ps1) detects Delphi, checks the project's VCL styles, and compiles resources with the Borland Resource Compiler (`brcc32.exe`). Use `-CheckOnly` for a read-only check.
 

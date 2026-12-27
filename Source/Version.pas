@@ -30,9 +30,8 @@ const
   pd = '/';
 {$ENDIF}
 
-  // exe properties
-  DEVCPP = 'Embarcadero Dev-C++';
-  DEVCPP_VERSION = '6.3';
+  // Manual build defaults synchronized from installer/release.yaml.
+  {$I Release.inc}
 
   // delimiters
   DEV_INTERNAL_OPEN = '$__DEV_INTERNAL_OPEN';

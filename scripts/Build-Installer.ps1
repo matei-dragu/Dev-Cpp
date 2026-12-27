@@ -27,9 +27,11 @@ $tools = Read-DistributionYaml -Path "$repo\installer\toolchains.yaml" -Offline
 $distribution = Read-DistributionYaml -Path "$repo\installer\dependencies.yaml" -Offline
 $nsis = $distribution.dependencies.nsis
 $compiler = Join-Path $build "dependencies\nsis\$($nsis.version)\$($nsis.executable)"
-$layout = Get-InstallerLayout
-$applications = Get-ApplicationRelease
-foreach ($file in @($layout.Script, 'installer\Uninstall.nsh') + $layout.Files) {
+Import-Module "$PSScriptRoot\ReleaseMetadata.psm1" -Scope Local
+$metadata = Get-ReleaseMetadata
+$layout = Get-InstallerLayout $metadata
+$applications = Get-ApplicationRelease $metadata
+foreach ($file in @($layout.Script, 'installer\Uninstall.nsh', 'installer\Release.nsh') + $layout.Files) {
     if (!(Get-Item -LiteralPath "$repo\$file").Length) { throw "Empty installer input $file." }
 }
 $payload = @(Get-InstallerPayload $repo $layout)
@@ -51,7 +53,7 @@ try {
     foreach ($file in $layout.Applications) {
         Copy-Item -LiteralPath "$applications\$file" -Destination $stage
     }
-    $installer = Invoke-InstallerCompiler $stage $layout.Script $compiler
+    $installer = Invoke-InstallerCompiler $stage $layout $compiler
 
     # Inspect the archive without executing setup or changing the registry.
     $reader = Get-ArchiveReader $tools.sevenZip "$build\downloads" $stage -Offline:$Offline
