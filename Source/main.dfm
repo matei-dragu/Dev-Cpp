@@ -3,7 +3,7 @@ object MainForm: TMainForm
   Top = 231
   HorzScrollBar.Visible = False
   VertScrollBar.Visible = False
-  Caption = 'Embarcadero Dev-C++'
+  Caption = ''
   ClientHeight = 689
   ClientWidth = 1285
   Color = clWindow

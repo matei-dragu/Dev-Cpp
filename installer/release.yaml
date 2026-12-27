@@ -2,6 +2,8 @@ schemaVersion: 1
 
 product:
   name: "Embarcadero Dev-C++"
+  # IDE window only. The build appends the release version.
+  windowTitle: "Matei Dev-Cpp"
   version: "7.0.0"
   # dev and stable use 0. Number alpha, beta and rc releases from 1.
   channel: dev

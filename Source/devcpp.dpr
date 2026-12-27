@@ -197,7 +197,7 @@ begin
 
   // Create main window
   Application.Initialize;
-  Application.Title := Version.DEVCPP + ' ' + Version.DEVCPP_VERSION;
+  Application.Title := Version.DEVCPP_TITLE;
   Application.CreateForm(TMainForm, MainForm);
   Application.MainFormOnTaskBar := True;
   Application.Run;
