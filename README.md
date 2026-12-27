@@ -157,12 +157,35 @@ the two [Windows build](.github/workflows/build.yml) steps separately, run
 The static check uses w64devkit's `objdump` to verify the x86 executables, console
 and GUI subsystems, DLL imports and portable launcher icon. The smoke tests compile
 `HelperProbe.exe` in a temporary directory under `build/` to check argument forwarding,
-exit reporting and missing programs. Only the portable launcher test copies the probe
+exit reporting and missing programs. The portable launcher test copies the probe
 to `devcpp.exe`, the filename the launcher expects, to verify its configuration path.
 The tests remove the temporary directory afterward.
 
-GitHub Actions reports both checks in the build summary and uploads only the two
-helpers as `devcpp-helpers-win32` after both checks pass.
+### Testing the Windows installer
+
+After building the helpers, use 64-bit PowerShell 7 on Windows to compile a
+temporary test installer without running it. From the repository root, run
+
+```powershell
+.\scripts\Install-DistributionDependencies.ps1
+.\scripts\Test-Installer.ps1
+```
+
+[Test-Installer.ps1](scripts/Test-Installer.ps1) compiles
+[`devcppnocompilerNoFonts.nsi`](devcppnocompilerNoFonts.nsi) with the real helpers
+and assets. It uses copies of the Win32 test probe for `devcpp.exe` and
+`Packman.exe` and placeholder map files. It removes the temporary package afterward.
+This check does not build or launch the Delphi applications.
+
+On a disposable GitHub-hosted Windows runner, the workflow adds `-RunInstaller`
+to test silent installation, removal, a fresh install and an in-place reinstall.
+It checks file contents, shortcuts, the Windows uninstall entry and file
+associations. Removal must preserve an unrelated file in the install directory,
+other editors' registry data and a default changed after installation.
+Silent uninstallation also deletes Dev-C++ settings, so keep live tests on CI.
+
+GitHub Actions reports the installer check in the build summary. After all checks
+pass, it uploads only the two helpers as `devcpp-helpers-win32`.
 
 # Dev C++ Release Notes
 
