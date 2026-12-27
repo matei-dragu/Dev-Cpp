@@ -1,7 +1,7 @@
 object MainForm: TMainForm
   Left = 289
   Top = 166
-  Caption = 'Embarcadero Dev-C++ Package Manager'
+  Caption = 'Package Manager'
   ClientHeight = 523
   ClientWidth = 867
   Color = clBtnFace
@@ -1627,8 +1627,7 @@ object MainForm: TMainForm
   object OpenDialog1: TOpenDialog
     Filter = 
       'All supported package formats (*.DevPak;*.DevPackage)|*.DevPak;*' +
-      '.DevPackage|Dev-C++ Compressed Package (*.DevPak)|*.DevPak|Dev-C' +
-      '++ Package Information (*.DevPackage)|*.DevPackage|Generic packa' +
+      '.DevPackage|Compressed Package (*.DevPak)|*.DevPak|Package Information (*.DevPackage)|*.DevPackage|Generic packa' +
       'ges (*.zip;*.tar.bz2)|*.zip;*.tar.bz2|All Files (*.*)|*.*'
     Title = 'Please select a package to install'
     Left = 280

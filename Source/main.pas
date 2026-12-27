@@ -6329,6 +6329,7 @@ procedure TMainForm.FormCreate(Sender: TObject);
 
 begin
   Caption := DEVCPP_TITLE;
+  LabelWelcome.Caption := 'Welcome to ' + DEVCPP;
   LabelNumVersion.Caption := DEVCPP_VERSION;
   fFirstShow := true;
   CreateRuntimeComponents;

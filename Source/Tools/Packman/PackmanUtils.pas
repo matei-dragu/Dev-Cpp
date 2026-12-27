@@ -21,7 +21,7 @@ implementation
 
 uses
 {$IFDEF WIN32}
-  ShlObj, ActiveX, ComObj;
+  ShlObj, ActiveX, ComObj, Version;
 {$ENDIF}
 {$IFDEF LINUX}
 {$ENDIF}
@@ -79,7 +79,7 @@ var
 begin
   SHGetSpecialFolderLocation(0, CSIDL_PROGRAMS, PIDL);
   SHGetPathFromIDList(PIDL, InFolder);
-  Result := InFolder + '\Embarcadero Dev-C++';
+  Result := AnsiString(IncludeTrailingPathDelimiter(InFolder) + DEVCPP);
 end;
 
 procedure CreateShortcut(FileName, Target: AnsiString; Icon: AnsiString);

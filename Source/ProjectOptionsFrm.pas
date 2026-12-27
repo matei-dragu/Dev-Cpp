@@ -807,7 +807,7 @@ end;
 procedure TProjectOptionsFrm.InfoMakeBtnClick(Sender: TObject);
 begin
   Application.MessageBox(
-    'Dev-C++''s Makefile has two important targets:' + #13#10 +
+    DEVCPP + '''s Makefile has two important targets:' + #13#10 +
     '- all (which builds the executable)' + #13#10 +
     '- clean (which cleans up object files)' + #13#10 + #13#10 +
     '''all'' depends on 2 targets: all-before and all-after. All-before' + #13#10 +

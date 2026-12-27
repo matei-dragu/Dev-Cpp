@@ -1,9 +1,12 @@
-# Embarcadero Dev-C++
-A fast, portable, simple, and free C/C++ IDE. Dev C++ has been downloaded over 67,796,885 times since 2000.
+# Matei Dev-Cpp
 
-Embarcadero Dev-C++ is a new and improved fork (sponsored by Embarcadero) of Bloodshed Dev-C++ and Orwell Dev-C++. It is a full-featured Integrated Development Environment (IDE) and code editor for the C/C++ programming language. It uses Mingw port of GCC (GNU Compiler Collection) as its compiler. Embarcadero Dev-C++ can also be used in combination with Cygwin or any other GCC based compiler. Embarcadero Dev-C++ is built using the latest version of Embarcadero Delphi. Embarcadero Dev-C++ has a low memory footprint because it is a native Windows application and does not use Electron.
+Matei Dev-Cpp is a native Windows IDE for C and C++. It supports MinGW,
+Cygwin and other GCC-based toolchains. The IDE and its package manager are
+built with Delphi.
 
-Dev-C++ 7.x is in development, starting with `7.0.0-dev`. [Earlier releases are available from Embarcadero](https://github.com/Embarcadero/Dev-Cpp/releases).
+The 7.x series is in development, starting with `7.0.0-dev`. It continues
+[Embarcadero Dev-C++](https://github.com/Embarcadero/Dev-Cpp/releases),
+which builds on Bloodshed Dev-C++ and Orwell Dev-C++.
 
 Keystone Features:
  - C++17/C++20 (partial) support.
@@ -76,7 +79,7 @@ To run individual steps after preparing the dependencies, use
 .\scripts\Build-Installer.ps1 -CheckOnly
 ```
 
-Dev-C++ and Packman share a source hash. Changing any Delphi build input for
+Matei Dev-Cpp and Packman share a source hash. Changing any Delphi build input for
 either project invalidates both builds. After such a change or a manual build
 in Delphi, run `.\scripts\Build-Delphi.ps1` without `-Project` to rebuild both
 applications before packaging. Build logs are in `build/delphi/logs/`.
@@ -85,10 +88,13 @@ applications before packaging. Build logs are in `build/delphi/logs/`.
 scripted builds. Use `-CheckOnly` to validate existing inputs without
 downloading, rebuilding or packaging anything.
 
-### Release versions
+### Product name and release versions
 
-[installer/release.yaml](installer/release.yaml) sets the Dev-C++ version,
-release channel and revision. Packman has its own version. The automated build
+[installer/release.yaml](installer/release.yaml) sets the display name
+(`product.name`) and filename prefix (`product.slug`). The IDE title defaults
+to the display name. Set `product.windowTitle` only to override that title.
+The same file controls the version, release channel and revision.
+Packman has its own version. The automated build
 applies these values to temporary copies and checks both executables and the
 installer before publishing local outputs. Changing the release metadata
 requires rebuilding both applications.
@@ -116,13 +122,25 @@ Keep the generated Delphi and NSIS defaults with the YAML change so manual
 builds use the same version. Use `Sync-ReleaseMetadata.ps1 -CheckOnly` to
 check them without writing files. CI rejects stale defaults.
 
-The default installer is `Dev-Cpp-7.0.0-dev-no-compiler-no-fonts-Setup.exe`
+The default installer is `Matei-Dev-Cpp-7.0.0-dev-no-compiler-no-fonts-Setup.exe`
 for a local `7.0.0-dev` build. Each NSIS variant has a distinct filename.
 The automated release build currently packages only `no-compiler-no-fonts`.
 
+### Upgrading from Embarcadero Dev-C++
+
+Install into the existing directory to upgrade in place. Keep the shortcut
+options enabled to replace the old Start Menu and desktop links. The installer
+reuses the Windows uninstall entry and keeps file association backups.
+It preserves settings by default. The **Safe** install type selects
+**Remove old configuration files**. Leave that option unchecked to keep your
+settings.
+
+The executable names (`devcpp.exe` and `Packman.exe`), default installation
+directory and `%APPDATA%\Embarcadero\Dev-Cpp` settings path remain unchanged.
+
 ### Manual Delphi build
 
-To build the Dev-C++ IDE, use Delphi 10.4 or later with Win32 support. From the repository root, run these commands in Windows PowerShell 5.1 or PowerShell 7.
+To build the Matei Dev-Cpp IDE, use Delphi 10.4 or later with Win32 support. From the repository root, run these commands in Windows PowerShell 5.1 or PowerShell 7.
 
 ```powershell
 # Check dependencies without changing any files.
@@ -258,17 +276,18 @@ header for the other four variants to verify filenames and Windows version
 fields without bundling legacy toolchains or fonts. It removes the temporary
 packages afterward. This check does not build or launch the Delphi applications.
 
-On a disposable GitHub-hosted Windows runner, the workflow adds `-RunInstaller`
-to test silent installation, removal, a fresh install and an in-place reinstall.
-It checks file contents, shortcuts, the Windows uninstall entry and file
-associations. Removal must preserve an unrelated file in the install directory,
+The test also compiles packages with the previous name and a separate example
+identity. On a disposable GitHub-hosted Windows runner, `-RunInstaller` tests
+fresh installs, an upgrade from the old shortcut layout, reinstall and removal.
+It checks installed files, shortcut targets, settings, the Windows uninstall
+entry and file associations. Removal must preserve an unrelated file in the install directory,
 other editors' registry data and a default changed after installation.
-Silent uninstallation also deletes Dev-C++ settings, so keep live tests on CI.
+Silent uninstallation also deletes IDE settings, so keep live tests on CI.
 
 GitHub Actions reports the installer check in the build summary. After all checks
 pass, it uploads only the two helpers as `devcpp-helpers-win32`.
 
-# Dev C++ Release Notes
+# Matei Dev-Cpp Release Notes
 
 ## Version 7.x (unreleased)
 
@@ -280,9 +299,10 @@ pass, it uploads only the two helpers as `devcpp-helpers-win32`.
 
 ### Changed
 
+- The IDE, package manager, shortcuts and Windows installer now use the Matei Dev-Cpp name.
 - **Light** replaces **Material Patterns Blue**. Existing users who selected the old style automatically get Light. All other saved style selections keep their original indexes.
 - The first-run wizard and the Appearance tab both show the new Light preview.
-- Dev-C++ falls back to **Windows Classic** when the saved style is unavailable or its index is invalid.
+- Matei Dev-Cpp falls back to **Windows Classic** when the saved style is unavailable or its index is invalid.
 
 ### Removed
 

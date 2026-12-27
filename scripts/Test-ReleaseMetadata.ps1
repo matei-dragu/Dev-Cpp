@@ -36,12 +36,22 @@ foreach ($variant in $release.Installers.Values) {
     $lines = Get-Content -LiteralPath (Join-Path $root $variant.Script)
     if (('!define DEVCPP_VARIANT "' + $variant.Id + '"') -cnotin $lines -or
         '!include "installer\Release.nsh"' -cnotin $lines -or
+        '!include "installer\Shortcuts.nsh"' -cnotin $lines -or
+        !($lines -match '^\s*!insertmacro UninstallShortcuts$') -or
+        $lines -match 'Embarcadero Dev-C\+\+|SectionSetFlags\s+\$\{SectionConfig\}' -or
         $lines -match '^\s*(!define\s+DEVCPP_(VERSION|FILE_VERSION)|OutFile\s)' -or
-        $variant.FileName -notmatch '\ADev-Cpp-[a-zA-Z0-9.+-]+-Setup\.exe\z') {
+        $variant.FileName -cne "$($release.Slug)-$($release.Version)-$($variant.Id)-Setup.exe") {
         throw "Invalid release settings in $($variant.Script)."
     }
 }
 Write-Host "[OK] $($release.Version) and five unique installer filenames."
+
+# The English fallback supplies untranslated menu and wizard labels.
+$english = Get-Content -LiteralPath (Join-Path $root 'Lang/English.lng')
+foreach ($id in 3004, 9001, 36001, 76015, 76016, 76017) {
+    if (!($english -cmatch "^$id=.*<PRODUCT_NAME>")) { throw "Missing product placeholder in English string $id." }
+}
+Write-Host '[OK] Product placeholders in the English menus, About dialog and setup wizard.'
 
 # Use independent examples so the tests also work after promoting the release.
 $build = Join-Path $root 'build'
@@ -51,7 +61,8 @@ $commit = '0123456789abcdef0123456789abcdef01234567'
 $fixture = @'
 schemaVersion: 1
 product:
-  name: "Dev-C++"
+  name: "Example Studio"
+  slug: "Example-Studio"
   version: "9.10.42"
   channel: dev
   revision: 0
@@ -86,7 +97,7 @@ try {
         $ciVersion = if ($channel -eq 'dev') { '9.10.42-dev+g0123456' } else { $expected }
         if ($local.WindowTitle -cne $local.Name -or $local.Version -cne $expected -or $ci.Version -cne $ciVersion -or
             $ci.FileVersion -cne "9.10.42.$revision" -or $ci.PackmanFileVersion -cne '3.1.2.0' -or
-            $ci.DefaultInstaller.FileName -cne "Dev-Cpp-$ciVersion-no-compiler-no-fonts-Setup.exe") {
+            $ci.DefaultInstaller.FileName -cne "Example-Studio-$ciVersion-no-compiler-no-fonts-Setup.exe") {
             throw "Incorrect $channel release metadata."
         }
         Set-DelphiRelease $stage $ci
@@ -108,8 +119,10 @@ try {
     Set-InstallerRelease $stage $custom
     $constants = Get-Content -LiteralPath "$stage/Source/Release.inc"
     if ("  DEVCPP_TITLE = 'Example IDE ' + DEVCPP_VERSION;" -cnotin $constants -or
-        "  DEVCPP = 'Dev-C++';" -cnotin $constants -or
-        '!define DEVCPP_NAME "Dev-C++"' -cnotin (Get-Content -LiteralPath "$stage/installer/ReleaseVersion.nsh")) {
+        "  DEVCPP = 'Example Studio';" -cnotin $constants -or
+        '!define DEVCPP_NAME "Example Studio"' -cnotin (Get-Content -LiteralPath "$stage/installer/ReleaseVersion.nsh") -or
+        '!define DEVCPP_SLUG "Example-Studio"' -cnotin (Get-Content -LiteralPath "$stage/installer/ReleaseVersion.nsh") -or
+        ![IO.File]::ReadAllText("$stage/Source/DevCppVersion.rc").Contains('VALUE "ProductName", "Example Studio\0"')) {
         throw 'The window title must be independent of the product and installer names.'
     }
     [IO.File]::WriteAllText($sample, $customTitle.Replace('Example IDE', "Bad'Title"))
@@ -119,7 +132,8 @@ try {
         'schemaVersion: 2', 'channel: nightly', 'channel: alpha', 'revision: -1',
         'revision: 1', 'revision: "0"', 'revision: 65536', 'channel: [dev]',
         'version: "01.2.3"', 'version: "1.2"', 'version: "65536.0.0"', 'version: "1.2.3-dev"',
-        'name: "bad;name"', 'default: unknown'
+        'name: "bad;name"', 'name: "NUL"', 'name: "Bad."', 'default: unknown',
+        'slug: "../bad"', 'slug: "two words"', 'slug: "bad--slug"', 'slug: ""'
     )
     foreach ($case in $cases) {
         $key = $case.Split(':')[0]

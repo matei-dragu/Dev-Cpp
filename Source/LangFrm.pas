@@ -220,6 +220,7 @@ end;
 
 procedure TLangForm.FormCreate(Sender: TObject);
 begin
+  Caption := DEVCPP + ' first time configuration';
   ApplyUIStyle;
 end;
 

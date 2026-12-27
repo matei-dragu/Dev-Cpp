@@ -9,10 +9,10 @@
      BLOCK "040904E4"
      BEGIN
        VALUE "CompanyName", "Embarcadero Technologies, Inc.\0"
-       VALUE "FileDescription", "Embarcadero Dev-C++\0"
+       VALUE "FileDescription", "Matei Dev-Cpp\0"
        VALUE "FileVersion", "7.0.0.0\0"
        VALUE "OriginalFilename", "devcpp.exe\0"
-       VALUE "ProductName", "Embarcadero Dev-C++\0"
+       VALUE "ProductName", "Matei Dev-Cpp\0"
        VALUE "ProductVersion", "7.0.0-dev\0"
      END
    END

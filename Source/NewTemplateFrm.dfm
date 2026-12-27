@@ -102,7 +102,7 @@ object NewTemplateForm: TNewTemplateForm
           Top = 17
           Width = 113
           Height = 24
-          Hint = 'Select a icon from Embarcadero Dev-C++'#39's icon collection'
+          Hint = 'Select an icon from the icon collection'
           Caption = 'Library'
           ImageIndex = 63
           ImageName = 'iconsnew-69'

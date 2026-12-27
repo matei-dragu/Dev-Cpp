@@ -48,7 +48,7 @@ Ver=1
 3001=&Import
 3002=&Print...
 3003=Print Setup...
-3004=E&xit
+3004=E&xit <PRODUCT_NAME>
 
 
 4001=&Find Declaration
@@ -139,10 +139,10 @@ Ver=1
 8009=Press %s to toggle fullscreen or %s to toggle toolbars
 
 
-9001=&About Dev-C++...
+9001=&About <PRODUCT_NAME>...
 9002=&Check For Packages...
 9003=C&ustomize Help Menu...
-9004=&Help on Dev-C++
+9004=&Help on <PRODUCT_NAME>
 9005=Package Manager...
 9006=Donate :)
 9007=Tip Of The Day...
@@ -411,7 +411,7 @@ Ver=1
 27063=Filenames
 27064=Example filename: %s
 27065=Are you sure you want to clear the cache?
-27066=Please refresh the cache after updating Dev-C++
+27066=Please refresh the cache after updating <PRODUCT_NAME>
 27067=Delete closing character when deleting opening character
 27068=Complete single quotes ''''
 27069=Complete double quotes '""'
@@ -469,7 +469,7 @@ Ver=1
 
 
 35001=Returns default directory
-35002=Returns dev-c++ working directory
+35002=Returns <PRODUCT_NAME> working directory
 35003=Returns the compiled filename
 35004=Returns the path to either the current project or source file
 35005=Returns the filename of either the current project or source file
@@ -478,10 +478,10 @@ Ver=1
 35008=Returns the path of current source file
 35009=Returns a space separated list of source files from the current project
 35010=Returns the word at the cursor in the active editor
-35011=Returns Dev-C++ version
+35011=Returns <PRODUCT_NAME> version
 
 
-36001=About Embarcadero Dev-C++ :)
+36001=About <PRODUCT_NAME>
 36002=inseculous@users.sourceforge.net
 36003=GNU General Public License
 36004=Contact Information
@@ -581,7 +581,7 @@ Ver=1
 38064=Left
 38065=Right
 38066=Remove settings and exit
-38067=Current options directory. Click the button to reset Dev-C++.
+38067=Current options directory. Click the button to reset <PRODUCT_NAME>.
 
 40001=Search for:
 40002=Type
@@ -652,7 +652,7 @@ Ver=1
 46019=Use pipes instead of temporary files during compilation (-pipe)
 
 
-47001=You may want to change the programs filenames that are used in Embarcadero Dev-C++ (for example when using a cross compiler):
+47001=You may want to change the programs filenames that are used in <PRODUCT_NAME> (for example when using a cross compiler):
 47002=Compiler set to configure
 47003=New compiler set
 47004=Enter the new set name:
@@ -704,7 +704,7 @@ Ver=1
 49012=Don't Print Line Numbers
 
 
-50001=Check for Update of Dev-C++
+50001=Check for Update of <PRODUCT_NAME>
 50002=Task:
 50003=Results:
 50004=Release Version:
@@ -736,18 +736,18 @@ Ver=1
 53002=Select Visual C++ project file
 53003=Import options
 53004=Configuration to import
-53005=Dev-C++ project filename
-53006=The MS Visual C++ project file has been imported and converted to a Dev-C++ project succesfully! Do you want to open it now?
-53007=Cannot locate target configuration "%s" (this is probably a bug in Dev-C++)...
+53005=<PRODUCT_NAME> project filename
+53006=The MS Visual C++ project file has been imported and converted to a <PRODUCT_NAME> project succesfully! Do you want to open it now?
+53007=Cannot locate target configuration "%s" (this is probably a bug in <PRODUCT_NAME>)...
 
 
 54001=from Code::Blocks project
 54002=Select Code::Blocks project file
 54003=Import options
 54004=Configuration to import
-54005=Dev-C++ project filename
-54006=The Code::Blocks project file has been imported and converted to a Dev-C++ project succesfully! Do you want to open it now?
-54007=Cannot locate target configuration "%s" (this is probably a bug in Dev-C++)...
+54005=<PRODUCT_NAME> project filename
+54006=The Code::Blocks project file has been imported and converted to a <PRODUCT_NAME> project succesfully! Do you want to open it now?
+54007=Cannot locate target configuration "%s" (this is probably a bug in <PRODUCT_NAME>)...
 
 
 55001=Project Options
@@ -894,7 +894,7 @@ Ver=1
 60024=Please select the application you want to attach to:
 60025=Could not find corresponding source file
 60026=Could not find corresponding header file
-60027=The compiler settings format of Embarcadero Dev-C++ has changed.<CR><CR>Please update your settings at Project >> Project Options >> Compiler and save your project.
+60027=The compiler settings format of <PRODUCT_NAME> has changed.<CR><CR>Please update your settings at Project >> Project Options >> Compiler and save your project.
 60028=The compiler set you have selected for this project, no longer exists.<CR>It will be substituted by the global compiler set.
 60029=File %s contains international characters. Do you wish to save this file in UTF8 encoding? If you choose "NO", the international characters will be lost.
 
@@ -1006,7 +1006,7 @@ Ver=1
 
 66001=File Associations
 66002=File Types:
-66003=Just check or un-check for which file types Embarcadero Dev-C++ will be registered as the default application to open them...
+66003=Just check or un-check for which file types <PRODUCT_NAME> will be registered as the default application to open them...
 66004=CVS Support
 66005=CVS program file:
 66006=Compression level:
@@ -1024,9 +1024,9 @@ Ver=1
 66018=Alternate Configuration File
 66019=Use this alternate configuration file
 66020=You changed the configuration file to be used by the application.<CR>The new configuration file will *not* be used in the current session. Any configuration changes you do in this session, will be saved in the *currently* open configuration file.<CR><CR>It is suggested that you restart the application now, so that it starts using the new configuration file...
-66021=Embarcadero Dev-C++ was unable to set or check file associations.<CR><CR>This is known to be caused by using UAC in combination with a standard user account.<CR><CR>Please disable UAC or run Dev-C++ as an administrator if you want to change file associations. Relevant options can be found at Tools >> Environment Options >> File Associations.
+66021=<PRODUCT_NAME> was unable to set or check file associations.<CR><CR>This is known to be caused by using UAC in combination with a standard user account.<CR><CR>Please disable UAC or run <PRODUCT_NAME> as an administrator if you want to change file associations. Relevant options can be found at Tools >> Environment Options >> File Associations.
 66022=UI font:
-66023=Embarcadero Dev-C++ was unable to load the code completion cache, which is corrupted or part of outdated settings files located at:<CR><CR>%s<CR><CR>Do you wish to backup and reset options? If so, please restart Dev-C++. Backups will be stored here:<CR><CR>%s
+66023=<PRODUCT_NAME> was unable to load the code completion cache, which is corrupted or part of outdated settings files located at:<CR><CR>%s<CR><CR>Do you wish to backup and reset options? If so, please restart <PRODUCT_NAME>. Backups will be stored here:<CR><CR>%s
 66024=An error occurred while trying to load the printer setup dialog.<CR><CR>You probably have no printer installed yet.
 66025=Multiline tabs must be enabled when using vertical tabs.<CR><CR>Reverting to Top Tabs.
 
@@ -1041,7 +1041,7 @@ Ver=1
 
 69001=Current file...
 69002=Whole project...
-69003=Please point Embarcadero Dev-C++ to cvs.exe in "Tools >> Environment Options >> CVS Support" ...
+69003=Please point <PRODUCT_NAME> to cvs.exe in "Tools >> Environment Options >> CVS Support" ...
 
 
 70001=Import Options
@@ -1137,7 +1137,7 @@ Ver=1
 72028=Sync product with file version
 72029=Default to C++ when creating new files
 72030=Reset to compiler set values?
-72031=Dev-C++ was unable to read executable version information options.<CR><CR>A common cause for this error is Data Execution Prevention (DEP).<CR><CR>Please add devcpp.exe to the whitelist of DEP at Control Panel >> System >> Advanced System Settings >> Advanced >> Performance >> DEP and try again.
+72031=<PRODUCT_NAME> was unable to read executable version information options.<CR><CR>A common cause for this error is Data Execution Prevention (DEP).<CR><CR>Please add devcpp.exe to the whitelist of DEP at Control Panel >> System >> Advanced System Settings >> Advanced >> Performance >> DEP and try again.
 72032=Files:
 
 73001=Strip executable (-s)
@@ -1162,7 +1162,7 @@ Ver=1
 75002=No %s directories have been specified.
 75003=The following binary directories have been searched:
 75004=Please check if your binary directory and the executable names are set correctly at Tools >> Compiler Options >> Directories/Programs.
-75005=Would you like Embarcadero Dev-C++ to remove them for you and add the default paths to the valid paths?<CR><CR>Leaving those directories will lead to problems during compilation.<CR><CR>Unless you know exactly what you're doing, it is recommended that you click Yes.
+75005=Would you like <PRODUCT_NAME> to remove them for you and add the default paths to the valid paths?<CR><CR>Leaving those directories will lead to problems during compilation.<CR><CR>Unless you know exactly what you're doing, it is recommended that you click Yes.
 75006=Cannot find the %s "%s".
 75007=binary
 75008=C include
@@ -1192,9 +1192,9 @@ Ver=1
 76012=Add folder
 76013=Remove
 76014=Parsing...
-76015=Embarcadero Dev-C++ has been configured successfully.
-76016=If you need help using Embarcadero Dev-C++, please refer to the Embarcadero Dev-C++ help file in the Help menu or send the developer a message (he doesn't mind!).
-76017=You can also download packages (like libraries or tools) to use with Embarcadero Dev-C++ using WebUpdate, which you will find in Tools menu >> Check for Packages.
+76015=<PRODUCT_NAME> has been configured successfully.
+76016=If you need help using <PRODUCT_NAME>, please refer to the <PRODUCT_NAME> help file in the Help menu or send the developer a message (he doesn't mind!).
+76017=You can also download packages (like libraries or tools) to use with <PRODUCT_NAME> using WebUpdate, which you will find in Tools menu >> Check for Packages.
 76018=&Next
 76019=Please wait...
 76020=Saving...

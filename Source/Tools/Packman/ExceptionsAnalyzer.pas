@@ -140,7 +140,7 @@ implementation
 {$R *.dfm}
 
 uses 
-  PackmanUtils;
+  PackmanUtils, Version;
 
 const
   MAX_DEPTH = 10000;
@@ -660,7 +660,7 @@ end;
 
 initialization
   fEmail := '';//'dev-cpp-bugs@lists.sourceforge.net'; //'haiku@bloodshed.net;mandrav@supergoal.gr;h.lai@chello.nl';
-  fSubject := 'Embarcadero Dev-C++ bug report';
+  fSubject := DEVCPP + ' Package Manager bug report';
   fReportEXEversion := True;
   fReportComputerName := False;
   fReportMachine := True;

@@ -90,7 +90,7 @@ InstType "Safe";3
 ####################################################################
 # Files, by option section
 
-Section "Embarcadero Dev-C++ program files (required)" SectionMain
+Section "${DEVCPP_NAME} program files (required)" SectionMain
   SectionIn 1 2 3 RO
   
   SetOutPath $INSTDIR
@@ -156,9 +156,9 @@ SectionEnd
 
 ####################################################################
 # File association
-SubSection "Associate C and C++ files to Embarcadero Dev-C++" SectionAssocs
+SubSection "Associate C and C++ files to ${DEVCPP_NAME}" SectionAssocs
 
-Section "Associate .dev files to Embarcadero Dev-C++"
+Section "Associate .dev files to ${DEVCPP_NAME}"
   SectionIn 1 3
 
   StrCpy $0 ".dev"
@@ -166,13 +166,13 @@ Section "Associate .dev files to Embarcadero Dev-C++"
 
   StrCpy $0 $INSTDIR\DevCpp.exe
   WriteRegStr HKCR ".dev" "" "DevCpp.dev"
-  WriteRegStr HKCR "DevCpp.dev" "" "Dev-C++ Project File"
+  WriteRegStr HKCR "DevCpp.dev" "" "${DEVCPP_NAME} Project File"
   WriteRegStr HKCR "DevCpp.dev\DefaultIcon" "" '$0,3'
   WriteRegStr HKCR "DevCpp.dev\Shell\Open\Command" "" '$0 "%1"'
   Call RefreshShellIcons
 SectionEnd
 
-Section "Associate .c files to Embarcadero Dev-C++"
+Section "Associate .c files to ${DEVCPP_NAME}"
   SectionIn 1 3
 
   StrCpy $0 ".c"
@@ -186,7 +186,7 @@ Section "Associate .c files to Embarcadero Dev-C++"
   Call RefreshShellIcons
 SectionEnd
 
-Section "Associate .cpp files to Embarcadero Dev-C++"
+Section "Associate .cpp files to ${DEVCPP_NAME}"
   SectionIn 1 3
 
   StrCpy $0 ".cpp"
@@ -200,7 +200,7 @@ Section "Associate .cpp files to Embarcadero Dev-C++"
   Call RefreshShellIcons
 SectionEnd
 
-Section "Associate .h files to Embarcadero Dev-C++"
+Section "Associate .h files to ${DEVCPP_NAME}"
   SectionIn 1 3
 
   StrCpy $0 ".h"
@@ -214,7 +214,7 @@ Section "Associate .h files to Embarcadero Dev-C++"
   Call RefreshShellIcons
 SectionEnd
 
-Section "Associate .hpp files to Embarcadero Dev-C++"
+Section "Associate .hpp files to ${DEVCPP_NAME}"
   SectionIn 1 3
 
   StrCpy $0 ".hpp"
@@ -228,7 +228,7 @@ Section "Associate .hpp files to Embarcadero Dev-C++"
   Call RefreshShellIcons
 SectionEnd
 
-Section "Associate .rc files to Embarcadero Dev-C++"
+Section "Associate .rc files to ${DEVCPP_NAME}"
   SectionIn 1 3
 
   StrCpy $0 ".rc"
@@ -242,7 +242,7 @@ Section "Associate .rc files to Embarcadero Dev-C++"
   Call RefreshShellIcons
 SectionEnd
 
-Section "Associate .devpak files to Embarcadero Dev-C++"
+Section "Associate .devpak files to ${DEVCPP_NAME}"
   SectionIn 1 3
 
   StrCpy $0 ".devpak"
@@ -251,13 +251,13 @@ Section "Associate .devpak files to Embarcadero Dev-C++"
   StrCpy $0 $INSTDIR\DevCpp.exe
   StrCpy $1 $INSTDIR\PackMan.exe
   WriteRegStr HKCR ".devpak" "" "DevCpp.devpak"
-  WriteRegStr HKCR "DevCpp.devpak" "" "Dev-C++ Package File"
+  WriteRegStr HKCR "DevCpp.devpak" "" "${DEVCPP_NAME} Package File"
   WriteRegStr HKCR "DevCpp.devpak\DefaultIcon" "" '$0,9'
   WriteRegStr HKCR "DevCpp.devpak\Shell\Open\Command" "" '$1 "%1"'
   Call RefreshShellIcons
 SectionEnd
 
-Section "Associate .devpackage files to Embarcadero Dev-C++"
+Section "Associate .devpackage files to ${DEVCPP_NAME}"
   SectionIn 1 3
 
   StrCpy $0 ".devpackage"
@@ -266,13 +266,13 @@ Section "Associate .devpackage files to Embarcadero Dev-C++"
   StrCpy $0 $INSTDIR\DevCpp.exe
   StrCpy $1 $INSTDIR\PackMan.exe
   WriteRegStr HKCR ".devpackage" "" "DevCpp.devpackage"
-  WriteRegStr HKCR "DevCpp.devpackage" "" "Dev-C++ Package File"
+  WriteRegStr HKCR "DevCpp.devpackage" "" "${DEVCPP_NAME} Package File"
   WriteRegStr HKCR "DevCpp.devpackage\DefaultIcon" "" '$0,10'
   WriteRegStr HKCR "DevCpp.devpackage\Shell\Open\Command" "" '$1 "%1"'
   Call RefreshShellIcons
 SectionEnd
 
-Section "Associate .template files to Embarcadero Dev-C++"
+Section "Associate .template files to ${DEVCPP_NAME}"
   SectionIn 1 3
 
   StrCpy $0 ".template"
@@ -280,7 +280,7 @@ Section "Associate .template files to Embarcadero Dev-C++"
 
   StrCpy $0 $INSTDIR\DevCpp.exe
   WriteRegStr HKCR ".template" "" "DevCpp.template"
-  WriteRegStr HKCR "DevCpp.template" "" "Dev-C++ Template File"
+  WriteRegStr HKCR "DevCpp.template" "" "${DEVCPP_NAME} Template File"
   WriteRegStr HKCR "DevCpp.template\DefaultIcon" "" '$0,1'
   WriteRegStr HKCR "DevCpp.template\Shell\Open\Command" "" '$0 "%1"'
   Call RefreshShellIcons
@@ -290,29 +290,7 @@ SubSectionEnd
 
 ####################################################################
 # Shortcuts
-SubSection "Shortcuts" SectionShortcuts
-
-Section "Create Start Menu shortcuts" SectionMenuLaunch
-  SectionIn 1 3
- 
-  ; always use all user start menu, normal users can delete these
-  SetShellVarContext all 
-  StrCpy $0 $SMPROGRAMS ; start menu Programs folder
-  CreateDirectory "$0\Embarcadero Dev-C++"
-  CreateShortCut "$0\Embarcadero Dev-C++\Dev-C++.lnk" "$INSTDIR\devcpp.exe"
-  CreateShortCut "$0\Embarcadero Dev-C++\License.lnk" "$INSTDIR\copying.txt"
-  CreateShortCut "$0\Embarcadero Dev-C++\Uninstall Dev-C++.lnk" "$INSTDIR\uninstall.exe" "$INSTDIR\devcpp.ico"
-SectionEnd
-
-Section "Create Desktop shortcut" SectionDesktopLaunch
-  SectionIn 1 3
-  
-  ; always use current user desktop, normal users can't delete all users' shortcuts
-  SetShellVarContext current
-  CreateShortCut "$DESKTOP\Embarcadero Dev-C++.lnk" "$INSTDIR\devcpp.exe"
-SectionEnd
-
-SubSectionEnd
+!include "installer\Shortcuts.nsh"
 
 Section "Remove old configuration files" SectionConfig
   SectionIn 3
@@ -334,12 +312,12 @@ SectionEnd
 # TODO: Create language tables that describe installation components using LangString
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
-!insertmacro MUI_DESCRIPTION_TEXT ${SectionMain}        "The Embarcadero Dev-C++ IDE (Integrated Development Environment), package manager and templates"
+!insertmacro MUI_DESCRIPTION_TEXT ${SectionMain}        "The ${DEVCPP_NAME} IDE (Integrated Development Environment), package manager and templates"
 !insertmacro MUI_DESCRIPTION_TEXT ${SectionIcons}       "Various icons that you can use in your programs"
 !insertmacro MUI_DESCRIPTION_TEXT ${SectionMinGW}       "The ${COMPILERNAME} compiler and associated tools, headers and libraries"
-!insertmacro MUI_DESCRIPTION_TEXT ${SectionLangs}       "The Embarcadero Dev-C++ interface translated to different languages (other than English which is built-in)"
-!insertmacro MUI_DESCRIPTION_TEXT ${SectionAssocs}      "Use Embarcadero Dev-C++ as the default application for opening these types of files"
-!insertmacro MUI_DESCRIPTION_TEXT ${SectionShortcuts}   "Create shortcuts to Dev-C++ in various folders"
+!insertmacro MUI_DESCRIPTION_TEXT ${SectionLangs}       "The ${DEVCPP_NAME} interface translated to different languages (other than English which is built-in)"
+!insertmacro MUI_DESCRIPTION_TEXT ${SectionAssocs}      "Use ${DEVCPP_NAME} as the default application for opening these types of files"
+!insertmacro MUI_DESCRIPTION_TEXT ${SectionShortcuts}   "Create shortcuts to ${DEVCPP_NAME} in various folders"
 !insertmacro MUI_DESCRIPTION_TEXT ${SectionConfig}      "Remove all leftover configuration files from previous installs"
 !insertmacro MUI_FUNCTION_DESCRIPTION_END
 
@@ -348,12 +326,6 @@ SectionEnd
 
 Function .onInit
   !insertmacro MUI_LANGDLL_DISPLAY
-
-  IfFileExists "$INSTDIR\devcpp.exe" 0 +2
-    SectionSetFlags ${SectionConfig} ${SF_SELECTED} # Remove old Dev-Cpp config files
-	
-  IfFileExists "$APPDATA\Embarcadero\Dev-Cpp\devcpp.cfg" 0 +2 # deprecated config file
-    SectionSetFlags ${SectionConfig} ${SF_SELECTED}
 FunctionEnd
 
 ;backup file association
@@ -396,25 +368,13 @@ FunctionEnd
 ####################################################################
 # uninstall
 
-UninstallText "This program will uninstall Embarcadero Dev-C++, continue?"
+UninstallText "This program will uninstall ${DEVCPP_NAME}, continue?"
 ShowUninstDetails show
 
 Section "Uninstall"
 
-  ; Remove uninstaller
+  !insertmacro UninstallShortcuts
   Delete "$INSTDIR\uninstall.exe"
-
-  ; Remove start menu stuff, located in all users folder
-  SetShellVarContext all 
-  Delete "$SMPROGRAMS\Embarcadero Dev-C++\Dev-C++.lnk"
-  Delete "$SMPROGRAMS\Embarcadero Dev-C++\License.lnk"
-  Delete "$SMPROGRAMS\Embarcadero Dev-C++\Uninstall Dev-C++.lnk"
-  RMDir "$SMPROGRAMS\Embarcadero Dev-C++"
-  
-  ; Remove desktop stuff, located in current user folder
-  SetShellVarContext current
-  Delete "$QUICKLAUNCH\Embarcadero Dev-C++.lnk"
-  Delete "$DESKTOP\Embarcadero Dev-C++.lnk"
 
   ; Restore file associations
   StrCpy $0 ".dev"

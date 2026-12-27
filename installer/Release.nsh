@@ -2,7 +2,7 @@
 
 Name "${DEVCPP_NAME} ${DEVCPP_VERSION}"
 Caption "${DEVCPP_NAME} ${DEVCPP_VERSION}"
-OutFile "Dev-Cpp-${DEVCPP_VERSION}-${DEVCPP_VARIANT}-Setup.exe"
+OutFile "${DEVCPP_SLUG}-${DEVCPP_VERSION}-${DEVCPP_VARIANT}-Setup.exe"
 
 VIProductVersion "${DEVCPP_FILE_VERSION}"
 VIAddVersionKey /LANG=1033 "ProductName" "${DEVCPP_NAME}"
