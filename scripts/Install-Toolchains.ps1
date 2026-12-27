@@ -89,6 +89,28 @@ function Get-InstallProblem($Spec, [string]$Directory) {
     }
 }
 
+function Move-ToolchainDirectory([string]$Source, [string]$Destination) {
+    $sourcePath = (Resolve-Path -LiteralPath $Source).ProviderPath
+    $destPath = [IO.Path]::GetFullPath($Destination)
+    $prefix = $installs + [IO.Path]::DirectorySeparatorChar
+    if (!$sourcePath.StartsWith($prefix, [StringComparison]::Ordinal) -or
+        !$destPath.StartsWith($prefix, [StringComparison]::Ordinal)) {
+        throw "Unexpected toolchain move from $sourcePath to $destPath."
+    }
+    # Windows scanners can briefly hold a newly extracted directory open.
+    for ($attempt = 0; ; $attempt++) {
+        try {
+            [IO.Directory]::Move($sourcePath, $destPath)
+            return
+        } catch [IO.IOException], [UnauthorizedAccessException] {
+            $code = $_.Exception.GetBaseException().HResult -band 0xffff
+            if ($env:OS -ne 'Windows_NT' -or $code -notin 5, 32, 33 -or $attempt -ge 20) { throw }
+            if (!$attempt) { Write-Host "  Retrying move of $sourcePath (Windows error $code)" }
+            Start-Sleep -Milliseconds 250
+        }
+    }
+}
+
 function Install-Distribution([string]$Id, $Spec, [string]$Destination) {
     $candidate = Join-Path $work "$Id-new"
     $previous = Join-Path $work "$Id-old"
@@ -99,8 +121,10 @@ function Install-Distribution([string]$Id, $Spec, [string]$Destination) {
         $archive = Get-ReleaseArchive $pkg $cache -Offline:$Offline
         $stage = Join-Path $work "$Id-$($pkg.host)"
         Write-Host "  Extracting $Id $($pkg.host) for $($pkg.targets -join ', ')"
+        $timer = [Diagnostics.Stopwatch]::StartNew()
         $payload = Expand-ToolchainArchive $reader $archive $pkg $stage
-        [IO.Directory]::Move($payload, (Join-Path $candidate $pkg.host))
+        Move-ToolchainDirectory $payload (Join-Path $candidate $pkg.host)
+        Write-Host ('  [OK] Extracted {0} in {1:N1}s' -f (Split-Path -Leaf $archive), $timer.Elapsed.TotalSeconds)
         $archives[$pkg.host] = $pkg.sha256
     }
 
@@ -112,18 +136,18 @@ function Install-Distribution([string]$Id, $Spec, [string]$Destination) {
         if (!(Test-Path -LiteralPath (Join-Path $Destination $receiptName) -PathType Leaf)) {
             throw "Refusing to replace an unmanaged directory at $Destination."
         }
-        [IO.Directory]::Move($Destination, $previous)
+        Move-ToolchainDirectory $Destination $previous
     }
     try {
-        [IO.Directory]::Move($candidate, $Destination)
+        Move-ToolchainDirectory $candidate $Destination
     } catch {
         if (Test-Path -LiteralPath $previous) {
-            [IO.Directory]::Move($previous, $Destination)
+            Move-ToolchainDirectory $previous $Destination
         }
         throw
     }
     if (Test-Path -LiteralPath $previous) {
-        [IO.Directory]::Move($previous, (Join-Path $work "$Id-replaced"))
+        Move-ToolchainDirectory $previous (Join-Path $work "$Id-replaced")
     }
 }
 
@@ -203,6 +227,11 @@ try {
         if ((Split-Path -Parent $resolved) -eq $installs -and
             (Split-Path -Leaf $resolved) -match '^\.stage-[a-z0-9]{8}\.[a-z0-9]{3}$' -and
             !(Get-ChildItem -LiteralPath $resolved -Directory -Filter '*-old')) {
+            # A staged GCC header can exceed MAX_PATH on Windows PowerShell 5.1.
+            if ($PSVersionTable.PSVersion.Major -eq 5) {
+                if ($resolved.StartsWith('\\')) { $resolved = '\\?\UNC\' + $resolved.Substring(2) }
+                else { $resolved = '\\?\' + $resolved }
+            }
             Remove-Item -LiteralPath $resolved -Recurse -Force
         } else {
             Write-Warning "Preserved staging directory for recovery at $work."

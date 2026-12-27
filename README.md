@@ -221,12 +221,48 @@ all its packages. It leaves the system PATH unchanged. A failed check or install
 exit code 1. Verification checks installation records and hashes of required files without
 running the compilers.
 
-For cross-platform packaging, the script selects 7-Zip for the machine unpacking the files.
-On Windows, use Windows PowerShell 5.1 or PowerShell 7. The script uses an installed
-7-Zip or falls back to `tar.exe` with LZMA support to unpack the pinned 7-Zip reader.
-TDM-GCC also requires `tar.exe` to extract its component archives.
-PowerShell 7 on Linux and macOS has extraction packages configured for x64 and ARM64 and
-requires `tar` with XZ and LZMA support. All compiler packages currently target Windows.
+The script uses the pinned 7-Zip reader for all four compiler distributions.
+For TDM-GCC it processes the components in manifest order, decompresses each
+XZ or LZMA file once, checks the TAR entries, then extracts the files. The log
+shows component numbers, filenames and elapsed times. Each archive has a
+120-second processing limit. Downloads have a 180-second limit per attempt,
+with up to two retries for transient failures. A checksum mismatch stops the
+installation before the downloaded archive is used.
+
+Only the initial unpacking of the verified 7-Zip reader depends on host tools.
+On Windows, use Windows PowerShell 5.1 or PowerShell 7 and either an installed
+7-Zip or `tar.exe` with LZMA support. On Linux and macOS, use PowerShell 7
+and `tar` with XZ support on x64 or ARM64. All compiler packages currently
+target Windows.
+
+### Testing compiler toolchains
+
+Use 64-bit PowerShell 7 on Windows. Install the selected toolchains once, then
+run [Test-Toolchains.ps1](scripts/Test-Toolchains.ps1) offline. These tests
+require no Delphi installation.
+
+```powershell
+.\scripts\Install-Toolchains.ps1 -Toolchain w64devkit
+.\scripts\Test-Toolchains.ps1 -Toolchain w64devkit
+
+# To test all enabled distributions instead
+.\scripts\Install-Toolchains.ps1 -All
+.\scripts\Test-Toolchains.ps1 -All
+```
+
+The test defaults to w64devkit. Use `-Toolchain w64devkit,winlibs` to select
+multiple distributions. Each must pass `-CheckOnly` before its tools run.
+For each target in [toolchains.yaml](installer/toolchains.yaml), the script
+builds a [sample project](scripts/tests/toolchain) with GNU Make, GCC, G++
+and windres. It checks the executable architecture, runs both programs with
+only the Windows system directory on PATH and checks their output, including
+a string loaded from the compiled resource. GDB must hit a C++ breakpoint,
+read the expected argument and continue to a normal exit.
+
+The script removes its temporary projects under `build/` and returns a
+nonzero exit code if any check fails. The [Windows workflow](.github/workflows/build.yml)
+tests w64devkit before building the helpers. WinLibs, MinGW-Builds and TDM-GCC
+run in separate parallel jobs so each reports its own result.
 
 ### Building the Windows helpers
 
@@ -293,6 +329,7 @@ pass, it uploads only the two helpers as `devcpp-helpers-win32`.
 
 ### Added
 
+- [Compiler tests](scripts/Test-Toolchains.ps1) verify x86 and x64 builds, Windows resources and GDB breakpoints locally and in GitHub Actions.
 - [Release metadata](installer/release.yaml) drives application and installer versions. All five installer variants have distinct filenames.
 - [Build-All.ps1](scripts/Build-All.ps1) automates the Win32 release build, tests the C++ helpers, verifies the contents of the NSIS installer and writes a SHA-256 checksum.
 - The [PowerShell dependency script](scripts/Install-Dependencies.ps1) detects Delphi, checks the project's VCL styles, and compiles resources with the Borland Resource Compiler (`brcc32.exe`). Use `-CheckOnly` for a read-only check.
