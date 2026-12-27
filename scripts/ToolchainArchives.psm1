@@ -51,19 +51,35 @@ function Get-ArchiveReader($Config, [string]$Downloads, [string]$Workspace, [swi
     if (!$asset) { throw "No 7-Zip release configured for $platform." }
     $archive = Get-ReleaseArchive $asset (Join-Path $Downloads '7zip') -Offline:$Offline
 
-    # Extract a fresh reader from the verified cache. Windows ships bsdtar,
-    # which can read the embedded 7z archive without running the .exe.
+    # Always extract the pinned reader without launching its installer.
     $dir = Join-Path $Workspace '7zip'
     [IO.Directory]::CreateDirectory($dir) | Out-Null
     if ($os -eq 'windows') {
         $reader = Join-Path $dir '7z.exe'
-        & tar -xf $archive -C $dir 7z.exe 7z.dll
+        # Windows Server 2022 ships tar without LZMA support. Use an installed
+        # 7-Zip only to unpack the verified reader used for all toolchains.
+        $bootstrap = Join-Path $env:ProgramFiles '7-Zip\7z.exe'
+        if (!(Test-Path -LiteralPath $bootstrap -PathType Leaf)) {
+            $bootstrap = Get-Command 7z.exe -CommandType Application -ErrorAction SilentlyContinue |
+                Select-Object -First 1 -ExpandProperty Source
+        }
+        if ($bootstrap) {
+            Write-Host "  Unpacking 7-Zip $($Config.version) with $bootstrap"
+            & $bootstrap e -t7z -y -bso0 "-o$dir" $archive 7z.exe 7z.dll
+        } else {
+            Write-Host "  Unpacking 7-Zip $($Config.version) with tar.exe"
+            & tar.exe -xf $archive -C $dir 7z.exe 7z.dll
+        }
+        if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $reader -PathType Leaf) -or
+            !(Test-Path -LiteralPath (Join-Path $dir '7z.dll') -PathType Leaf)) {
+            throw "Could not unpack 7-Zip $($Config.version) on $platform. Install 7-Zip or use tar.exe with LZMA support."
+        }
     } else {
         $reader = Join-Path $dir '7zz'
         & tar -xf $archive -C $dir
-    }
-    if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $reader -PathType Leaf)) {
-        throw "Could not unpack 7-Zip $($Config.version) with tar on $platform."
+        if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $reader -PathType Leaf)) {
+            throw "Could not unpack 7-Zip $($Config.version) with tar on $platform."
+        }
     }
     return $reader
 }
