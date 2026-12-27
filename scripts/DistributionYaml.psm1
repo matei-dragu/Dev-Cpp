@@ -8,8 +8,8 @@ function Import-DistributionYamlParser {
 
     $ErrorActionPreference = 'Stop'
     $version = '0.4.12'
-    $cache = Join-Path (Split-Path -Parent $PSScriptRoot) 'build\dependencies'
-    $moduleDir = Join-Path $cache "powershell-yaml\$version"
+    $cache = Join-Path (Split-Path -Parent $PSScriptRoot) 'build/dependencies'
+    $moduleDir = Join-Path $cache "powershell-yaml/$version"
     $manifest = Join-Path $moduleDir 'powershell-yaml.psd1'
 
     if (!(Test-Path -LiteralPath $manifest -PathType Leaf)) {
@@ -36,11 +36,14 @@ function Read-DistributionYaml {
     Reads a single UTF-8 YAML configuration, preparing the local parser on first use.
     #>
     [CmdletBinding()]
-    param([Parameter(Mandatory)][string]$Path)
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [switch]$Offline
+    )
 
     $ErrorActionPreference = 'Stop'
     $yaml = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
-    $module = Import-DistributionYamlParser
+    $module = Import-DistributionYamlParser -CheckOnly:$Offline
     $convert = $module.ExportedCommands['ConvertFrom-Yaml']
     try {
         $config = & $convert -Yaml $yaml -AllDocuments
