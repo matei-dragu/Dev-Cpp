@@ -543,6 +543,24 @@ or preview a list of changed files locally, use PowerShell 7.
 .\scripts\Get-BuildMode.ps1 -EventName pull_request -ChangedFiles README.md,Source/main.pas
 ```
 
+### GitHub Actions download cache
+
+Both modes reuse verified archives under `build/downloads/`. The Windows job
+caches 7-Zip, NSIS and w64devkit together. Each compiler matrix job caches
+7-Zip and its own compiler archives. Full WinLibs runs also restore the Windows
+downloads for the installer tests. Job summaries report the primary cache hit
+or miss.
+
+Only runs on `master` save new entries. A pull request can reuse those entries
+as soon as a run on `master` has populated them. The keys include the runner OS,
+architecture and a hash of [toolchains.yaml](installer/toolchains.yaml).
+The Windows key also includes [dependencies.yaml](installer/dependencies.yaml).
+
+Every run checks the pinned SHA-256 values before extraction. A missing or
+corrupt archive triggers a fresh download and another checksum check. Extracted
+tools, the PowerShell YAML module, staged files and build outputs stay out of
+the cache. All compiler and staging checks still run on a cache hit.
+
 ### Testing the Windows installer
 
 After building the helpers, use 64-bit PowerShell 7 on Windows to compile a
