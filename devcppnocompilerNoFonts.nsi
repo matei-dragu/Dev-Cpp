@@ -1,9 +1,11 @@
 ####################################################################
 # Startup
 
-!define COMPILERNAME "No Compiler"
-!define COMPILERFOLDER ""
+!ifdef DEVCPP_PAYLOAD
+!include "installer\ToolchainFiles.nsh"
+!else
 !define DEVCPP_VARIANT "no-compiler-no-fonts"
+!endif
 
 !include "MUI2.nsh"
 !include "installer\Uninstall.nsh"
@@ -27,6 +29,7 @@ SetCompressor /SOLID /FINAL lzma
 SetDatablockOptimize on
 SetOverwrite try
 XPStyle on
+!include "installer\Toolchains.nsh"
 
 InstType "Full";1
 InstType "Minimal";2
@@ -89,7 +92,8 @@ InstType "Safe";3
 
 Section "${DEVCPP_NAME} program files (required)" SectionMain
   SectionIn 1 2 3 RO
-  
+
+  !insertmacro CheckToolchainDestination
   SetOutPath $INSTDIR
 
   !insertmacro RegisterDevCpp
@@ -116,6 +120,13 @@ Section "${DEVCPP_NAME} program files (required)" SectionMain
   SetOutPath $INSTDIR\AStyle
   File /nonfatal /r "AStyle\*"
 SectionEnd
+
+!ifdef DEVCPP_PAYLOAD
+Section "${BUNDLE_NAME} (required)" SectionToolchain
+  SectionIn 1 2 3 RO
+  !insertmacro InstallToolchain
+SectionEnd
+!endif
 
 Section "Icon files" SectionIcons
   SectionIn 1 3
@@ -290,6 +301,9 @@ SectionEnd
 
 !insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
 !insertmacro MUI_DESCRIPTION_TEXT ${SectionMain}        "The ${DEVCPP_NAME} IDE (Integrated Development Environment), package manager and templates"
+!ifdef DEVCPP_PAYLOAD
+!insertmacro MUI_DESCRIPTION_TEXT ${SectionToolchain}   "${BUNDLE_NAME} with GCC and GDB for 32-bit and 64-bit Windows programs"
+!endif
 !insertmacro MUI_DESCRIPTION_TEXT ${SectionIcons}       "Various icons that you can use in your programs"
 !insertmacro MUI_DESCRIPTION_TEXT ${SectionLangs}       "The ${DEVCPP_NAME} interface translated to different languages (other than English which is built-in)"
 !insertmacro MUI_DESCRIPTION_TEXT ${SectionAssocs}      "Use ${DEVCPP_NAME} as the default application for opening these types of files"
@@ -302,6 +316,12 @@ SectionEnd
 
 Function .onInit
   !insertmacro MUI_LANGDLL_DISPLAY
+!ifdef DEVCPP_PAYLOAD
+  ${IfNot} ${RunningX64}
+    MessageBox MB_ICONSTOP|MB_OK "${BUNDLE_NAME} requires 64-bit Windows." /SD IDOK
+    Abort
+  ${EndIf}
+!endif
 FunctionEnd
 
 ;backup file association
@@ -349,6 +369,9 @@ ShowUninstDetails show
 
 Section "Uninstall"
 
+!ifdef DEVCPP_PAYLOAD
+  !insertmacro UninstallToolchain
+!endif
   !insertmacro UninstallShortcuts
   Delete "$INSTDIR\uninstall.exe"
 

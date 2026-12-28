@@ -14,7 +14,7 @@ jobs:
   windows:
     name: Windows x64
     runs-on: windows-2022
-    timeout-minutes: 20
+    timeout-minutes: 35
     env:
       DEVCPP_BUILD_SHA: ${{ github.sha }}
     defaults:
@@ -91,10 +91,10 @@ jobs:
         id: smoke_helpers
         run: ./scripts/Test-Helpers.ps1 -RuntimeOnly
 
-      - name: Test NSIS installation, upgrade and removal
+      - name: Test both NSIS kits, installed compiler, upgrade and removal
         id: installer
-        timeout-minutes: 5
-        run: ./scripts/Test-Installer.ps1 -RunInstaller
+        timeout-minutes: 18
+        run: ./scripts/Test-Installer.ps1 -Variant w64devkit-no-fonts -RunInstaller
 
       - name: Upload Win32 helpers
         id: upload
@@ -129,7 +129,7 @@ jobs:
             '| Build Win32 C++ helpers | ${{ steps.helpers.outcome }} |'
             '| Validate Win32 executables | ${{ steps.validate_helpers.outcome }} |'
             '| Run Win32 helper smoke tests | ${{ steps.smoke_helpers.outcome }} |'
-            '| Test NSIS installation, upgrade and removal | ${{ steps.installer.outcome }} |'
+            '| Test both NSIS kits, installed compiler, upgrade and removal | ${{ steps.installer.outcome }} |'
             '| Upload Win32 helpers | ${{ steps.upload.outcome }} |'
             if ($env:VERSIONS) {
               ''

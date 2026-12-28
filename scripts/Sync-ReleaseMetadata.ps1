@@ -9,9 +9,8 @@ param([switch]$CheckOnly)
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
-Import-Module "$PSScriptRoot/ReleaseMetadata.psm1" -Scope Local
-Import-Module "$PSScriptRoot/DelphiBuild.psm1" -Scope Local
-Import-Module "$PSScriptRoot/WindowsBuild.psm1" -Scope Local
+. "$PSScriptRoot/Import-BuildModules.ps1"
+Import-Module "$PSScriptRoot/DelphiBuild.psm1" -Scope Local -Force
 $root = Split-Path -Parent $PSScriptRoot
 # Never put a CI commit ID in the manual defaults.
 $metadata = Get-ReleaseMetadata -Commit ''

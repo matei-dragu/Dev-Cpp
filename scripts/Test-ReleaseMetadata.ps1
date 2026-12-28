@@ -9,12 +9,11 @@ param()
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
-Import-Module "$PSScriptRoot/ReleaseMetadata.psm1" -Scope Local
-Import-Module "$PSScriptRoot/WindowsBuild.psm1" -Scope Local
-Import-Module "$PSScriptRoot/DelphiBuild.psm1" -Scope Local
+. "$PSScriptRoot/Import-BuildModules.ps1"
 $root = Split-Path -Parent $PSScriptRoot
 $release = Get-ReleaseMetadata
 & "$PSScriptRoot/Sync-ReleaseMetadata.ps1" -CheckOnly
+Import-Module "$PSScriptRoot/DelphiBuild.psm1" -Scope Local
 
 # Check the actual Delphi project wiring even on runners without a compiler.
 foreach ($stem in 'devcpp', 'Tools/Packman/Packman') {

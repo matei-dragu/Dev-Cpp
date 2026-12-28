@@ -65,9 +65,10 @@ function Get-InstallerVariants($Settings, $Catalog, [string]$Prefix) {
                   elseif ($members.Count -eq 1) { $tags }
                   else { 'all-compilers-' + ($tags -join '-') }
         $fonts = if ($variant.fonts) { 'fonts' } else { 'no-fonts' }
+        $tag = "$bundle-$fonts"
         $files = [ordered]@{}
         foreach ($format in $formats.Keys) {
-            $file = "$Prefix-$bundle-$fonts-Setup.$($formats[$format])"
+            $file = "$Prefix-$tag-Setup.$($formats[$format])"
             if ($file.Length -gt 248) { throw "Installer name too long for '$id' and its checksum." }
             if ($names.ContainsKey($file)) { throw "Duplicate installer filename '$file'." }
             $names[$file] = $id
@@ -75,6 +76,7 @@ function Get-InstallerVariants($Settings, $Catalog, [string]$Prefix) {
         }
         $variants[$id] = [pscustomobject]@{
             Id = $id
+            Tag = $tag
             Fonts = $variant.fonts
             Toolchains = $members
             FileNames = $files
