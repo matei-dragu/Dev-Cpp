@@ -90,7 +90,7 @@ function Test-Probe([string]$Directory, [string]$Name, [int]$Bits, [string]$Expe
     Write-Host "[OK] $actual"
 }
 
-function Test-CompilerTarget([string]$Bin, [string]$Target) {
+function Test-CompilerTarget([string]$Bin, [string]$Target, [string]$Runtime, [string]$Inspector) {
     switch ($Target) {
         'x86' { $bits = 32; $format = 'pe-i386' }
         'x64' { $bits = 64; $format = 'pe-x86-64' }
@@ -105,6 +105,18 @@ function Test-CompilerTarget([string]$Bin, [string]$Target) {
         $null = Invoke-TestProgram "$Bin\mingw32-make.exe" $makeArgs $work $Bin
         Test-Probe $work 'probe-c.exe' $bits "C $bits-bit resource loaded"
         Test-Probe $work 'probe-cpp.exe' $bits "C++ $bits-bit 42"
+
+        # Verify the linked programs, not just the archive names. Both toolchains
+        # can report the same GCC version and target triple for different CRTs.
+        foreach ($program in 'probe-c.exe','probe-cpp.exe') {
+            $headers = Invoke-TestProgram $Inspector @('-p', $program) $work $Bin
+            $ucrt = $headers -match '(?im)DLL Name:\s*(ucrtbase|api-ms-win-crt-[\w-]+)\.dll\b'
+            $msvcrt = $headers -match '(?im)DLL Name:\s*msvcrt\.dll\b'
+            if (($Runtime -eq 'ucrt') -ne $ucrt -or ($Runtime -eq 'msvcrt') -ne $msvcrt) {
+                throw "$program does not exclusively use the expected $Runtime runtime."
+            }
+        }
+        Write-Host "[OK] C and C++ link against $Runtime."
 
         # Some bundled GDB launchers split quoted -ex commands at spaces.
         $gdbArgs = @('-nx', '-batch', '-x', 'probe.gdb')
@@ -167,13 +179,14 @@ foreach ($id in $selected) {
         $bin = if ($StagedVariant) {
             Join-Path $root "$($package.installDirectory)/bin"
         } else {
-            Join-Path $build "toolchains/$id/$($spec.version)/$($package.host)/bin"
+            Join-Path $build "toolchains/$id/$($spec.version)/$($package.localDirectory)/bin"
         }
         foreach ($target in $package.targets) {
-            $label = "$id $($spec.version) host $($package.host) -> $target"
+            $label = "$id $($spec.version) $($package.runtime) host $($package.host) -> $target"
             Write-Host "Testing $label"
             try {
-                Test-CompilerTarget $bin $target
+                $inspector = Join-Path (Split-Path -Parent $bin) $spec.tools.objectInspector
+                Test-CompilerTarget $bin $target $package.runtime $inspector
                 $passed++
             } catch {
                 Write-Warning "[$label] $($_.Exception.Message)"

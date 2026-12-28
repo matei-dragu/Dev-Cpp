@@ -33,7 +33,11 @@ try {
 }
 if ($PSCmdlet.ParameterSetName -eq 'List') {
     foreach ($kit in $release.Installers.Values) {
-        [pscustomobject]@{ Variant = $kit.Id; Toolchains = $kit.Toolchains.Keys -join ', ' }
+        $variants = foreach ($id in $kit.Toolchains.Keys) {
+            $runtimes = @($kit.Toolchains[$id].packages.runtime | Sort-Object -Unique)
+            if ($runtimes.Count -gt 1) { "$id ($($runtimes -join '/'))" } else { $id }
+        }
+        [pscustomobject]@{ Variant = $kit.Id; Toolchains = $variants -join ', ' }
     }
     return
 }

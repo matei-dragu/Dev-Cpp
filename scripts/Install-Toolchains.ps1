@@ -33,7 +33,7 @@ function Get-FileInventory($Spec, [string]$Directory) {
     $files = @{}
     foreach ($pkg in $Spec.packages) {
         foreach ($path in (@($Spec.tools.Values) + $pkg.requiredFiles | Sort-Object -Unique)) {
-            $relative = "$($pkg.host)/$path"
+            $relative = "$($pkg.localDirectory)/$path"
             $file = Join-Path $Directory $relative
             if (!(Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item -LiteralPath $file).Length -eq 0) {
                 throw "Missing or empty $relative."
@@ -48,12 +48,20 @@ function Get-InstallProblem($Spec, [string]$Directory) {
     if (!(Test-Path -LiteralPath $Directory -PathType Container)) { return 'Missing installation.' }
     try {
         $receipt = Get-Content -LiteralPath (Join-Path $Directory $receiptName) -Raw | ConvertFrom-Json
+        if ($Spec.Contains('runtimes')) {
+            $marker = Join-Path $Directory 'default-runtime.txt'
+            if (![IO.File]::Exists($marker) -or [IO.File]::ReadAllText($marker) -cne $Spec.defaultRuntime) {
+                return 'Missing or changed runtime layout. Run Install-Toolchains.ps1 again without -CheckOnly.'
+            }
+        }
         foreach ($pkg in $Spec.packages) {
-            if ($receipt.archives.($pkg.host) -ne $pkg.sha256) { return "Changed archive for $($pkg.host)." }
+            if ($receipt.archives.($pkg.localDirectory) -ne $pkg.sha256) { return "Changed archive for $($pkg.localDirectory)." }
         }
         $files = Get-FileInventory $Spec $Directory
         foreach ($path in $files.Keys) {
-            if ($receipt.files.$path -ne $files[$path]) { return "Changed $path." }
+            if (!$receipt.files.PSObject.Properties[$path] -or $receipt.files.$path -ne $files[$path]) {
+                return "Missing or changed installation record for $path. Reinstall this distribution."
+            }
         }
     } catch {
         return $_.Exception.Message
@@ -90,13 +98,18 @@ function Install-Distribution([string]$Id, $Spec, [string]$Destination) {
     [IO.Directory]::CreateDirectory($candidate) | Out-Null
     foreach ($pkg in $Spec.packages) {
         $archive = Get-ReleaseArchive $pkg $cache -Offline:$Offline
-        $stage = Join-Path $work "$Id-$($pkg.host)"
-        Write-Host "  Extracting $Id $($pkg.host) for $($pkg.targets -join ', ')"
+        $stage = Join-Path $work "$Id-$($pkg.runtime)-$($pkg.host)"
+        Write-Host "  Extracting $Id $($pkg.localDirectory) for $($pkg.targets -join ', ')"
         $timer = [Diagnostics.Stopwatch]::StartNew()
         $payload = Expand-ToolchainArchive $reader $archive $pkg $stage
-        Move-ToolchainDirectory $payload (Join-Path $candidate $pkg.host)
+        $target = Join-Path $candidate $pkg.localDirectory
+        $null = [IO.Directory]::CreateDirectory((Split-Path -Parent $target))
+        Move-ToolchainDirectory $payload $target
         Write-Host ('  [OK] Extracted {0} in {1:N1}s' -f (Split-Path -Leaf $archive), $timer.Elapsed.TotalSeconds)
-        $archives[$pkg.host] = $pkg.sha256
+        $archives[$pkg.localDirectory] = $pkg.sha256
+    }
+    if ($Spec.Contains('runtimes')) {
+        [IO.File]::WriteAllText((Join-Path $candidate 'default-runtime.txt'), $Spec.defaultRuntime)
     }
 
     # Check both architectures before replacing any part of the current version.
@@ -144,8 +157,9 @@ try {
         foreach ($id in $names) {
             $spec = $specs[$id]
             $targets = ($spec.packages.targets | Sort-Object -Unique) -join ','
+            $runtimes = ($spec.packages.runtime | Sort-Object -Unique) -join ','
             $state = if ($spec.enabled) { 'enabled' } else { 'disabled' }
-            Write-Host "$id $($spec.version)  $($spec.compiler) $($spec.compilerVersion)  $($spec.targetOS) $targets  $state"
+            Write-Host "$id $($spec.version)  $($spec.compiler) $($spec.compilerVersion)  $($spec.targetOS) $targets  $runtimes  $state"
         }
         Write-Host 'Select -Toolchain <name>[,<name>] or -All. Add -CheckOnly, -Offline, -Force or -WhatIf.'
         exit 0

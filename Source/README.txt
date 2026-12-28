@@ -3,8 +3,13 @@
 Prerequisites
 -------------
 
-Use Delphi 10.4 or later with the Win32 VCL tools. Run the commands below
-from the repository root in Windows PowerShell 5.1 or PowerShell 7.
+The automated 7.x build has been tested on Windows 11 x64 with Delphi 13
+Community Edition, the Win32 VCL tools and 64-bit PowerShell 7. Both
+devcpp.exe and Packman.exe are 32-bit applications.
+
+For a manual build, use Delphi 10.4 or later with the Win32 VCL tools.
+Run the dependency checks below from the repository root in Windows
+PowerShell 5.1 or PowerShell 7.
 
 The script uses the Delphi installation selected by BDS, or the newest
 registered installation with a Win32 compiler. Use -BdsRoot to select a
@@ -86,9 +91,17 @@ verified release archives. Run these commands from the repository root.
     .\scripts\Stage-Toolchains.ps1 -Variant all-compilers-no-fonts
     .\scripts\Stage-Toolchains.ps1 -Variant all-compilers-no-fonts -CheckOnly
 
+WinLibs and MinGW-Builds include UCRT and MSVCRT by default. Each runtime
+has its own x86 and x64 directories under payload\toolchains\<id>. The
+default-runtime.txt file comes from defaultRuntime in toolchains.yaml.
+The IDE prefers MSVCRT on older Windows versions. Saved selections take
+priority. w64devkit and TDM-GCC each provide MSVCRT only.
+
 Each variant has a payload directory and a manifest.json file under
-build\staging\<variant>. Use -Offline to require cached archives. On 64-bit
-Windows, test both compiler targets directly from the combined payload.
+build\staging\<variant>. Use -Offline to require cached archives. To update
+from the old layout, run .\scripts\Install-Toolchains.ps1 -All followed by
+.\scripts\Stage-Toolchains.ps1 -All -Offline -Force. On 64-bit Windows,
+test all 12 compiler targets directly from the combined payload.
 
     .\scripts\Test-Toolchains.ps1 -StagedVariant all-compilers-no-fonts
 
@@ -161,6 +174,27 @@ Building in Delphi
 	3) It is advisable to run CleanSource.bat before committing work, when you
 	   get errors complaining about old versions of code or when you want to 
 	   diff the source folder.
+
+Testing older Windows versions
+------------------------------
+
+Use the same local Build-All.ps1 installer and all-compilers-no-fonts
+payload for each test. The CI installer uses test executables in place
+of the IDE and Packman.
+
+Start with Windows 11 x64 as a baseline. Repeat on clean x64 virtual
+machines running Windows 10, 8.1, 8 and 7 SP1. Take a snapshot before
+installation and keep the older systems offline.
+
+1) Verify the installer checksum, install the IDE and launch devcpp.exe
+   and Packman.exe. Create a project, save it and reopen it after restart.
+2) In Tools > Compiler Options, choose "Add compiler profiles from a
+   folder" and select the staged payload's toolchains directory. For
+   each distribution and runtime, build and run C and C++ programs for
+   x86 and x64, hit a GDB breakpoint and check profiling with gprof.
+3) Uninstall and check that the shortcuts and uninstall entry are gone.
+   Record the Windows build, installed updates, toolchain versions and
+   results for each step. Restore the snapshot before repeating the test.
 
 2. Compiling associated tools
 

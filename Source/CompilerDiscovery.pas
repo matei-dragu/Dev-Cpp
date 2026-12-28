@@ -10,7 +10,9 @@ uses
 type
   TCompilerTarget = record
     Bin, Distribution, GCCVersion, Debugger, Profiler: string;
+    Runtime, DefaultRuntime: string;
     NativeBits, Bits: Integer;
+    function PrefersRuntime(ModernWindows: Boolean): Boolean;
   end;
 
 function WindresTargetFlags(Bits: Integer): string;
@@ -39,7 +41,7 @@ type
 
 procedure AddCompilerRoots(const Directory: string; Bins: TStrings);
 
-  // Accept a single installation, split hosts, or the versioned build layout.
+  // Only descend through distribution, optional version, runtime and host.
   // Never walk a drive, project directory or PATH recursively.
   procedure Visit(const Folder: string; Depth: Integer);
   var
@@ -54,8 +56,9 @@ procedure AddCompilerRoots(const Directory: string; Bins: TStrings);
       Exit;
     for Child in TDirectory.GetDirectories(Folder) do begin
       Leaf := ExtractFileName(Child);
-      if (Depth = 3) or SameText(Leaf, 'x86') or SameText(Leaf, 'x64') or
-        ((Depth = 2) and CharInSet(Leaf[1], ['0'..'9'])) then
+      if (Depth = 4) or SameText(Leaf, 'x86') or SameText(Leaf, 'x64') or
+        SameText(Leaf, 'ucrt') or SameText(Leaf, 'msvcrt') or
+        ((Depth = 3) and CharInSet(Leaf[1], ['0'..'9'])) then
         Visit(Child, Depth - 1);
     end;
   end;
@@ -69,9 +72,9 @@ begin
   if SameText(ExtractFileName(Root), 'bin') then
     Bins.Add(Root)
   else if SameText(ExtractFileName(Root), 'toolchains') then
-    Visit(Root, 3)
+    Visit(Root, 4)
   else
-    Visit(Root, 2);
+    Visit(Root, 3);
 end;
 
 constructor TProbe.Create(const Bin: string);
@@ -90,7 +93,8 @@ begin
     'HOME=' + Work + #0'HOMEDRIVE=' + ExtractFileDrive(Work) + #0 +
     'HOMEPATH=' + Copy(Work, Length(ExtractFileDrive(Work)) + 1, MaxInt) + #0 +
     'LC_ALL=C'#0'LOCALAPPDATA=' + Work + #0 +
-    'PATH=' + Bin + ';' + Win + '\System32'#0'SystemRoot=' + Win + #0 +
+    'PATH=' + Bin + ';' + Win + '\System32'#0 +
+    'PYTHONDONTWRITEBYTECODE=1'#0'SystemRoot=' + Win + #0 +
     'TEMP=' + Work + #0'TMP=' + Work + #0'USERPROFILE=' + Work + #0'windir=' + Win + #0#0;
 end;
 
@@ -176,14 +180,31 @@ begin
     FFailure := FFailure + sLineBreak + Copy(Output, 1, 300);
 end;
 
-function DistributionName(const Bin: string): string;
-var
-  Folder, Leaf: string;
+function TCompilerTarget.PrefersRuntime(ModernWindows: Boolean): Boolean;
 begin
+  if ModernWindows then
+    Result := (Runtime <> '') and SameText(Runtime, DefaultRuntime)
+  else
+    Result := SameText(Runtime, 'msvcrt');
+end;
+
+function DistributionName(const Bin: string; out Runtime, DefaultRuntime: string): string;
+var
+  Folder, Leaf, Marker: string;
+begin
+  Runtime := '';
+  DefaultRuntime := '';
   Folder := ExtractFileDir(Bin);
   // Package identity comes from its installation root, never GCC's banner.
-  for var I := 1 to 3 do begin
+  for var I := 1 to 4 do begin
     Leaf := ExtractFileName(Folder);
+    if SameText(Leaf, 'ucrt') or SameText(Leaf, 'msvcrt') then begin
+      Runtime := UpperCase(Leaf);
+      DefaultRuntime := 'ucrt';
+      Marker := TPath.Combine(ExtractFileDir(Folder), 'default-runtime.txt');
+      if FileExists(Marker) then
+        DefaultRuntime := Trim(TFile.ReadAllText(Marker, TEncoding.ASCII));
+    end;
     if SameText(Leaf, 'w64devkit') then Exit('w64devkit');
     if SameText(Leaf, 'winlibs') then Exit('WinLibs');
     if SameText(Leaf, 'mingw-builds') then Exit('MinGW-Builds');
@@ -245,7 +266,7 @@ var
 begin
   Result := nil;
   Target.Bin := FBin;
-  Target.Distribution := DistributionName(FBin);
+  Target.Distribution := DistributionName(FBin, Target.Runtime, Target.DefaultRuntime);
   if not Run(MAKE_PROGRAM, '--version', Machine) or
      not FileExists(TPath.Combine(FBin, GPP_PROGRAM)) or
      not FileExists(TPath.Combine(FBin, WINDRES_PROGRAM)) or

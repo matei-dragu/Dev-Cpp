@@ -1825,6 +1825,33 @@ begin
     ReadDirList(fLibDir, 'Lib');
     ReadDirList(fCDir, 'C');
     ReadDirList(fCppDir, 'Cpp');
+
+    // The previous split-host packages were UCRT. Keep their profile slots,
+    // including custom names and options, when the managed layout changes.
+    if (fDiscoveryID <> '') and (fBinDir.Count > 0) then begin
+      var Bin := ExcludeTrailingPathDelimiter(fBinDir[0]);
+      var Host := ExtractFileDir(Bin);
+      var Base := ExtractFileDir(Host);
+      var Arch := ExtractFileName(Host);
+      var OldID := ReplaceFirstText(Bin, devDirs.Exec, '%path%\') + '|';
+      if (SameText(Arch, 'x86') or SameText(Arch, 'x64')) and
+         SameText(ExtractFileName(Bin), 'bin') and StartsText(OldID, fDiscoveryID) and
+         not DirectoryExists(Bin) and FileExists(Base + '\default-runtime.txt') then begin
+        var NewBin := Base + '\ucrt\' + Arch + '\bin';
+        if FileExists(NewBin + '\' + GCC_PROGRAM) then begin
+          // Relocate only paths inside this installation, preserving any
+          // additional search paths supplied by the user.
+          var OldRoot := IncludeTrailingPathDelimiter(Host);
+          var NewRoot := IncludeTrailingPathDelimiter(ExtractFileDir(NewBin));
+          for var Dirs in TArray<TStringList>.Create(fBinDir, fCDir, fCppDir, fLibDir) do
+            for var J := 0 to Dirs.Count - 1 do
+              if StartsText(OldRoot, Dirs[J]) then
+                Dirs[J] := ReplaceFirstText(Dirs[J], OldRoot, NewRoot);
+          fDiscoveryID := ReplaceFirstText(NewBin, devDirs.Exec, '%path%\') +
+            Copy(fDiscoveryID, Length(OldID), MaxInt);
+        end;
+      end;
+    end;
   end;
 end;
 
@@ -2040,6 +2067,8 @@ var
     Title := Info.Distribution;
     if not EndsText('GCC', Title) then
       Title := Title + ' GCC';
+    if Info.Runtime <> '' then
+      Title := Title + ' ' + Info.Runtime;
     Title := Format('%s %s %d-bit %s', [Title, Info.GCCVersion, Info.Bits, Mode]);
     Index := Match(ID, Mode, Info);
     if Index < 0 then begin
@@ -2073,7 +2102,8 @@ var
       Item.fGeneratedName := Title;
     end;
     if PickDefault and (Mode = 'Release') then begin
-      Score := 2 * Ord(Info.Bits = PreferredBits) + Ord(Info.Distribution = 'w64devkit');
+      Score := 4 * Ord(Info.Bits = PreferredBits) + 2 * Ord(Info.Distribution = 'w64devkit') +
+        Ord(Info.PrefersRuntime(TOSVersion.Check(10)));
       if Score > BestScore then begin
         BestScore := Score;
         fDefaultIndex := Index;

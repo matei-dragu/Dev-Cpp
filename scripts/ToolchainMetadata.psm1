@@ -18,7 +18,7 @@ function Resolve-CompilerTools($Families, $Spec, [string]$Id) {
         if ($map -isnot [Collections.IDictionary]) { throw "Invalid tools for '$Id'." }
         foreach ($role in $map.Keys) {
             $name = $map[$role]
-            if ($role -cnotin 'c','cpp','preprocessor','debugger','resourceCompiler','buildTool','profiler' -or
+            if ($role -cnotin 'c','cpp','preprocessor','debugger','resourceCompiler','buildTool','profiler','objectInspector' -or
                 $name -isnot [string] -or $name -cnotmatch '\A[a-zA-Z0-9][a-zA-Z0-9_+.-]*\z') {
                 throw "Invalid tool '$role' for '$Id'."
             }
@@ -31,10 +31,62 @@ function Resolve-CompilerTools($Families, $Spec, [string]$Id) {
     return $tools
 }
 
-function Assert-ToolchainPackages($Spec, [string]$Id) {
+function Resolve-ToolchainPackages($Spec, [string]$Id) {
+    # All consumers use the same flat list and the same relative paths.
+    $split = $Spec.Contains('runtimes')
+    if ($split) {
+        if ($Spec.Contains('packages') -or $Spec.Contains('runtime') -or
+            $Spec.runtimes -isnot [Collections.IDictionary] -or $Spec.runtimes.Count -lt 2 -or
+            !$Spec.Contains('defaultRuntime') -or $Spec.defaultRuntime -isnot [string] -or
+            $Spec.defaultRuntime -cnotin $Spec.runtimes.Keys) {
+            throw "Invalid runtime selection for '$Id'."
+        }
+        $runtimes = @($Spec.runtimes.Keys | Sort-Object)
+    } else {
+        if ($Spec.Contains('defaultRuntime')) { throw "Unexpected default runtime for '$Id'." }
+        # Compiler families without a Windows CRT can omit runtime.
+        $runtimes = @($Spec['runtime'])
+    }
+
+    $expectedTargets = $null
+    foreach ($runtime in $runtimes) {
+        if (($split -or $Spec.Contains('runtime')) -and
+            ($runtime -isnot [string] -or $runtime -cnotin 'ucrt','msvcrt')) {
+            throw "Invalid runtime for '$Id'."
+        }
+        $group = if ($split) { $Spec.runtimes[$runtime] } else { $Spec }
+        if ($group -isnot [Collections.IDictionary] -or !$group.Contains('packages') -or
+            $group.packages -isnot [Collections.IList] -or !$group.packages.Count) {
+            throw "Missing packages for '$Id' runtime '$runtime'."
+        }
+        Assert-ToolchainPackages $Spec $Id $group.packages
+        if ($split) {
+            $targets = @($group.packages | ForEach-Object {
+                "$($_.host):$(($_.targets | Sort-Object) -join ',')"
+            } | Sort-Object)
+            if ($expectedTargets -and (Compare-Object $expectedTargets $targets)) {
+                throw "Inconsistent runtime architectures for '$Id'."
+            }
+            $expectedTargets = $targets
+        }
+        foreach ($pkg in $group.packages) {
+            $pkg['runtime'] = $runtime
+            $pkg['localDirectory'] = $pkg.host
+            $pkg['installDirectory'] = "toolchains/$Id"
+            if ($split) {
+                $pkg['localDirectory'] = "$runtime/$($pkg.host)"
+                $pkg['installDirectory'] += "/$runtime"
+            }
+            if ($group.packages.Count -gt 1) { $pkg['installDirectory'] += "/$($pkg.host)" }
+            $pkg
+        }
+    }
+}
+
+function Assert-ToolchainPackages($Spec, [string]$Id, $Packages) {
     $architectures = 'x86','x64','arm64'
     $hosts = @()
-    foreach ($pkg in $Spec.packages) {
+    foreach ($pkg in $Packages) {
         if ($pkg -isnot [Collections.IDictionary] -or $pkg.host -isnot [string] -or
             $pkg.host -cnotin $architectures -or $pkg.host -in $hosts -or
             $pkg.format -cnotin 'zip','7z','7z-sfx','nsis-tar' -or
@@ -43,10 +95,6 @@ function Assert-ToolchainPackages($Spec, [string]$Id) {
             throw "Invalid or duplicate package for '$Id'."
         }
         $hosts += $pkg.host
-        # Keep paths stable across upgrades. Split-host packages must not
-        # overwrite one another when copied into the same installation.
-        $pkg['installDirectory'] = "toolchains/$Id"
-        if ($Spec.packages.Count -gt 1) { $pkg['installDirectory'] += "/$($pkg.host)" }
         # A single compiler host can build multiple targets. For example,
         # TDM-GCC uses a 32-bit compiler to produce both x86 and x64 programs.
         if ($pkg.targets -isnot [Collections.IList] -or !$pkg.targets.Count -or
@@ -85,7 +133,7 @@ function Get-ToolchainMetadata {
         [switch]$Offline
     )
     $config = Read-DistributionYaml -Path $Path -Offline:$Offline
-    if ($config.schemaVersion -isnot [int] -or $config.schemaVersion -ne 2 -or
+    if ($config.schemaVersion -isnot [int] -or $config.schemaVersion -ne 3 -or
         $config.compilerFamilies -isnot [Collections.IDictionary] -or
         $config.toolchains -isnot [Collections.IDictionary] -or !$config.toolchains.Count) {
         throw "Invalid or unsupported toolchain metadata in $Path."
@@ -98,12 +146,11 @@ function Get-ToolchainMetadata {
             $spec.version -isnot [string] -or $spec.version -cnotmatch '\A[0-9][a-zA-Z0-9._-]*\z' -or
             $spec.compilerVersion -isnot [string] -or $spec.compilerVersion -cnotmatch '\A[0-9]+(\.[0-9]+){1,3}\z' -or
             $spec.hostOS -isnot [string] -or $spec.hostOS -cnotin 'windows','linux','macos' -or
-            $spec.targetOS -isnot [string] -or $spec.targetOS -cnotin 'windows','linux','macos' -or
-            $spec.packages -isnot [Collections.IList] -or !$spec.packages.Count) {
+            $spec.targetOS -isnot [string] -or $spec.targetOS -cnotin 'windows','linux','macos') {
             throw "Invalid toolchain definition for '$id'."
         }
         $spec['tools'] = Resolve-CompilerTools $config.compilerFamilies $spec $id
-        Assert-ToolchainPackages $spec $id
+        $spec['packages'] = @(Resolve-ToolchainPackages $spec $id)
     }
     return $config
 }

@@ -44,6 +44,12 @@ function New-PayloadManifest($Release, $Kit, [string]$Root) {
     $packages = @(
         foreach ($id in $Kit.Toolchains.Keys) {
             $spec = $Kit.Toolchains[$id]
+            if ($spec.Contains('runtimes')) {
+                $marker = Join-Path $Root "toolchains/$id/default-runtime.txt"
+                if (![IO.File]::Exists($marker) -or [IO.File]::ReadAllText($marker) -cne $spec.defaultRuntime) {
+                    throw "Incorrect default runtime for '$id'. Use -Force to rebuild this stage."
+                }
+            }
             foreach ($pkg in $spec.packages) {
                 $directory = Join-Path $Root $pkg.installDirectory
                 foreach ($file in @($spec.tools.Values) + $pkg.requiredFiles) {
@@ -57,6 +63,7 @@ function New-PayloadManifest($Release, $Kit, [string]$Root) {
                     version = $spec.version
                     compiler = $spec.compiler
                     compilerVersion = $spec.compilerVersion
+                    runtime = $pkg.runtime
                     hostOS = $spec.hostOS
                     host = $pkg.host
                     targetOS = $spec.targetOS
@@ -85,7 +92,7 @@ function New-PayloadManifest($Release, $Kit, [string]$Root) {
         }
     } finally { $sha.Dispose() }
     return [ordered]@{
-        schemaVersion = 1
+        schemaVersion = 2
         product = $Release.Name
         version = $Release.Version
         variant = $Kit.Id
@@ -137,13 +144,17 @@ function Expand-CompilerPayload($Kit, [string]$Downloads, [string]$Work, [string
         foreach ($pkg in $Kit.Toolchains[$id].packages) {
             $archive = Get-ReleaseArchive $pkg (Join-Path $Downloads $id) -Offline:$Offline
             $target = Join-Path $Root $pkg.installDirectory
-            $scratch = Join-Path $Work "$id-$($pkg.host)"
+            $scratch = Join-Path $Work "$id-$($pkg.runtime)-$($pkg.host)"
             Write-Host "  Extracting $id ($($pkg.host)) to $($pkg.installDirectory)"
             $source = Expand-ToolchainArchive $reader $archive $pkg $scratch
             Assert-PlainPath $source
             if (!$IsWindows) { Merge-DirectoryAliases $source }
             $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
             Move-StageDirectory $source $target
+        }
+        $spec = $Kit.Toolchains[$id]
+        if ($spec.Contains('runtimes')) {
+            [IO.File]::WriteAllText((Join-Path $Root "toolchains/$id/default-runtime.txt"), $spec.defaultRuntime)
         }
     }
 }
@@ -194,7 +205,7 @@ function Invoke-ToolchainStaging {
             return
         }
         $previous = ConvertFrom-Json -InputObject $saved -AsHashtable
-        if ($previous.schemaVersion -ne 1 -or $previous.variant -cne $Variant) {
+        if ($previous.schemaVersion -notin 1,2 -or $previous.variant -cne $Variant) {
             throw "Refusing to replace an unrelated staging directory at $dest."
         }
         $null = Get-PayloadFiles $payload
