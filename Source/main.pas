@@ -931,6 +931,7 @@ type
     procedure LoadText;
     procedure OpenUnit;
     function PrepareForRun(ForcedCompileTarget: TTarget = ctInvalid): Boolean;
+    function PrepareCompilerPath: Boolean;
     function PrepareForCompile(ForcedCompileTarget: TTarget = ctInvalid): Boolean;
     function PrepareForClean(ForcedCompileTarget: TTarget = ctInvalid): Boolean;
     procedure CheckForDLLProfiling;
@@ -2664,13 +2665,14 @@ end;
 procedure TMainForm.actCompOptionsExecute(Sender: TObject);
 begin
   with TCompOptForm.Create(nil) do try
-    if ShowModal = mrOk then begin
-      CheckForDLLProfiling;
-      UpdateCompilerList;
-    end;
+    if ShowModal <> mrOk then Exit;
   finally
     Free;
   end;
+  CheckForDLLProfiling;
+  UpdateCompilerList;
+  UpdateClassBrowsing;
+  ScanActiveProject;
 end;
 
 procedure TMainForm.actEditorOptionsExecute(Sender: TObject);
@@ -3084,6 +3086,18 @@ begin
   Result := True;
 end;
 
+function TMainForm.PrepareCompilerPath: Boolean;
+var
+  Profile: TdevCompilerSet;
+begin
+  Profile := devCompilerSets.CompilationSet;
+  Result := Assigned(Profile) and (Profile.BinDir.Count > 0) and Profile.HasBuildTools;
+  if Result then
+    SetPath(Profile.BinDir[0])
+  else if Assigned(Profile) then
+    LogEntryProc(Format(Lang[ID_LOG_NOBINDIRABORT], [Profile.Name]));
+end;
+
 function TMainForm.PrepareForCompile(ForcedCompileTarget: TTarget = ctInvalid): Boolean;
 var
   i: Integer;
@@ -3099,15 +3113,7 @@ begin
     MessageControl.ActivePage := LogSheet;
   end;
 
-  // Set PATH variable (not overriden by SetCurrentDir)
-  if Assigned(devCompilerSets.CompilationSet) then begin // should NOT be false
-    if devCompilerSets.CompilationSet.BinDir.Count > 0 then
-      SetPath(devCompilerSets.CompilationSet.BinDir[0])
-    else begin
-      LogEntryProc(Format(Lang[ID_LOG_NOBINDIRABORT], [devCompilerSets.CompilationSet.Name]));
-      Exit; // returns false
-    end;
-  end;
+  if not PrepareCompilerPath then Exit;
 
   // Determine what to compile
   fCompiler.Project := nil;
@@ -3179,15 +3185,7 @@ begin
     MessageControl.ActivePage := LogSheet;
   end;
 
-  // Set PATH variable (not overriden by SetCurrentDir)
-  if Assigned(devCompilerSets.CompilationSet) then begin // should NOT be false
-    if devCompilerSets.CompilationSet.BinDir.Count > 0 then
-      SetPath(devCompilerSets.CompilationSet.BinDir[0])
-    else begin
-      LogEntryProc(Format(Lang[ID_LOG_NOBINDIRABORT], [devCompilerSets.CompilationSet.Name]));
-      Exit; // returns false
-    end;
-  end;
+  if not PrepareCompilerPath then Exit;
 
   // Determine what to compile
   fCompiler.Project := nil;
@@ -4264,20 +4262,21 @@ begin
   CppParser.OnEndParsing := CppParserEndParsing;
   CppParser.OnTotalProgress := CppParserTotalProgress;
 
-  // Set options depending on the current compiler set
-  // TODO: do this every time OnCompilerSetChanged
-  if Assigned(devCompilerSets.DefaultSet) then
-    with devCompilerSets.DefaultSet do begin
-      CppParser.ClearIncludePaths;
+  // Query the selected target's implicit search paths, including multilib.
+  CppParser.ClearIncludePaths;
+  CppPreprocessor.ClearDefines;
+  if Assigned(devCompilerSets.CompilationSet) then
+    with devCompilerSets.CompilationSet do begin
+      if Defines.Count = 0 then
+        ReadDefaults;
       for I := 0 to CDir.Count - 1 do
         CppParser.AddIncludePath(CDir[I]);
       for I := 0 to CppDir.Count - 1 do
         CppParser.AddIncludePath(CppDir[I]);
       for I := 0 to DefInclude.Count - 1 do // Add default include dirs last, just like gcc does
-        CppParser.AddIncludePath(DefInclude[I]); // TODO: retrieve those directories in devcfg
+        CppParser.AddIncludePath(DefInclude[I]);
 
       // Set defines
-      CppParser.ResetDefines;
       for I := 0 to Defines.Count - 1 do
         CppParser.AddHardDefineByLine(Defines[i]); // predefined constants from -dM -E
     end;
@@ -6950,11 +6949,8 @@ begin
     ChangeNonProjectCompilerSet;
   end;
 
-  // Mention change to compiler sets
-  //devCompilerSets.OnCompilerSetChanged(
-  //  devCompilerSets[fOldCompilerToolbarIndex],
-  //  devCompilerSets[index]);
-
+  UpdateClassBrowsing;
+  ScanActiveProject;
   fOldCompilerToolbarIndex := index;
 end;
 

@@ -6,11 +6,14 @@ Build Win32 Release applications with Delphi IDE AutoBuild in an isolated source
 .\scripts\Build-Delphi.ps1 -Project Packman
 .EXAMPLE
 .\scripts\Build-Delphi.ps1 -Project DevCpp
+.EXAMPLE
+.\scripts\Build-Delphi.ps1 -TestDiscovery
 #>
 [CmdletBinding()]
 param(
     [ValidateSet('DevCpp', 'Packman', 'All')][string]$Project = 'All',
-    [string]$BdsRoot
+    [string]$BdsRoot,
+    [switch]$TestDiscovery
 )
 
 Set-StrictMode -Version 3.0
@@ -25,6 +28,12 @@ $build = Join-Path $repo 'build'
 $release = 'build\delphi\Win32\Release'
 $output = Join-Path $repo $release
 $logs = Join-Path $build 'delphi\logs'
+if ($TestDiscovery) {
+    if ($Project -eq 'Packman') { throw 'Discovery tests require DevCpp.' }
+    $Project = 'DevCpp'
+    & "$PSScriptRoot/Install-Toolchains.ps1" -All -CheckOnly
+    if ($LASTEXITCODE) { throw 'Install all test toolchains before running discovery tests.' }
+}
 $names = @()
 if ($Project -ne 'DevCpp') { $names += 'Packman' }
 if ($Project -ne 'Packman') { $names += 'devcpp' }
@@ -36,7 +45,7 @@ function Get-BuildResult([string[]]$Lines, [string]$Target) {
     if ($Lines[-2] -eq 'Success') { return 'Success' }
 }
 
-function Invoke-DelphiBuild([string]$Name) {
+function Invoke-DelphiBuild([string]$Name, [string]$ProfileSwitch) {
     $folder = if ($Name -eq 'Packman') { "$work\Source\Tools\Packman" } else { "$work\Source" }
     $projectFile = Join-Path $folder "$Name.dproj"
     $log = Join-Path $folder "$Name.err"
@@ -59,7 +68,7 @@ function Invoke-DelphiBuild([string]$Name) {
     }
     $null = [IO.Directory]::CreateDirectory("$work\$release\Units\$Name")
     Write-Host "Building $Name (Win32 Release) with $ide"
-    $process = Start-Process -FilePath $ide -ArgumentList ('-ns -b "{0}"' -f $projectFile) -WorkingDirectory $repo -WindowStyle Hidden -PassThru
+    $process = Start-Process -FilePath $ide -ArgumentList ('-ns {0} -b "{1}"' -f $ProfileSwitch, $projectFile) -WorkingDirectory $repo -WindowStyle Hidden -PassThru
     $target = "Building $Name.dproj (Release, Win32)"
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $nextUpdate = 15
@@ -122,6 +131,43 @@ function Invoke-DelphiBuild([string]$Name) {
     } | ConvertTo-Json | Set-Content -LiteralPath "$work\$release\$Name.build.json" -Encoding utf8
 }
 
+function Invoke-DelphiProjects {
+    if ((Get-Item -LiteralPath $ide).VersionInfo.FileMajorPart -ne 37) {
+        foreach ($name in $names) { Invoke-DelphiBuild $name }
+        return
+    }
+
+    # Delphi 13 can fault in getithelper370.dll as AutoBuild shuts down.
+    # -np also skips opening the project. Exclude just the GetIt feed via
+    # a disposable -r profile, leaving the interactive IDE untouched.
+    $profileName = 'DevCppBuild' + [guid]::NewGuid().ToString('N')
+    $profileKey = "HKCU:\Software\Embarcadero\$profileName"
+    $parents = foreach ($location in 'ApplicationData', 'LocalApplicationData') {
+        $parent = Join-Path ([Environment]::GetFolderPath($location)) 'Embarcadero'
+        if (Test-Path -LiteralPath "$parent\$profileName") { throw "Build profile already exists in $parent." }
+        $parent
+    }
+    $null = New-Item -Path $profileKey -ErrorAction Stop
+    try {
+        $root = "$profileKey\37.0"
+        $disabled = New-Item -Path "$root\Disabled IDE Packages" -Force
+        $disabled.SetValue('$(BDS)\Bin\WelcomePage.Plugin.GetItFeed370.bpl', 'Disabled for AutoBuild')
+        # Skip first-launch association prompts and background source indexing.
+        $associations = New-Item -Path "$root\FileAssociation" -Force
+        # Delphi records '1' after the user dismisses this initial check.
+        $associations.SetValue('DefaultAssociation', '1')
+        $editor = New-Item -Path "$root\Editor\Source Options\Borland.EditOptions.Pascal" -Force
+        $editor.SetValue('Insight Manager', 'Borland.CodeInsight.Pascal')
+        foreach ($name in $names) { Invoke-DelphiBuild $name "-r$profileName" }
+    } finally {
+        Remove-Item -LiteralPath $profileKey -Recurse -Force
+        foreach ($parent in $parents) {
+            $path = Join-Path $parent $profileName
+            if (Test-Path -LiteralPath $path) { Remove-BuildStage $path $parent }
+        }
+    }
+}
+
 $null = [IO.Directory]::CreateDirectory($logs)
 # Keep this path short. BRCC32 can silently emit empty resources under long paths.
 $work = Join-Path $build ('d' + [guid]::NewGuid().ToString('N').Substring(0, 5))
@@ -134,7 +180,15 @@ try {
     $delphi = & "$work\scripts\Install-Dependencies.ps1" -Project $Project -BdsRoot $BdsRoot -PassThru
     if ($LASTEXITCODE -ne 0 -or !$delphi) { throw 'Delphi dependency preparation failed.' }
     $ide = (Get-Item -LiteralPath "$delphi\bin\bds.exe").FullName
-    foreach ($name in $names) { Invoke-DelphiBuild $name }
+    if ($TestDiscovery) {
+        # Change only the isolated copy. Test binaries never reach the release directory.
+        Copy-Item -LiteralPath "$PSScriptRoot\tests\CompilerDiscoveryTests.dpr" -Destination "$work\Source\devcpp.dpr" -Force
+    }
+    Invoke-DelphiProjects
+    if ($TestDiscovery) {
+        & "$PSScriptRoot\tests\Test-CompilerDiscovery.ps1" -Executable "$work\$release\devcpp.exe" -Work $work
+        return
+    }
 
     # Publish only after every requested project has passed its checks.
     $null = [IO.Directory]::CreateDirectory($output)

@@ -102,6 +102,7 @@ type
     procedure GetCompileParams;
     procedure GetLibrariesParams;
     procedure GetIncludesParams;
+    function ResourceFlags: string;
     procedure LaunchThread(const s, dir: String);
     procedure ThreadCheckAbort(var AbortThread: boolean);
     procedure OnCompilationTerminated(Sender: TObject);
@@ -119,7 +120,24 @@ type
 implementation
 
 uses
-  System.UITypes, MultiLangSupport, Macros, devExec, main, StrUtils, System.IOUtils;
+  System.UITypes, MultiLangSupport, Macros, devExec, main, StrUtils, System.IOUtils, CompilerDiscovery;
+
+function TCompiler.ResourceFlags: string;
+var
+  Bits: Integer;
+begin
+  Bits := 0;
+  // Project options may override the profile's target. The last -m flag wins.
+  for var Flag in fCompileParams.Split([' ']) do
+    if Flag = '-m32' then Bits := 32
+    else if Flag = '-m64' then Bits := 64;
+  if SameText(fCompilerSet.gccName, GCC_PROGRAM) and SameText(fCompilerSet.windresName, WINDRES_PROGRAM) then
+    Result := WindresTargetFlags(Bits)
+  else if Bits = 32 then
+    Result := ' -F pe-i386'
+  else
+    Result := '';
+end;
 
 procedure TCompiler.DoLogEntry(const msg: String);
 begin
@@ -429,10 +447,7 @@ begin
     PrivResName := GenMakePath1(ExtractRelativePath(fProject.FileName, fProject.Options.PrivateResource));
 
     // Build final cmd
-    if ContainsStr(fCompileParams, '-m32') then
-      WindresArgs := ' -F pe-i386'
-    else
-      WindresArgs := '';
+    WindresArgs := ResourceFlags;
     if fCheckSyntax then begin
       Writeln(F);
       Writeln(F, ObjFileName + ':');
@@ -620,7 +635,7 @@ end;
 procedure TCompiler.Compile;
 resourcestring
   // windres, input, output
-  cResourceCmdLine = '%s --input-format=rc -i %s -o %s';
+  cResourceCmdLine = '%s%s --input-format=rc -i "%s" -o "%s"';
   // gcc, input, compileparams, includeparams, librariesparams
   cSyntaxCmdLine = '%s "%s" %s %s %s';
   // gcc, input, compileparams, includeparams, librariesparams
@@ -653,9 +668,9 @@ begin
           utResSrc: begin
               s := fCompilerSet.windresName;
               if fCheckSyntax then
-                cmdline := Format(cResourceCmdLine, [s, fSourceFile, 'nul'])
+                cmdline := Format(cResourceCmdLine, [s, ResourceFlags, fSourceFile, 'nul'])
               else
-                cmdline := Format(cResourceCmdLine, [s, fSourceFile, ChangeFileExt(fSourceFile, OBJ_EXT)]);
+                cmdline := Format(cResourceCmdLine, [s, ResourceFlags, fSourceFile, ChangeFileExt(fSourceFile, OBJ_EXT)]);
 
               DoLogEntry(Lang[ID_LOG_PROCESSINGRES]);
               DoLogEntry('--------');
