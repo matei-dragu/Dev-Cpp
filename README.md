@@ -519,6 +519,30 @@ exit reporting and missing programs. The portable launcher test copies the probe
 to `devcpp.exe`, the filename the launcher expects, to verify its configuration path.
 The tests remove the temporary directory afterward.
 
+### GitHub Actions validation modes
+
+The [Windows build](.github/workflows/build.yml) runs all four required jobs
+in both modes. They check release metadata, test the 12 compiler targets
+before and after staging, and build and test the Win32 helpers.
+
+- **Fast** skips the two NSIS installer steps. Pull requests to `master` use
+  this mode when every changed file is ordinary IDE source or documentation
+  under `Source/`, the root `README.md`, `SECURITY.md` or `.gitignore`.
+- **Full** also builds and tests all six installer kits. It runs on every
+  push to `master` and on PRs that change workflows, scripts, helpers,
+  installer inputs, fonts, version information or unrecognized paths.
+  An empty or unavailable PR diff also selects full validation.
+
+For a manual run, choose **Actions → Windows build → Run workflow** and
+select `full` (default) or `fast`. The Windows and WinLibs job summaries show
+the selected mode. To test the [selection rules](scripts/Get-BuildMode.ps1)
+or preview a list of changed files locally, use PowerShell 7.
+
+```powershell
+.\scripts\Test-BuildMode.ps1
+.\scripts\Get-BuildMode.ps1 -EventName pull_request -ChangedFiles README.md,Source/main.pas
+```
+
 ### Testing the Windows installer
 
 After building the helpers, use 64-bit PowerShell 7 on Windows to compile a
@@ -549,13 +573,13 @@ fresh installs, an upgrade from the old shortcut layout, reinstall and removal.
 It checks installed files, shortcut targets, settings, the Windows uninstall
 entry and file associations. Removal must preserve an unrelated file in the install directory,
 other editors' registry data and a default changed after installation.
-CI exercises all six kits. It tests installed w64devkit and WinLibs compilers,
+Full CI validation exercises all six kits. It tests installed w64devkit and WinLibs compilers,
 upgrades a compiler-free installation, repairs missing fonts and GCC executables
 in every package and checks that removal preserves unrelated files.
 Silent uninstallation also deletes IDE settings, so keep live tests on CI.
 
-GitHub Actions reports the installer check in the build summary. After all checks
-pass, it uploads only the two helpers as `devcpp-helpers-win32`.
+In both modes the Windows x64 job uploads only the two helpers as
+`devcpp-helpers-win32` after its checks pass.
 
 ### Before distributing a compiler kit
 

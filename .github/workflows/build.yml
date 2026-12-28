@@ -6,6 +6,13 @@ on:
   pull_request:
     branches: [master]
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Validation mode (full includes all six NSIS installer tests)
+        type: choice
+        options: [full, fast]
+        default: full
+        required: true
 
 # A newer run supersedes earlier runs for the same pull request only.
 concurrency:
@@ -14,6 +21,10 @@ concurrency:
 
 permissions:
   contents: read
+
+env:
+  PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+  REQUESTED_BUILD_MODE: ${{ inputs.mode }}
 
 jobs:
   windows:
@@ -35,6 +46,15 @@ jobs:
           GIT_HTTP_LOW_SPEED_TIME: '45'
         with:
           persist-credentials: false
+          # The PR merge commit and its parents cover the entire proposed change.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+
+      - name: Select validation mode
+        id: validation
+        run: |
+          $mode = ./scripts/Get-BuildMode.ps1
+          "mode=$mode" >> $env:GITHUB_OUTPUT
+          ./scripts/Test-BuildMode.ps1
 
       - name: Inspect runner environment
         run: |
@@ -98,6 +118,7 @@ jobs:
 
       - name: Test compiler-free and w64devkit installers with and without fonts
         id: installer
+        if: steps.validation.outputs.mode != 'fast'
         timeout-minutes: 40
         run: |
           # Every invocation also exercises the default compiler-free kit.
@@ -123,6 +144,7 @@ jobs:
         run: |
           @(
             '## Windows build'
+            'Validation mode — ${{ steps.validation.outputs.mode }}'
             if ($env:RELEASE_VERSION) { $env:RELEASE_VERSION }
             "$($PSVersionTable.OS) ($env:RUNNER_ARCH), PowerShell $($PSVersionTable.PSVersion)"
             ''
@@ -174,6 +196,15 @@ jobs:
           GIT_HTTP_LOW_SPEED_TIME: '45'
         with:
           persist-credentials: false
+          fetch-depth: ${{ matrix.toolchain == 'winlibs' && github.event_name == 'pull_request' && 2 || 1 }}
+
+      - name: Select validation mode
+        id: validation
+        if: matrix.toolchain == 'winlibs'
+        run: |
+          $mode = ./scripts/Get-BuildMode.ps1
+          "mode=$mode" >> $env:GITHUB_OUTPUT
+          "WinLibs validation mode — $mode" >> $env:GITHUB_STEP_SUMMARY
 
       - name: Install all pinned runtimes for the distribution
         run: ./scripts/Install-Toolchains.ps1 -Toolchain $env:TOOLCHAIN
@@ -192,7 +223,7 @@ jobs:
           ./scripts/Test-Toolchains.ps1 -StagedVariant $variant
 
       - name: Test WinLibs installers with and without fonts
-        if: matrix.toolchain == 'winlibs'
+        if: matrix.toolchain == 'winlibs' && steps.validation.outputs.mode != 'fast'
         timeout-minutes: 70
         run: |
           # The developer copy has passed its tests. Reclaim its space before
