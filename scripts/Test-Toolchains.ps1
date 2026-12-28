@@ -8,12 +8,15 @@ Verify installed Windows compiler packages, then build, run, debug and profile e
 .\scripts\Test-Toolchains.ps1 -All
 .EXAMPLE
 .\scripts\Test-Toolchains.ps1 -StagedVariant all-compilers-no-fonts
+.PARAMETER InstalledRoot
+Test the extracted or installed kit against its staging manifest, using only the packaged tools.
 #>
 [CmdletBinding(DefaultParameterSetName='Selected')]
 param(
     [Parameter(ParameterSetName='Selected')][string[]]$Toolchain = @('w64devkit'),
     [Parameter(Mandatory, ParameterSetName='All')][switch]$All,
-    [Parameter(Mandatory, ParameterSetName='Staged')][string]$StagedVariant
+    [Parameter(Mandatory, ParameterSetName='Staged')][string]$StagedVariant,
+    [Parameter(ParameterSetName='Staged')][ValidateNotNullOrEmpty()][string]$InstalledRoot
 )
 
 Set-StrictMode -Version 3.0
@@ -23,8 +26,7 @@ if (!$IsWindows -or ![Environment]::Is64BitProcess) {
 }
 $repo = Split-Path -Parent $PSScriptRoot
 $build = Join-Path $repo 'build'
-Import-Module "$PSScriptRoot/ToolchainMetadata.psm1" -Scope Local
-Import-Module "$PSScriptRoot/WindowsBuild.psm1" -Scope Local
+. "$PSScriptRoot/Import-BuildModules.ps1"
 
 function Invoke-TestProgram([string]$File, [string[]]$Arguments, [string]$Directory, [string]$Bin) {
     $start = [Diagnostics.ProcessStartInfo]::new($File)
@@ -142,13 +144,20 @@ function Test-CompilerTarget([string]$Bin, [string]$Target, [string]$Runtime, [s
     }
 }
 
+function Assert-TestPayload {
+    if ($InstalledRoot) {
+        Assert-PackagedToolchains $release $StagedVariant $root
+    } else {
+        Invoke-ToolchainStaging -Release $release -Variant $StagedVariant -CheckOnly
+    }
+}
+
 if ($StagedVariant) {
-    Import-Module "$PSScriptRoot/ReleaseMetadata.psm1" -Scope Local
-    Import-Module "$PSScriptRoot/ToolchainStaging.psm1" -Scope Local
     $release = Get-ReleaseMetadata
-    Invoke-ToolchainStaging -Release $release -Variant $StagedVariant -CheckOnly
+    $root = if ($InstalledRoot) { (Resolve-Path -LiteralPath $InstalledRoot).ProviderPath }
+            else { Join-Path $build "staging/$StagedVariant/payload" }
+    Assert-TestPayload
     $catalog = $release.Installers[$StagedVariant].Toolchains
-    $root = Join-Path $build "staging/$StagedVariant/payload"
 } else {
     $catalog = (Get-ToolchainMetadata -Offline).toolchains
 }
@@ -196,7 +205,7 @@ foreach ($id in $selected) {
     }
 }
 if ($StagedVariant) {
-    Invoke-ToolchainStaging -Release $release -Variant $StagedVariant -CheckOnly
+    Assert-TestPayload
 }
 Write-Host "Compiler targets passed: $passed. Failed checks: $($failures.Count)."
 if ($failures.Count) { throw "Failed checks: $($failures -join ', ')" }

@@ -55,8 +55,10 @@ function Get-InstallerOptions($Metadata) {
     foreach ($variant in $Metadata.Installers.Values) {
         foreach ($format in $variant.FileNames.Keys) {
             # Metadata may describe kits before a packaging backend exists.
-            $available = $format -eq 'nsis' -and $variant.Id -eq 'no-compiler-no-fonts' -and
-                !$variant.Fonts -and !$variant.Toolchains.Count
+            $available = $format -eq 'nsis' -and !$variant.Fonts -and (
+                ($variant.Id -eq 'no-compiler-no-fonts' -and !$variant.Toolchains.Count) -or
+                ($variant.Id -eq 'w64devkit-no-fonts' -and $variant.Toolchains.Count -eq 1 -and
+                    $variant.Toolchains.Contains('w64devkit')))
             [pscustomobject]@{
                 Variant = $variant.Id
                 Format = $format
@@ -67,15 +69,17 @@ function Get-InstallerOptions($Metadata) {
     }
 }
 
-function Get-InstallerLayout($Metadata) {
-    $id = $Metadata.DefaultInstaller.Id
+function Get-InstallerLayout($Metadata, [string]$Variant) {
+    $id = if ($Variant) { $Variant } else { $Metadata.DefaultInstaller.Id }
+    if ($id -cnotin $Metadata.Installers.Keys) { throw "Unknown installer variant '$id'. Use -List." }
     $selected = Get-InstallerOptions $Metadata | Where-Object { $_.Variant -eq $id -and $_.Format -eq 'nsis' }
     if ($selected.Status -ne 'Available') { throw "Packaging '$id' is planned only." }
     [pscustomobject]@{
+        Kit = $Metadata.Installers[$id]
         Script = 'devcppnocompilerNoFonts.nsi'
         FileName = $selected.FileName
         Metadata = $Metadata
-        Includes = 'installer\Uninstall.nsh', 'installer\Release.nsh', 'installer\Shortcuts.nsh'
+        Includes = 'installer\Uninstall.nsh', 'installer\Release.nsh', 'installer\Shortcuts.nsh', 'installer\Toolchains.nsh'
         Assets = 'Lang', 'Templates', 'Help', 'Icons', 'AStyle'
         Files = 'devcpp.ico', 'devcpp.exe.manifest', 'COPYING.txt', 'NEWS.txt'
         Helpers = 'ConsolePauser.exe', 'devcppPortable.exe'
@@ -106,8 +110,71 @@ function Get-InstallerPayload([string]$Stage, $Layout) {
     }
 }
 
-function Invoke-InstallerCompiler([string]$Stage, $Layout, [string]$Compiler) {
-    & $Compiler /V2 (Join-Path $Stage $Layout.Script) | Out-Host
+function Write-ToolchainInclude([string]$Stage, $Kit, $Manifest) {
+    # Compile the verified list into the uninstaller. Never interpret a list
+    # of paths from the installed machine or recursively delete toolchains.
+    if (!$Manifest -or $Manifest.variant -cne $Kit.Id -or $Manifest.packages.Count -ne 1 -or
+        !$Manifest.fileCount -or $Manifest.files.Count -ne $Manifest.fileCount) {
+        throw "Missing or incompatible staging manifest for '$($Kit.Id)'."
+    }
+    $pkg = $Manifest.packages[0]
+    $id = $pkg.toolchain
+    if (!$Kit.Toolchains.Contains($id) -or $pkg.installDirectory -cne "toolchains/$id" -or
+        $pkg.version -cne $Kit.Toolchains[$id].version -or
+        $pkg.sha256 -cne $Kit.Toolchains[$id].packages[0].sha256) {
+        throw "Unexpected package in '$($Kit.Id)'."
+    }
+    foreach ($notice in 'COPYING.MinGW-w64-runtime.txt', 'README.md', 'Dockerfile') {
+        if ("toolchains/$id/$notice" -cnotin $Manifest.files.path) { throw "Missing $id distribution file '$notice'." }
+    }
+    $lines = [Collections.Generic.List[string]]::new()
+    $lines.Add('!define DEVCPP_VARIANT "' + $Kit.Tag + '"')
+    $lines.Add('!define BUNDLE_DIR "toolchains\' + $id + '"')
+    $lines.Add('!define BUNDLE_NAME "' + $id + ' ' + $pkg.version + '"')
+    $lines.Add('!define BUNDLE_SHA256 "' + $pkg.sha256 + '"')
+    $lines.Add('!macro InstallBundledFiles')
+    $remove = [Collections.Generic.List[string]]::new()
+    $previous = ''
+    $dirs = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($file in $Manifest.files) {
+        # Reject wildcard, traversal and NSIS expansion characters in directives.
+        if (!$file.path.StartsWith("toolchains/$id/", [StringComparison]::Ordinal) -or
+            $file.path -cnotmatch '\A[A-Za-z0-9._+@/ \[\]()-]+\z' -or $file.path -match '/(\.{0,2}/|[^/]*[. ](/|$))') {
+            throw "Unsafe NSIS payload path '$($file.path)'."
+        }
+        $path = $file.path.Replace('/', '\')
+        $parent = [IO.Path]::GetDirectoryName($path)
+        if ($previous -cne $parent) {
+            $lines.Add('  SetOutPath "$INSTDIR\' + $parent + '"')
+            $previous = $parent
+        }
+        $lines.Add('  File "${DEVCPP_PAYLOAD}\' + $path + '"')
+        $remove.Add('  Delete "$INSTDIR\' + $path + '"')
+        while ($parent -and $dirs.Add($parent)) { $parent = [IO.Path]::GetDirectoryName($parent) }
+    }
+    $lines.Add('!macroend')
+    $lines.Add('!macro RemoveBundledFiles')
+    $lines.AddRange($remove)
+    $lines.Add('  IfErrors bundle_locked')
+    foreach ($dir in ($dirs | Sort-Object -Descending)) { $lines.Add('  RMDir "$INSTDIR\' + $dir + '"') }
+    $lines.Add('!macroend')
+    $lines.Add('!macro CheckBundleDirectories prefix')
+    foreach ($dir in ($dirs | Sort-Object)) {
+        $lines.Add('  Push "$INSTDIR\' + $dir + '"')
+        $lines.Add('  Call ${prefix}CheckBundleDirectory')
+    }
+    $lines.Add('!macroend')
+    [IO.File]::WriteAllLines("$Stage\installer\ToolchainFiles.nsh", $lines, [Text.Encoding]::UTF8)
+}
+
+function Invoke-InstallerCompiler([string]$Stage, $Layout, [string]$Compiler, $Manifest) {
+    $options = @('/V2')
+    if ($Layout.Kit.Toolchains.Count) {
+        Write-ToolchainInclude $Stage $Layout.Kit $Manifest
+        $options += "/DDEVCPP_PAYLOAD=$repo\build\staging\$($Layout.Kit.Id)\payload"
+    }
+    Write-Host "Compiling $($Layout.FileName) with NSIS"
+    & $Compiler @options (Join-Path $Stage $Layout.Script) | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "NSIS compilation failed with exit code $LASTEXITCODE." }
     $metadata = $Layout.Metadata
     $package = Get-Item -LiteralPath (Join-Path $Stage $Layout.FileName)

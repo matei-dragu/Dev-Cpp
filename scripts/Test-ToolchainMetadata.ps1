@@ -8,10 +8,7 @@ param()
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
-Import-Module "$PSScriptRoot/DistributionYaml.psm1" -Scope Local
-Import-Module "$PSScriptRoot/ReleaseMetadata.psm1" -Scope Local
-Import-Module "$PSScriptRoot/ToolchainMetadata.psm1" -Scope Local
-Import-Module "$PSScriptRoot/WindowsBuild.psm1" -Scope Local
+. "$PSScriptRoot/Import-BuildModules.ps1"
 $repo = Split-Path -Parent $PSScriptRoot
 $catalog = Get-ToolchainMetadata -Offline
 $release = Get-ReleaseMetadata
@@ -53,11 +50,22 @@ foreach ($id in 'winlibs','mingw-builds') {
 Write-Host '[OK] WinLibs and MinGW-Builds include UCRT and MSVCRT for both architectures.'
 $options = @(Get-InstallerOptions $release)
 $available = @($options | Where-Object Status -EQ 'Available')
-if ($available.Count -ne 1 -or $available[0].Variant -cne 'no-compiler-no-fonts' -or
-    $available[0].Format -cne 'nsis' -or $release.DefaultInstaller.Id -cne $available[0].Variant -or
+if ($available.Count -ne 2 -or (Compare-Object @('no-compiler-no-fonts','w64devkit-no-fonts') $available.Variant) -or
+    ($available.Format -cne 'nsis') -or $release.DefaultInstaller.Id -cne 'no-compiler-no-fonts' -or
     $release.DefaultInstaller.Toolchains.Count -or $options.Count -ne 2 * $release.Installers.Count -or
     @($options.FileName | Sort-Object -Unique).Count -ne $options.Count) {
     throw 'Incorrect availability, default installer or output filenames.'
+}
+foreach ($option in $available) {
+    $layout = Get-InstallerLayout $release -Variant $option.Variant
+    if ($layout.Kit.Id -cne $option.Variant -or $layout.FileName -cne $option.FileName -or
+        $layout.FileName -cne "$($release.Slug)-$($release.Version)-$($layout.Kit.Tag)-Setup.exe") {
+        throw "Mismatched NSIS layout for $($option.Variant)."
+    }
+}
+foreach ($id in 'winlibs-no-fonts', 'all-compilers-no-fonts', 'unknown') {
+    try { $null = Get-InstallerLayout $release -Variant $id; throw "Unexpected layout for $id." }
+    catch { if ($_.Exception.Message -notmatch 'planned only|Unknown installer variant') { throw } }
 }
 Write-Host "[OK] $($matrix.Count) Windows distributions, combined kit and compiler-free default. $($options.Count) distinct output names."
 
@@ -84,8 +92,31 @@ function Assert-Rejected([scriptblock]$Change, [string]$Reason) {
     throw "Expected validation failure matching '$Reason'."
 }
 
+function Test-ModuleRefresh {
+    # Simulate a branch switch at one path in one PowerShell session. Use
+    # the real release reader and reuse the checkout's pinned YAML parser.
+    $scripts = Join-Path $stage 'scripts'
+    $installer = Join-Path $stage 'installer'
+    $null = New-Item -ItemType Directory -Path $scripts, $installer
+    Copy-Item "$repo/installer/release.yaml", "$repo/installer/toolchains.yaml" -Destination $installer
+    Copy-Item "$PSScriptRoot/*.psm1", "$PSScriptRoot/Build-Installer.ps1", "$PSScriptRoot/Import-BuildModules.ps1" -Destination $scripts
+    'Import-Module "$PSScriptRoot/../../../scripts/DistributionYaml.psm1" -Scope Local' |
+        Set-Content -LiteralPath "$scripts/DistributionYaml.psm1"
+    'function Get-ToolchainMetadata { throw "Previous toolchain schema" }' |
+        Set-Content -LiteralPath "$scripts/ToolchainMetadata.psm1"
+    try { $null = & "$scripts/Build-Installer.ps1" -List; throw 'Expected the previous reader.' }
+    catch { if ($_.Exception.Message -ne 'Previous toolchain schema') { throw } }
+    Copy-Item "$PSScriptRoot/ToolchainMetadata.psm1" -Destination $scripts -Force
+    $updated = @(& "$scripts/Build-Installer.ps1" -List)
+    if (Compare-Object $options $updated -Property Variant, Format, Status, FileName) {
+        throw 'Installer options did not refresh after changing toolchain readers.'
+    }
+    Write-Host '[OK] Replaced a cached toolchain reader without restarting PowerShell.'
+}
+
 $null = New-Item -ItemType Directory -Path $stage
 try {
+    Test-ModuleRefresh
     $config = Read-DistributionYaml -Path "$repo/installer/toolchains.yaml" -Offline
     $plan = Read-DistributionYaml -Path "$repo/installer/release.yaml" -Offline
     $baseline = Read-Fixture

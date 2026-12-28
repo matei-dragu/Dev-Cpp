@@ -67,8 +67,9 @@ Community Edition using the English IDE. From the repository root run
 
 This prepares the pinned distribution dependencies and w64devkit, builds both
 Win32 Release applications in an isolated copy, builds and tests the C++ helpers,
-and compiles the NSIS installer without a bundled compiler or fonts. It extracts
-the package to verify its contents without running setup. The installer and
+and compiles the compiler-free NSIS installer by default. To include GCC and
+GDB for both x86 and x64, run `.\scripts\Build-All.ps1 -Variant w64devkit-no-fonts`.
+Both builds extract the package to verify its contents without running setup. The installer and
 SHA-256 checksum go under `build/installers/`. The unpacked applications and
 runtime assets are in `build/delphi/Win32/Release/`.
 
@@ -148,10 +149,38 @@ downloads.
 ```
 
 **Available** means the automated build supports the kit. **Planned** reserves
-its filename for a future build. The only available kit is the compiler-free
-NSIS installer, `Matei-Dev-Cpp-7.0.0-dev-no-compiler-no-fonts-Setup.exe`
-for a local `7.0.0-dev` build. All MSI packages are planned. No MSI tools are
-required. The legacy NSIS scripts remain separate from this list.
+its filename for a future build. Two NSIS kits are available. Neither includes fonts.
+
+| Variant | Local installer |
+| --- | --- |
+| `no-compiler-no-fonts` (default) | `Matei-Dev-Cpp-7.0.0-dev-no-compiler-no-fonts-Setup.exe` |
+| `w64devkit-no-fonts` | `Matei-Dev-Cpp-7.0.0-dev-w64devkit-2.12.1-no-fonts-Setup.exe` |
+
+To package an existing verified Delphi build, run
+
+```powershell
+.\scripts\Build-Installer.ps1 -Variant w64devkit-no-fonts -Offline
+.\scripts\Build-Installer.ps1 -Variant w64devkit-no-fonts -CheckOnly
+```
+
+The build creates the compiler stage if missing, or verifies the existing
+stage. Omit `-Offline` to allow downloads. `-CheckOnly` requires an existing
+stage. For a stale stage, run `.\scripts\Stage-Toolchains.ps1 -Variant w64devkit-no-fonts -Force`.
+Before writing the installer and checksum to `build/installers/`, the build
+compares the extracted compiler files with the stage manifest and runs the
+x86 and x64 compiler tests against that copy.
+
+The bundled kit requires 64-bit Windows. It installs w64devkit beside the IDE
+in `toolchains\w64devkit` and leaves the system `PATH` unchanged. On a fresh
+profile the IDE discovers it automatically. With saved profiles, use
+**Tools > Compiler Options > Find and automatically configure compilers**.
+Setup can upgrade the compiler-free kit or repair the same bundle. It refuses
+to replace a manually installed compiler in that directory. Uninstall the
+bundle before switching to a different kit or installation directory.
+Removal deletes the listed compiler files and leaves user-added files in place.
+
+All MSI packages are planned. No MSI tools are required. The legacy NSIS
+scripts remain separate from this list.
 
 [release.yaml](installer/release.yaml) defines a compiler-free variant,
 one for each Windows distribution and a combined `all-compilers-no-fonts`
@@ -474,6 +503,9 @@ temporary test installer without running it. From the repository root, run
 ```powershell
 .\scripts\Install-DistributionDependencies.ps1
 .\scripts\Test-Installer.ps1
+# Also compile the w64devkit kit with test applications.
+.\scripts\Stage-Toolchains.ps1 -Variant w64devkit-no-fonts
+.\scripts\Test-Installer.ps1 -Variant w64devkit-no-fonts
 ```
 
 [Test-Installer.ps1](scripts/Test-Installer.ps1) compiles
@@ -490,10 +522,22 @@ fresh installs, an upgrade from the old shortcut layout, reinstall and removal.
 It checks installed files, shortcut targets, settings, the Windows uninstall
 entry and file associations. Removal must preserve an unrelated file in the install directory,
 other editors' registry data and a default changed after installation.
+CI also tests the installed w64devkit on both targets, upgrades a compiler-free
+installation, repairs a missing GCC executable and checks that setup and
+removal protect unrelated toolchains and user files.
 Silent uninstallation also deletes IDE settings, so keep live tests on CI.
 
 GitHub Actions reports the installer check in the build summary. After all checks
 pass, it uploads only the two helpers as `devcpp-helpers-win32`.
+
+### Before distributing a compiler kit
+
+The w64devkit kit preserves the [upstream notices](https://github.com/skeeto/w64devkit#licenses),
+including `COPYING.MinGW-w64-runtime.txt`, and its build recipe. Before
+publishing binaries, review each bundled component's license and make the
+matching sources and build instructions available. For GCC, see
+[GPLv3 section 6](https://github.com/gcc-mirror/gcc/blob/master/COPYING3#L218-L255).
+This build does not publish installers or assemble source archives.
 
 # Matei Dev-Cpp Release Notes
 
@@ -501,6 +545,7 @@ pass, it uploads only the two helpers as `devcpp-helpers-win32`.
 
 ### Added
 
+- The optional `w64devkit-no-fonts` Windows installer bundles GCC and GDB for x86 and x64.
 - [Compiler tests](scripts/Test-Toolchains.ps1) verify x86 and x64 builds, Windows resources and GDB breakpoints locally and in GitHub Actions.
 - [Release metadata](installer/release.yaml) drives application and installer versions. All six variants have distinct filenames for NSIS and MSI.
 - [Compiler staging](scripts/Stage-Toolchains.ps1) prepares and verifies individual and combined compiler payloads from pinned archives.

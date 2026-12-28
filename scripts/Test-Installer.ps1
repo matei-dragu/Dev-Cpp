@@ -3,9 +3,11 @@
 .SYNOPSIS
 Compile disposable installers for the current, previous and example products.
 Only GitHub-hosted Windows runners may run the lifecycle tests with -RunInstaller.
+.PARAMETER Variant
+Also test a bundled NSIS variant using its verified local stage.
 #>
 [CmdletBinding()]
-param([switch]$RunInstaller)
+param([switch]$RunInstaller, [string]$Variant)
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
@@ -26,10 +28,10 @@ if ($RunInstaller) {
 
 $repo = Split-Path -Parent $PSScriptRoot
 $build = Join-Path $repo 'build'
-Import-Module "$PSScriptRoot\WindowsBuild.psm1" -Scope Local -Force
-Import-Module "$PSScriptRoot\ReleaseMetadata.psm1" -Scope Local
+. "$PSScriptRoot/Import-BuildModules.ps1"
 $metadata = Get-ReleaseMetadata
 $layout = Get-InstallerLayout $metadata
+$selected = Get-InstallerLayout $metadata -Variant $Variant
 $scriptName = $layout.Script
 $previousName = 'Embarcadero Dev-C++'
 
@@ -89,7 +91,7 @@ function New-IdentityFixture([string]$Name, [string]$Slug) {
     [pscustomobject]@{ Identity = $identity; Setup = $path }
 }
 
-function Invoke-Setup([string]$Path, [string]$Arguments) {
+function Invoke-Setup([string]$Path, [string]$Arguments, [switch]$ExpectRejection) {
     # NSIS expects /D= and _?= last, with the full directory unquoted even for spaces.
     $start = [Diagnostics.ProcessStartInfo]::new($Path, $Arguments)
     $start.WorkingDirectory = $stage
@@ -97,12 +99,14 @@ function Invoke-Setup([string]$Path, [string]$Arguments) {
     $start.WindowStyle = 'Hidden'
     $process = [Diagnostics.Process]::Start($start)
     try {
-        if (!$process.WaitForExit(60000)) {
+        if (!$process.WaitForExit(180000)) {
             $process.Kill($true)
             $null = $process.WaitForExit(5000)
-            throw "$Path timed out after 60 seconds."
+            throw "$Path timed out after 180 seconds."
         }
-        if ($process.ExitCode -ne 0) { throw "$Path exited with $($process.ExitCode)." }
+        if ($ExpectRejection) {
+            if ($process.ExitCode -ne 2) { throw "Expected setup to abort, got exit code $($process.ExitCode)." }
+        } elseif ($process.ExitCode -ne 0) { throw "$Path exited with $($process.ExitCode)." }
     } finally {
         $process.Dispose()
     }
@@ -174,7 +178,7 @@ function Install-AndVerify($Package) {
     Write-Host "[OK] Verified $($payload.Count) files, registration, shortcuts and association backups."
 }
 
-function Uninstall-AndVerify([string]$ExpectedC = 'Original.c', [switch]$KeepUserFile) {
+function Uninstall-AndVerify([string]$ExpectedC = 'Original.c', [hashtable]$Preserve = @{}) {
     # Run the installed uninstaller from outside its directory. _?= avoids the
     # usual detached temporary process so its exit code and cleanup are observable.
     $copy = Join-Path $stage 'uninstall.exe'
@@ -195,16 +199,57 @@ function Uninstall-AndVerify([string]$ExpectedC = 'Original.c', [switch]$KeepUse
             throw "Uninstall deleted unrelated $ext metadata."
         }
     }
-    if ($KeepUserFile) {
-        $remaining = @(Get-ChildItem -LiteralPath $install -Force)
-        if ($remaining.Count -ne 1 -or $remaining[0].FullName -ne $userFile -or
-            [IO.File]::ReadAllText($userFile) -cne 'int main() {}') {
-            throw 'Expected only the unchanged user file after removal.'
+    if ($Preserve.Count) {
+        $remaining = @(Get-ChildItem -LiteralPath $install -File -Recurse -Force)
+        if ($remaining.Count -ne $Preserve.Count) { throw 'Unexpected files after removal.' }
+        foreach ($path in $Preserve.Keys) {
+            if ([IO.File]::ReadAllText($path) -cne $Preserve[$path]) { throw "Removal changed $path." }
         }
     } elseif (Test-Path -LiteralPath $install) {
         throw "Uninstall left the installation directory $install."
     }
     Write-Host '[OK] Verified removal, file associations and user data.'
+}
+
+function Test-BundledLifecycle {
+    Write-Host 'Clean compiler bundle installation and removal'
+    Install-AndVerify $bundled
+    & "$PSScriptRoot\Test-Toolchains.ps1" -StagedVariant $selected.Kit.Id -InstalledRoot $install
+    # A compiler-free upgrade must not replace the registered bundle uninstaller.
+    $before = (Get-FileHash -LiteralPath "$install\uninstall.exe").Hash
+    Invoke-Setup $current.Setup "/S /D=$install" -ExpectRejection
+    if ((Get-FileHash -LiteralPath "$install\uninstall.exe").Hash -ne $before) {
+        throw 'Compiler-free setup replaced the bundle uninstaller.'
+    }
+    Uninstall-AndVerify
+
+    Write-Host 'Upgrade a compiler-free installation and repair the compiler'
+    Install-AndVerify $current
+    if (Test-Path -LiteralPath "$install\toolchains") { throw 'Compiler-free kit installed a toolchain.' }
+    $preserve = @{ $userFile = 'int main() {}' }
+    [IO.File]::WriteAllText($userFile, $preserve[$userFile])
+    Install-AndVerify $bundled
+    Assert-PackagedToolchains $metadata $selected.Kit.Id $install
+    $tools = Join-Path $install $manifest.packages[0].installDirectory
+    [IO.File]::Delete("$tools\bin\gcc.exe")
+    Install-AndVerify $bundled
+    Assert-PackagedToolchains $metadata $selected.Kit.Id $install
+    $preserve["$tools\include\user.h"] = 'user header'
+    $preserve["$install\toolchains\other\user.txt"] = 'other toolchain'
+    $null = [IO.Directory]::CreateDirectory("$install\toolchains\other")
+    foreach ($path in $preserve.Keys) {
+        if ($path -ne $userFile) { [IO.File]::WriteAllText($path, $preserve[$path]) }
+    }
+    Uninstall-AndVerify -Preserve $preserve
+
+    # The remaining user-owned folder is no longer managed by setup.
+    Invoke-Setup $bundled.Setup "/S /D=$install" -ExpectRejection
+    Assert-Registration 0
+    if ((Test-Path -LiteralPath "$install\devcpp.exe") -or (Test-Path -LiteralPath "$tools\bin\gcc.exe") -or
+        [IO.File]::ReadAllText("$tools\include\user.h") -cne 'user header') {
+        throw 'Setup modified an unmanaged compiler directory.'
+    }
+    Write-Host '[OK] Bundled compiler upgrade, repair, ownership checks and cleanup.'
 }
 
 function Test-InstallerLifecycle {
@@ -241,6 +286,12 @@ function Test-InstallerLifecycle {
     Install-AndVerify $current
     Uninstall-AndVerify
 
+    if ($bundled) {
+        Test-BundledLifecycle
+        $install = Join-Path $stage 'Upgrade Dev-Cpp'
+        $userFile = Join-Path $install 'user-file.cpp'
+    }
+
     Write-Host 'Upgrade from the previous branding, reinstall and removal'
     Install-AndVerify $previous
     $oldMenu = Join-Path $programs $previousName
@@ -258,10 +309,9 @@ function Test-InstallerLifecycle {
     }
     Write-Host '[OK] Upgraded shortcuts, settings and registration.'
     [Microsoft.Win32.Registry]::SetValue('HKEY_CLASSES_ROOT\.c', '', 'NewEditor.c')
-    Uninstall-AndVerify -ExpectedC 'NewEditor.c' -KeepUserFile
+    Uninstall-AndVerify -ExpectedC 'NewEditor.c' -Preserve @{ $userFile = 'int main() {}' }
 }
 
-Import-Module (Join-Path $PSScriptRoot 'DistributionYaml.psm1') -Scope Local -Force
 $tools = Read-DistributionYaml -Path (Join-Path $repo 'installer/toolchains.yaml') -Offline
 $dependencies = Read-DistributionYaml -Path (Join-Path $repo 'installer/dependencies.yaml') -Offline
 $bin = Join-Path $build "toolchains/w64devkit/$($tools.toolchains.w64devkit.version)/x64/bin"
@@ -273,6 +323,12 @@ $stage = Join-Path $parent ('.installer-test-' + [IO.Path]::GetRandomFileName())
 $null = New-Item -ItemType Directory -Path $stage
 try {
     $current = [pscustomobject]@{ Identity = $metadata; Setup = New-TestInstaller }
+    $bundled = $null
+    if ($selected.Kit.Toolchains.Count) {
+        $manifest = Invoke-ToolchainStaging -Release $metadata -Variant $selected.Kit.Id -CheckOnly -PassThru
+        $setup = Invoke-InstallerCompiler $stage $selected $makeNsis -Manifest $manifest
+        $bundled = [pscustomobject]@{ Identity = $metadata; Setup = $setup }
+    }
     Test-VariantHeaders
     $previous = New-IdentityFixture $previousName 'Dev-Cpp'
     $example = New-IdentityFixture 'Example Studio' 'Example-Studio'

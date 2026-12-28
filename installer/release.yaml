@@ -14,7 +14,7 @@ components:
 
 installers:
   default: no-compiler-no-fonts
-  # Names are reserved for both formats. Only the compiler-free NSIS build is active.
+  # Build-Installer.ps1 -List reports which combinations are available.
   formats: [nsis, msi]
   # Stable IDs. Compiler and distribution versions come from toolchains.yaml.
   variants:

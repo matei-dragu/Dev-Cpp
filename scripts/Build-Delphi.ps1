@@ -19,9 +19,8 @@ param(
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw 'Delphi AutoBuild requires Windows and a configured Delphi IDE.' }
+. "$PSScriptRoot/Import-BuildModules.ps1"
 Import-Module "$PSScriptRoot\DelphiBuild.psm1" -Scope Local -Force
-Import-Module "$PSScriptRoot\WindowsBuild.psm1" -Scope Local -Force
-Import-Module "$PSScriptRoot\ReleaseMetadata.psm1" -Scope Local
 $metadata = Get-ReleaseMetadata
 $repo = Split-Path -Parent $PSScriptRoot
 $build = Join-Path $repo 'build'

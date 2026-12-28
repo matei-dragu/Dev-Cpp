@@ -8,10 +8,7 @@ param()
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
-Import-Module "$PSScriptRoot/ReleaseMetadata.psm1" -Scope Local
-Import-Module "$PSScriptRoot/DistributionYaml.psm1" -Scope Local
-Import-Module "$PSScriptRoot/ToolchainStaging.psm1" -Scope Local
-Import-Module "$PSScriptRoot/WindowsBuild.psm1" -Scope Local
+. "$PSScriptRoot/Import-BuildModules.ps1"
 $repo = Split-Path -Parent $PSScriptRoot
 $build = Join-Path $repo 'build'
 $test = Join-Path $build ('.staging-test-' + [IO.Path]::GetRandomFileName())
@@ -92,7 +89,7 @@ try {
     $options = @{ Release = $release; Build = $test; Offline = $true; Variant = $combined }
     Assert-Rejected { Invoke-ToolchainStaging @options -CheckOnly } 'Missing staged'
     if (Test-Path -LiteralPath "$test/staging") { throw 'CheckOnly created a staging directory.' }
-    Invoke-ToolchainStaging @options
+    $created = Invoke-ToolchainStaging @options -PassThru
     $stage = Join-Path $test "staging/$combined"
     $record = Join-Path $stage 'manifest.json'
     $original = [IO.File]::ReadAllText($record)
@@ -118,7 +115,28 @@ try {
     }
     Invoke-ToolchainStaging @options -Force
     if ($original -cne [IO.File]::ReadAllText($record)) { throw 'Non-deterministic manifest.' }
+    $checked = Invoke-ToolchainStaging @options -CheckOnly -PassThru
+    foreach ($manifest in $created, $checked) {
+        if ((ConvertTo-Json -InputObject $manifest -Depth 8 -Compress) -cne $original) {
+            throw 'Staging must return the exact inventory it verified.'
+        }
+    }
     Write-Host '[OK] Repeatable combined stage, split hosts, licenses, runtime files and Clang fixture.'
+
+    $installed = Join-Path $test 'installed kit'
+    Copy-Item -LiteralPath "$stage/payload" -Destination $installed -Recurse
+    [IO.File]::WriteAllText("$installed/devcpp.exe", 'application')
+    Assert-PackagedToolchains $release $combined $installed $test
+    $extraTool = "$installed/toolchains/unexpected.dll"
+    [IO.File]::WriteAllText($extraTool, 'extra')
+    Assert-Rejected { Assert-PackagedToolchains $release $combined $installed $test } 'differ'
+    [IO.File]::Delete($extraTool)
+    $notice = "$installed/toolchains/test-clang/COPYING"
+    [IO.File]::WriteAllText($notice, 'changed')
+    Assert-Rejected { Assert-PackagedToolchains $release $combined $installed $test } 'differ'
+    [IO.File]::Delete($notice)
+    Assert-Rejected { Assert-PackagedToolchains $release $combined $installed $test } 'differ'
+    Write-Host '[OK] Added, modified and missing packaged toolchain files rejected.'
 
     $marker = Join-Path $stage 'payload/toolchains/winlibs/default-runtime.txt'
     [IO.File]::WriteAllText($marker, 'msvcrt')

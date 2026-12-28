@@ -21,8 +21,7 @@ Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 if ($CheckOnly -and $Force) { throw '-CheckOnly and -Force cannot be used together.' }
 
-Import-Module "$PSScriptRoot/ReleaseMetadata.psm1" -Scope Local
-Import-Module "$PSScriptRoot/ToolchainStaging.psm1" -Scope Local
+. "$PSScriptRoot/Import-BuildModules.ps1"
 # Reading the local YAML parser sets module-private aliases, even for a preview.
 $preview = $WhatIfPreference
 try {

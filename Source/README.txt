@@ -71,10 +71,20 @@ To inspect available and planned Windows installer filenames, run
 
     .\scripts\Build-Installer.ps1 -List | Format-Table -Wrap
 
-The current build produces the compiler-free NSIS installer. The individual
-and combined compiler kits and all MSI packages are planned. Listing them
-uses installer\release.yaml and installer\toolchains.yaml with the local
-YAML parser. It requires no MSI tools. See the root README for the matrix.
+The default NSIS installer is compiler-free. To build the IDE and Packman
+with the w64devkit installer, run
+
+    .\scripts\Build-All.ps1 -Variant w64devkit-no-fonts
+
+With verified Delphi outputs, package just the installer by running
+
+    .\scripts\Build-Installer.ps1 -Variant w64devkit-no-fonts -Offline
+
+The bundled kit requires Windows x64 and installs toolchains\w64devkit
+beside devcpp.exe. The build verifies the extracted files and tests both
+x86 and x64 targets without running setup. The other compiler kits and all
+MSI packages remain planned. See the root README for the build matrix,
+upgrade restrictions and redistribution checklist.
 
 Use <PRODUCT_NAME> in translated interface strings. MultiLangSupport.pas
 expands the placeholder after selecting a translation or its English fallback.

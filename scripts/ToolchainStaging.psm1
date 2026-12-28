@@ -39,8 +39,17 @@ function Get-PayloadFiles([string]$Root) {
     return ,$paths
 }
 
-function New-PayloadManifest($Release, $Kit, [string]$Root) {
-    $paths = Get-PayloadFiles $Root
+function New-PayloadManifest($Release, $Kit, [string]$Root, [switch]$Packaged) {
+    if ($Packaged) {
+        # Only the toolchains subtree belongs to this inventory. The IDE and
+        # its other assets live alongside it in an extracted or installed kit.
+        $tools = Join-Path $Root 'toolchains'
+        Assert-PlainPath $tools
+        $paths = Get-PayloadFiles $tools
+        for ($i = 0; $i -lt $paths.Count; $i++) { $paths[$i] = 'toolchains/' + $paths[$i] }
+    } else {
+        $paths = Get-PayloadFiles $Root
+    }
     $packages = @(
         foreach ($id in $Kit.Toolchains.Keys) {
             $spec = $Kit.Toolchains[$id]
@@ -165,6 +174,7 @@ function Invoke-ToolchainStaging {
         [Parameter(Mandatory)]$Release,
         [Parameter(Mandatory)][string]$Variant,
         [string]$Build = $buildRoot,
+        [switch]$PassThru,
         [switch]$CheckOnly,
         [switch]$Offline,
         [switch]$Force
@@ -202,6 +212,7 @@ function Invoke-ToolchainStaging {
                 throw "Stale metadata or changed payload for '$Variant'. Use -Force to rebuild."
             }
             Write-Host "[OK] $Variant verified $($manifest.fileCount) files, $($manifest.totalBytes) bytes."
+            if ($PassThru) { return $manifest }
             return
         }
         $previous = ConvertFrom-Json -InputObject $saved -AsHashtable
@@ -235,6 +246,7 @@ function Invoke-ToolchainStaging {
         }
         if ([IO.Directory]::Exists($backup)) { Move-StageDirectory $backup (Join-Path $work 'replaced') }
         Write-Host "[OK] Staged $($manifest.fileCount) files, $($manifest.totalBytes) bytes in $dest."
+        if ($PassThru) { return $manifest }
     } finally {
         if ([IO.Directory]::Exists($backup)) {
             Write-Warning "Preserved previous stage for recovery at $backup."
@@ -244,4 +256,15 @@ function Invoke-ToolchainStaging {
     }
 }
 
-Export-ModuleMember -Function Invoke-ToolchainStaging
+function Assert-PackagedToolchains($Release, [string]$Variant, [string]$Root, [string]$Build = $buildRoot) {
+    if ($Variant -cnotin $Release.Installers.Keys) { throw "Unknown installer variant '$Variant'." }
+    $saved = [IO.File]::ReadAllText((Join-Path $Build "staging/$Variant/manifest.json"))
+    $manifest = New-PayloadManifest $Release $Release.Installers[$Variant] $Root -Packaged
+    $actual = ConvertTo-Json -InputObject $manifest -Depth 8 -Compress
+    if (![string]::Equals($actual, $saved, [StringComparison]::Ordinal)) {
+        throw "Packaged toolchains differ from the verified '$Variant' stage."
+    }
+    Write-Host "[OK] Verified $($manifest.fileCount) packaged compiler files against the staging manifest."
+}
+
+Export-ModuleMember -Function Invoke-ToolchainStaging, Assert-PackagedToolchains
