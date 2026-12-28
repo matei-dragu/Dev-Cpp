@@ -60,7 +60,7 @@ function New-TestInstaller {
 function Test-VariantHeaders {
     # Compile the shared header with each legacy script's actual variant ID.
     # These tiny probes need neither fonts nor a legacy compiler payload.
-    foreach ($variant in $metadata.Installers.Values) {
+    foreach ($variant in Get-NsisScripts $metadata) {
         if ($variant.Id -eq $metadata.DefaultInstaller.Id) { continue }
         $header = Get-Content -LiteralPath (Join-Path $repo $variant.Script) |
             Where-Object { $_ -match '^!define DEVCPP_VARIANT |^!include "installer\\Release\.nsh"' }
@@ -71,7 +71,7 @@ function Test-VariantHeaders {
         $file = Join-Path $stage $variant.FileName
         Assert-ReleaseBinary $file $metadata.Name $metadata.FileVersion $metadata.Version
     }
-    Write-Host '[OK] Verified filenames and embedded versions for all five NSIS variants.'
+    Write-Host '[OK] Verified filenames and embedded versions for existing NSIS scripts.'
 }
 
 function New-IdentityFixture([string]$Name, [string]$Slug) {

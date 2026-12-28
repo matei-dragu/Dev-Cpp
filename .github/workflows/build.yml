@@ -39,10 +39,12 @@ jobs:
         id: distribution
         run: ./scripts/Install-DistributionDependencies.ps1
 
-      - name: Validate release metadata
+      - name: Validate release and toolchain metadata
         id: release
         run: |
           ./scripts/Test-ReleaseMetadata.ps1
+          ./scripts/Test-ToolchainMetadata.ps1
+          ./scripts/Build-Installer.ps1 -List | Format-Table -Wrap
           Import-Module ./scripts/ReleaseMetadata.psm1
           $release = Get-ReleaseMetadata
           "version=$($release.Name) $($release.Version)" >> $env:GITHUB_OUTPUT
@@ -107,7 +109,7 @@ jobs:
             '| Check | Result |'
             '| --- | --- |'
             '| Install distribution dependencies | ${{ steps.distribution.outcome }} |'
-            '| Validate release metadata | ${{ steps.release.outcome }} |'
+            '| Validate release and toolchain metadata | ${{ steps.release.outcome }} |'
             '| Install w64devkit | ${{ steps.toolchain.outcome }} |'
             '| Verify distribution dependencies | ${{ steps.check_distribution.outcome }} |'
             '| Verify w64devkit and test x86 and x64 targets | ${{ steps.check_toolchain.outcome }} |'

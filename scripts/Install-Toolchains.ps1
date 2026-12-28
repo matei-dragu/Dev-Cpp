@@ -29,39 +29,10 @@ $receiptName = '.devcpp-install.json'
 $work = $null
 $reader = $null
 
-function Assert-Toolchain([string]$Id, $Spec) {
-    if ($Id -cnotmatch '^[a-z0-9][a-z0-9-]*$' -or $Spec.version -cnotmatch '^[0-9][a-zA-Z0-9._-]*$' -or
-        $Spec.enabled -isnot [bool] -or !$Spec.name -or !$Spec.compilerVersion -or
-        !$Spec.hostOS -or !$Spec.targetOS -or !$Spec.packages.Count) {
-        throw "Invalid toolchain definition for '$Id'."
-    }
-    if (!$config.requiredTools[$Spec.hostOS]) { throw "No required tools for $($Spec.hostOS)." }
-    $hosts = @()
-    foreach ($pkg in $Spec.packages) {
-        Assert-ReleaseAsset $pkg
-        if ($pkg.host -cnotmatch '^[a-z0-9_-]+$' -or $pkg.host -in $hosts -or !$pkg.targets.Count -or
-            $pkg.format -notin 'zip','7z','7z-sfx','nsis-tar' -or
-            ($pkg.format -ne 'nsis-tar' -and $pkg.root -cnotmatch '^[a-zA-Z0-9][a-zA-Z0-9._-]*$')) {
-            throw "Invalid or duplicate package for '$Id'."
-        }
-        foreach ($file in (Get-RequiredFiles $Spec $pkg)) {
-            if ($file -notmatch '^[a-z0-9_+.-]+(/[a-z0-9_+.-]+)*$' -or $file -match '(^|/)\.\.?(/|$)') {
-                throw "Invalid required file '$file' for '$Id'."
-            }
-        }
-        $hosts += $pkg.host
-    }
-}
-
-function Get-RequiredFiles($Spec, $Package) {
-    $config.requiredTools[$Spec.hostOS]
-    $Package.requiredFiles
-}
-
 function Get-FileInventory($Spec, [string]$Directory) {
     $files = @{}
     foreach ($pkg in $Spec.packages) {
-        foreach ($path in (Get-RequiredFiles $Spec $pkg)) {
+        foreach ($path in (@($Spec.tools.Values) + $pkg.requiredFiles | Sort-Object -Unique)) {
             $relative = "$($pkg.host)/$path"
             $file = Join-Path $Directory $relative
             if (!(Test-Path -LiteralPath $file -PathType Leaf) -or (Get-Item -LiteralPath $file).Length -eq 0) {
@@ -154,8 +125,7 @@ function Install-Distribution([string]$Id, $Spec, [string]$Destination) {
 $failed = 0
 try {
     if ($Force -and $CheckOnly) { throw '-Force cannot be used with -CheckOnly.' }
-    # A long-running shell can retain the helper from an earlier checkout.
-    Import-Module (Join-Path $PSScriptRoot 'DistributionYaml.psm1') -Scope Local -Force
+    Import-Module (Join-Path $PSScriptRoot 'ToolchainMetadata.psm1') -Scope Local -Force
     Import-Module (Join-Path $PSScriptRoot 'ToolchainArchives.psm1') -Scope Local
     $manifest = Join-Path $repo 'installer/toolchains.yaml'
     # The YAML parser defines module-local aliases. Keep these out of the
@@ -163,14 +133,12 @@ try {
     $preview = $WhatIfPreference
     try {
         $WhatIfPreference = $false
-        $config = Read-DistributionYaml -Path $manifest -Offline:($Offline -or $CheckOnly -or $preview)
+        $config = Get-ToolchainMetadata -Path $manifest -Offline:($Offline -or $CheckOnly -or $preview)
     } finally {
         $WhatIfPreference = $preview
     }
     $specs = $config.toolchains
-    if ($config.schemaVersion -ne 1 -or !$specs.Count) { throw "Invalid or unsupported $manifest." }
     $names = @($specs.Keys | Sort-Object)
-    foreach ($id in $names) { Assert-Toolchain $id $specs[$id] }
 
     if ($PSCmdlet.ParameterSetName -eq 'List') {
         foreach ($id in $names) {

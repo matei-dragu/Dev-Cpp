@@ -1,4 +1,4 @@
-schemaVersion: 1
+schemaVersion: 2
 
 product:
   name: "Matei Dev-Cpp"
@@ -14,3 +14,25 @@ components:
 
 installers:
   default: no-compiler-no-fonts
+  # Names are reserved for both formats. Only the compiler-free NSIS build is active.
+  formats: [nsis, msi]
+  # Stable IDs. Compiler and distribution versions come from toolchains.yaml.
+  variants:
+    no-compiler-no-fonts:
+      toolchains: []
+      fonts: false
+    w64devkit-no-fonts:
+      toolchains: [w64devkit]
+      fonts: false
+    winlibs-no-fonts:
+      toolchains: [winlibs]
+      fonts: false
+    mingw-builds-no-fonts:
+      toolchains: [mingw-builds]
+      fonts: false
+    tdm-gcc-no-fonts:
+      toolchains: [tdm-gcc]
+      fonts: false
+    all-compilers-no-fonts:
+      toolchains: [w64devkit, winlibs, mingw-builds, tdm-gcc]
+      fonts: false

@@ -1,16 +1,23 @@
-schemaVersion: 1
+schemaVersion: 2
 
-# Paths are relative to a compiler installation, independent of the OS
-# running the packaging script.
-requiredTools:
-  windows:
-    - bin/gcc.exe
-    - bin/g++.exe
-    - bin/cpp.exe
-    - bin/gdb.exe
-    - bin/windres.exe
-    - bin/mingw32-make.exe
-    - bin/gprof.exe
+# Executable names under bin/. A distribution may override individual roles
+# in its own tools mapping. The compiler host determines the executable suffix.
+compilerFamilies:
+  gcc:
+    tools:
+      c: gcc
+      cpp: g++
+      preprocessor: cpp
+      debugger: gdb
+      resourceCompiler: windres
+      buildTool: mingw32-make
+      profiler: gprof
+  # Metadata only. No Clang distribution is pinned or installed yet.
+  clang:
+    tools:
+      c: clang
+      cpp: clang++
+      preprocessor: clang
 
 # The host runs the compiler. Targets describe the programs it can produce.
 # The machine unpacking these archives can run a different operating system.

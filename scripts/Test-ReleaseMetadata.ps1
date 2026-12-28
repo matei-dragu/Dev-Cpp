@@ -29,10 +29,16 @@ foreach ($stem in 'devcpp', 'Tools/Packman/Packman') {
         throw "Unexpected version resource setup in $stem."
     }
 }
-$names = @($release.Installers.Values.FileName | Sort-Object -Unique)
-$scripts = @(Get-ChildItem -LiteralPath $root -File -Filter 'devcpp*.nsi')
-if ($names.Count -ne 5 -or $scripts.Count -ne $names.Count) { throw 'Expected five distinct installer names.' }
-foreach ($variant in $release.Installers.Values) {
+# Manual scripts keep their own historical IDs even if they have no entry
+# in the current packaging matrix.
+$layout = Get-InstallerLayout $release
+$scripts = @(Get-NsisScripts $release)
+$defaultScript = @($scripts | Where-Object Script -CEQ $layout.Script)
+if ($defaultScript.Count -ne 1 -or $defaultScript[0].Id -cne $release.DefaultInstaller.Id -or
+    $defaultScript[0].FileName -cne $layout.FileName) {
+    throw 'The automated NSIS script and default release variant disagree.'
+}
+foreach ($variant in $scripts) {
     $lines = Get-Content -LiteralPath (Join-Path $root $variant.Script)
     if (('!define DEVCPP_VARIANT "' + $variant.Id + '"') -cnotin $lines -or
         '!include "installer\Release.nsh"' -cnotin $lines -or
@@ -44,7 +50,7 @@ foreach ($variant in $release.Installers.Values) {
         throw "Invalid release settings in $($variant.Script)."
     }
 }
-Write-Host "[OK] $($release.Version) and five unique installer filenames."
+Write-Host "[OK] $($release.Version) and $($scripts.Count) existing NSIS scripts."
 
 # The English fallback supplies untranslated menu and wizard labels.
 $english = Get-Content -LiteralPath (Join-Path $root 'Lang/English.lng')
@@ -59,7 +65,7 @@ $stage = Join-Path $build ('.release-test-' + [IO.Path]::GetRandomFileName())
 $sample = Join-Path $stage 'release.yaml'
 $commit = '0123456789abcdef0123456789abcdef01234567'
 $fixture = @'
-schemaVersion: 1
+schemaVersion: 2
 product:
   name: "Example Studio"
   slug: "Example-Studio"
@@ -71,6 +77,11 @@ components:
     version: "3.1.2"
 installers:
   default: no-compiler-no-fonts
+  formats: [nsis, msi]
+  variants:
+    no-compiler-no-fonts:
+      toolchains: []
+      fonts: false
 '@
 
 function Assert-Rejected([scriptblock]$Action, [string]$Case) {
@@ -97,7 +108,8 @@ try {
         $ciVersion = if ($channel -eq 'dev') { '9.10.42-dev+g0123456' } else { $expected }
         if ($local.WindowTitle -cne $local.Name -or $local.Version -cne $expected -or $ci.Version -cne $ciVersion -or
             $ci.FileVersion -cne "9.10.42.$revision" -or $ci.PackmanFileVersion -cne '3.1.2.0' -or
-            $ci.DefaultInstaller.FileName -cne "Example-Studio-$ciVersion-no-compiler-no-fonts-Setup.exe") {
+            $ci.DefaultInstaller.FileName -cne "Example-Studio-$ciVersion-no-compiler-no-fonts-Setup.exe" -or
+            $ci.DefaultInstaller.FileNames.msi -cne "Example-Studio-$ciVersion-no-compiler-no-fonts-Setup.msi") {
             throw "Incorrect $channel release metadata."
         }
         Set-DelphiRelease $stage $ci
@@ -129,7 +141,7 @@ try {
     Assert-Rejected { Get-ReleaseMetadata -Path $sample -Commit '' } 'invalid window title'
     Write-Host '[OK] IDE title override and product name fallback.'
     $cases = @(
-        'schemaVersion: 2', 'channel: nightly', 'channel: alpha', 'revision: -1',
+        'schemaVersion: 3', 'formats: [nsis, bogus]', 'formats: [nsis, nsis]', 'channel: nightly', 'channel: alpha', 'revision: -1',
         'revision: 1', 'revision: "0"', 'revision: 65536', 'channel: [dev]',
         'version: "01.2.3"', 'version: "1.2"', 'version: "65536.0.0"', 'version: "1.2.3-dev"',
         'name: "bad;name"', 'name: "NUL"', 'name: "Bad."', 'default: unknown',
