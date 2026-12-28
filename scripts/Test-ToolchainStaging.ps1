@@ -1,0 +1,167 @@
+#requires -Version 7.0
+<#
+.SYNOPSIS
+Exercise staging offline with tiny archive fixtures and the cached 7-Zip reader.
+#>
+[CmdletBinding()]
+param()
+
+Set-StrictMode -Version 3.0
+$ErrorActionPreference = 'Stop'
+Import-Module "$PSScriptRoot/ReleaseMetadata.psm1" -Scope Local
+Import-Module "$PSScriptRoot/DistributionYaml.psm1" -Scope Local
+Import-Module "$PSScriptRoot/ToolchainStaging.psm1" -Scope Local
+Import-Module "$PSScriptRoot/WindowsBuild.psm1" -Scope Local
+$repo = Split-Path -Parent $PSScriptRoot
+$build = Join-Path $repo 'build'
+$test = Join-Path $build ('.staging-test-' + [IO.Path]::GetRandomFileName())
+
+function Assert-Rejected([scriptblock]$Action, [string]$Reason) {
+    try { & $Action }
+    catch {
+        if ($_.Exception.Message -notmatch $Reason) { throw }
+        return
+    }
+    throw "Expected staging failure matching '$Reason'."
+}
+
+function New-Archive([string]$Path, [string[]]$Files) {
+    $archive = [IO.Compression.ZipFile]::Open($Path, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($file in $Files) {
+            $writer = [IO.StreamWriter]::new($archive.CreateEntry($file).Open())
+            try { $writer.Write($file) } finally { $writer.Dispose() }
+        }
+    } finally { $archive.Dispose() }
+    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+}
+
+$null = New-Item -ItemType Directory -Path $test
+try {
+    $cache = Join-Path $test 'downloads'
+    $null = [IO.Directory]::CreateDirectory($cache)
+    Copy-Item -LiteralPath "$build/downloads/7zip" -Destination $cache -Recurse
+    $plan = Read-DistributionYaml -Path "$repo/installer/release.yaml" -Offline
+    $config = Read-DistributionYaml -Path "$repo/installer/toolchains.yaml" -Offline
+    $combined = 'all-compilers-no-fonts'
+    # Exercise the real distribution layout plus a synthetic non-GCC package.
+    # No test executable is launched and the real archive cache stays untouched.
+    $config.toolchains['test-clang'] = @{
+        name = 'Test Clang'; enabled = $true; version = '1.0'; compiler = 'clang'
+        compilerVersion = '21.1.0'; multilib = $true; hostOS = 'windows'; targetOS = 'windows'
+        packages = @(@{ host = 'x64'; targets = @('x86','x64') })
+    }
+    $plan.installers.variants[$combined].toolchains += 'test-clang'
+    $expected = @{}
+    foreach ($id in $plan.installers.variants[$combined].toolchains) {
+        $spec = $config.toolchains[$id]
+        $null = [IO.Directory]::CreateDirectory((Join-Path $cache $id))
+        foreach ($pkg in $spec.packages) {
+            $pkg['root'] = 'kit'
+            $pkg['format'] = 'zip'
+            $pkg['url'] = "https://example.invalid/$($pkg.host).zip"
+            $pkg['requiredFiles'] = @('include/windows.h')
+            $tools = $config.compilerFamilies[$spec.compiler].tools.Clone()
+            if ($spec.Contains('tools')) {
+                foreach ($role in $spec.tools.Keys) { $tools[$role] = $spec.tools[$role] }
+            }
+            $names = @($tools.Values | Sort-Object -Unique | ForEach-Object { "bin/$_.exe" })
+            $names += 'include/windows.h', 'COPYING', 'lib/runtime.dll'
+            $names += 'share/Bin/one.exe', 'share/bin/two.exe'
+            $prefix = "toolchains/$id"
+            if ($spec.packages.Count -gt 1) { $prefix += "/$($pkg.host)" }
+            foreach ($name in $names) { $expected["$prefix/$name"] = "kit/$name" }
+            $pkg['sha256'] = New-Archive "$cache/$id/$($pkg.host).zip" ($names | ForEach-Object { "kit/$_" })
+        }
+    }
+    $config | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath "$test/tools.yaml" -Encoding utf8
+    $plan | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath "$test/release.yaml" -Encoding utf8
+    $release = Get-ReleaseMetadata -Path "$test/release.yaml" -ToolchainsPath "$test/tools.yaml" -Commit ''
+    $options = @{ Release = $release; Build = $test; Offline = $true; Variant = $combined }
+    Assert-Rejected { Invoke-ToolchainStaging @options -CheckOnly } 'Missing staged'
+    if (Test-Path -LiteralPath "$test/staging") { throw 'CheckOnly created a staging directory.' }
+    Invoke-ToolchainStaging @options
+    $stage = Join-Path $test "staging/$combined"
+    $record = Join-Path $stage 'manifest.json'
+    $original = [IO.File]::ReadAllText($record)
+    $inventory = ConvertFrom-Json -InputObject $original
+    if ($inventory.fileCount -ne $expected.Count -or $inventory.files.Count -ne $expected.Count -or
+        $inventory.totalBytes -ne ($inventory.files | Measure-Object -Property size -Sum).Sum -or
+        !$expected.Contains('toolchains/test-clang/bin/clang++.exe') -or $original.Contains($test)) {
+        throw 'Incorrect inventory totals, tool names or host-specific paths.'
+    }
+    foreach ($file in $inventory.files) {
+        $path = Join-Path "$stage/payload" $file.path
+        if (!$expected.Contains($file.path) -or [IO.File]::ReadAllText($path) -cne $expected[$file.path] -or
+            $file.sha256 -ne (Get-FileHash -LiteralPath $path).Hash -or $file.size -ne (Get-Item -LiteralPath $path).Length) {
+            throw "Incorrect inventory entry $($file.path)."
+        }
+        $expected.Remove($file.path)
+    }
+    Invoke-ToolchainStaging @options -Force
+    if ($original -cne [IO.File]::ReadAllText($record)) { throw 'Non-deterministic manifest.' }
+    Write-Host '[OK] Repeatable combined stage, split hosts, licenses, runtime files and Clang fixture.'
+
+    $license = Join-Path $stage 'payload/toolchains/test-clang/COPYING'
+    $extra = Join-Path $stage 'payload/unexpected.dll'
+    [IO.File]::WriteAllText($extra, 'extra')
+    Assert-Rejected { Invoke-ToolchainStaging @options -CheckOnly } 'changed payload'
+    [IO.File]::Delete($extra)
+    [IO.File]::WriteAllText($license, 'kit/copying')
+    Assert-Rejected { Invoke-ToolchainStaging @options -CheckOnly } 'changed payload'
+    [IO.File]::Delete($license)
+    Assert-Rejected { Invoke-ToolchainStaging @options -CheckOnly } 'changed payload'
+    [IO.File]::WriteAllText($license, 'kit/COPYING')
+    $kind = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
+    $link = New-Item -ItemType $kind -Path "$stage/payload/linked" -Target $cache
+    try {
+        Assert-Rejected { Invoke-ToolchainStaging @options -CheckOnly } 'Link in compiler payload'
+        Assert-Rejected { Invoke-ToolchainStaging @options -Force } 'Link in compiler payload'
+    } finally { $link.Delete() }
+    $spec = $release.Installers[$combined].Toolchains['test-clang']
+    $spec.version = '2.0'
+    Assert-Rejected { Invoke-ToolchainStaging @options -CheckOnly } 'Stale metadata'
+    $spec.version = '1.0'
+    Invoke-ToolchainStaging @options -CheckOnly
+    Write-Host '[OK] Added, modified and missing files, links and changed metadata rejected.'
+
+    # Break the last archive after earlier packages have been extracted.
+    $pkg = $spec.packages[0]
+    $pin = $pkg.sha256
+    $archive = Join-Path $cache 'test-clang/x64.zip'
+    [IO.File]::AppendAllText($archive, 'corrupt')
+    Assert-Rejected { Invoke-ToolchainStaging @options -Force } 'SHA-256 mismatch'
+    [IO.File]::Delete($archive)
+    Assert-Rejected { Invoke-ToolchainStaging @options -Force } 'Missing offline archive'
+    foreach ($bad in @(
+        @{ names = @('kit/../escape'); reason = 'Unsafe archive path' }
+        @{ names = @('kit/A.dll','kit/a.dll'); reason = 'Duplicate archive file' }
+        @{ names = @('kit/lib','kit/Lib/runtime.dll'); reason = 'Conflicting file and directory' }
+        @{ names = @('kit/COPYING'); reason = 'Missing or empty' }
+    )) {
+        $pkg.sha256 = New-Archive $archive $bad.names
+        Assert-Rejected { Invoke-ToolchainStaging @options -Force } $bad.reason
+        [IO.File]::Delete($archive)
+    }
+    $pkg.sha256 = $pin
+    Invoke-ToolchainStaging @options -CheckOnly
+    if ($original -cne [IO.File]::ReadAllText($record) -or
+        (Get-ChildItem -LiteralPath $test -Force -Filter '.stage-*')) {
+        throw 'Failed staging changed the previous output or left temporary files.'
+    }
+    Write-Host '[OK] Invalid inputs rejected without replacing the previous stage.'
+
+    $options.Variant = 'no-compiler-no-fonts'
+    $empty = Join-Path $test "staging/$($options.Variant)"
+    $null = [IO.Directory]::CreateDirectory($empty)
+    Assert-Rejected { Invoke-ToolchainStaging @options -Force } 'unmanaged'
+    [IO.Directory]::Delete($empty)
+    Invoke-ToolchainStaging @options
+    Invoke-ToolchainStaging @options -CheckOnly
+    if ([IO.Directory]::GetFileSystemEntries("$empty/payload").Count -ne 0) {
+        throw 'Compiler-free payload must be empty.'
+    }
+    Write-Host '[OK] Unmanaged directory protected and compiler-free payload empty.'
+} finally {
+    Remove-BuildStage $test $build
+}

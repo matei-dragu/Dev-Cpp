@@ -65,6 +65,13 @@ jobs:
         id: check_toolchain
         run: ./scripts/Test-Toolchains.ps1 -Toolchain w64devkit
 
+      - name: Stage and test the w64devkit payload
+        id: staging
+        run: |
+          ./scripts/Test-ToolchainStaging.ps1
+          ./scripts/Stage-Toolchains.ps1 -Variant w64devkit-no-fonts -Offline
+          ./scripts/Test-Toolchains.ps1 -StagedVariant w64devkit-no-fonts
+
       - name: Verify executable versions
         id: tools
         run: |
@@ -117,6 +124,7 @@ jobs:
             '| Install w64devkit | ${{ steps.toolchain.outcome }} |'
             '| Verify distribution dependencies | ${{ steps.check_distribution.outcome }} |'
             '| Verify w64devkit and test x86 and x64 targets | ${{ steps.check_toolchain.outcome }} |'
+            '| Stage and test compiler payloads | ${{ steps.staging.outcome }} |'
             '| Verify executable versions | ${{ steps.tools.outcome }} |'
             '| Build Win32 C++ helpers | ${{ steps.helpers.outcome }} |'
             '| Validate Win32 executables | ${{ steps.validate_helpers.outcome }} |'
@@ -143,6 +151,7 @@ jobs:
       matrix:
         toolchain: [winlibs, mingw-builds, tdm-gcc]
     env:
+      DEVCPP_BUILD_SHA: ${{ github.sha }}
       TOOLCHAIN: ${{ matrix.toolchain }}
     defaults:
       run:
@@ -162,3 +171,9 @@ jobs:
 
       - name: Verify compiler and test x86 and x64 targets
         run: ./scripts/Test-Toolchains.ps1 -Toolchain $env:TOOLCHAIN
+
+      - name: Stage and test the compiler payload
+        run: |
+          $variant = "$env:TOOLCHAIN-no-fonts"
+          ./scripts/Stage-Toolchains.ps1 -Variant $variant -Offline
+          ./scripts/Test-Toolchains.ps1 -StagedVariant $variant

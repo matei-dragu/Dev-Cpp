@@ -226,7 +226,7 @@ you can prepare the cache with PowerShell 7 and use it from either shell.
 ### Installing compiler toolchains
 
 The optional [toolchain installer](scripts/Install-Toolchains.ps1) prepares local compiler
-distributions for packaging. Building the IDE in Delphi does not require this step.
+distributions for development and testing. Building the IDE in Delphi does not require this step.
 Run the following commands from the repository root.
 
 ```powershell
@@ -267,6 +267,52 @@ On Windows, use Windows PowerShell 5.1 or PowerShell 7 and either an installed
 7-Zip or `tar.exe` with LZMA support. On Linux and macOS, use PowerShell 7
 and `tar` with XZ support on x64 or ARM64. All compiler packages currently
 target Windows.
+
+### Staging compiler payloads
+
+Use PowerShell 7 with the [local YAML parser](scripts/Install-DistributionDependencies.ps1).
+[Stage-Toolchains.ps1](scripts/Stage-Toolchains.ps1) prepares the compiler files for each
+variant in [release.yaml](installer/release.yaml). Staging works independently of
+Delphi, NSIS and MSI. It does not create an installer or change your development compilers.
+
+```powershell
+./scripts/Stage-Toolchains.ps1 -List
+./scripts/Stage-Toolchains.ps1 -All -WhatIf
+./scripts/Stage-Toolchains.ps1 -Variant winlibs-no-fonts
+./scripts/Stage-Toolchains.ps1 -Variant all-compilers-no-fonts
+./scripts/Stage-Toolchains.ps1 -Variant all-compilers-no-fonts -CheckOnly
+
+# Once all compiler archives and the pinned reader are cached
+./scripts/Stage-Toolchains.ps1 -All -Offline
+./scripts/Stage-Toolchains.ps1 -All -CheckOnly
+```
+
+Each new stage extracts the verified archives under `build/downloads/`, including
+license files, into a temporary directory. The script publishes the complete
+`build/staging/<variant>/` directory only after checking every package. Its
+`payload/` directory mirrors the installation layout. The compiler-free payload
+is empty. With the current pins, allow about 4.8 GB for the combined payload or
+9.6 GB for all variants, plus room for downloads and temporary files.
+
+The adjacent `manifest.json` records the product version, package versions, hosts,
+targets, source URLs and archive hashes, plus the relative path, size and SHA-256
+of each payload file. Rerunning the command verifies an existing stage against
+that inventory and the current metadata. `-CheckOnly` requires an existing stage
+and never downloads or writes files. Use `-Force` to rebuild a managed stage
+from the pinned archives after changing versions or modifying its contents.
+A failed extraction leaves the previous stage available.
+
+On 64-bit Windows, test a staged variant directly with the following command.
+
+```powershell
+.\scripts\Test-Toolchains.ps1 -StagedVariant all-compilers-no-fonts
+```
+
+The test verifies the manifest before and after running the compiler probes.
+Each Windows CI job also stages and tests its individual distribution offline.
+[Staging regression tests](scripts/Test-ToolchainStaging.ps1) use small local
+archives and the cached 7-Zip reader to exercise combined and compiler-free
+variants, Clang metadata and error recovery.
 
 ### Finding compilers in the IDE
 
@@ -399,7 +445,8 @@ pass, it uploads only the two helpers as `devcpp-helpers-win32`.
 ### Added
 
 - [Compiler tests](scripts/Test-Toolchains.ps1) verify x86 and x64 builds, Windows resources and GDB breakpoints locally and in GitHub Actions.
-- [Release metadata](installer/release.yaml) drives application and installer versions. All five installer variants have distinct filenames.
+- [Release metadata](installer/release.yaml) drives application and installer versions. All six variants have distinct filenames for NSIS and MSI.
+- [Compiler staging](scripts/Stage-Toolchains.ps1) prepares and verifies individual and combined compiler payloads from pinned archives.
 - [Build-All.ps1](scripts/Build-All.ps1) automates the Win32 release build, tests the C++ helpers, verifies the contents of the NSIS installer and writes a SHA-256 checksum.
 - The [PowerShell dependency script](scripts/Install-Dependencies.ps1) detects Delphi, checks the project's VCL styles, and compiles resources with the Borland Resource Compiler (`brcc32.exe`). Use `-CheckOnly` for a read-only check.
 
