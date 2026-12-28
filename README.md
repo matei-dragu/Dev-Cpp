@@ -176,10 +176,11 @@ To package an existing verified Delphi build, run
 
 The build creates the compiler stage if missing, or verifies the existing
 stage. Omit `-Offline` to allow downloads. `-CheckOnly` requires an existing
-stage. For a stale stage, run `.\scripts\Stage-Toolchains.ps1 -Variant w64devkit-no-fonts -Force`.
+stage. To refresh an older WinLibs stage for either font choice, run
+`.\scripts\Stage-Toolchains.ps1 -Variant winlibs-no-fonts -Offline -Force`.
 Before writing the installer and checksum to `build/installers/`, the build
-compares the extracted compiler files with the stage manifest and runs the
-x86 and x64 compiler tests against that copy.
+extracts the kit into `Installed Dev-Cpp`, compares the compiler files with
+the stage manifest and runs the x86 and x64 tests from that path with spaces.
 
 Compiler kits require 64-bit Windows. Setup installs w64devkit in
 `toolchains\w64devkit` or all four WinLibs packages in
@@ -193,6 +194,12 @@ to replace a manually installed compiler in that directory. Uninstall the
 bundle before switching compiler distributions, dropping the compiler or
 changing installation directories. You can change the font choice in place.
 Removal deletes the listed compiler and font files and preserves user-added files.
+
+WinLibs 16.2.0-r3 kits include a [GCC specs override](installer/winlibs-16.2.0-r3.specs)
+so executables keep their default Windows manifest when the compiler path
+contains spaces. Staging adds the override to all four WinLibs packages and
+leaves the archives and developer copies unchanged. If you installed a WinLibs
+kit built before this fix, uninstall it before installing the corrected kit.
 
 All MSI packages are planned. No MSI tools are required. The legacy NSIS
 scripts remain separate from this list.

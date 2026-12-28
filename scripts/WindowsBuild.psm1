@@ -158,6 +158,15 @@ function Write-ToolchainInclude([string]$Stage, $Kit, $Manifest) {
     } else {
         $required = @("toolchains/$id/default-runtime.txt")
         foreach ($pin in $spec.packages) { $required += "$($pin.installDirectory)/version_info.txt" }
+        # Include the staged GCC overrides in the bundle ownership token.
+        # An older uninstaller knows only the original archive contents.
+        if ($id -eq 'winlibs') {
+            foreach ($file in $Manifest.files) {
+                if ($file.path.EndsWith('/specs', [StringComparison]::Ordinal)) {
+                    $identity += "$($file.path)=$($file.sha256)"
+                }
+            }
+        }
         $bytes = [Text.Encoding]::UTF8.GetBytes($spec.defaultRuntime + '|' + ($identity -join '|'))
         $sha = [Security.Cryptography.SHA256]::Create()
         try { $digest = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '').ToLowerInvariant() }

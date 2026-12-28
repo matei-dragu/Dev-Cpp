@@ -91,7 +91,8 @@ try {
 
     # Inspect the archive without executing setup or changing the registry.
     $reader = Get-ArchiveReader $tools.sevenZip "$build\downloads" $stage -Offline:$Offline
-    $extracted = Join-Path $stage 'extracted'
+    # Exercise the compiler under a real path with spaces, as in Program Files.
+    $extracted = Join-Path $stage 'Installed Dev-Cpp'
     & $reader x -tNsis -y -bso0 "-o$extracted" -- $installer
     if ($LASTEXITCODE) { throw "Cannot inspect $installer." }
     if (!$layout.Kit.Fonts -and (Test-Path -LiteralPath "$extracted\BundledFonts")) {

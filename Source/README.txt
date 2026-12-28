@@ -89,8 +89,10 @@ privately before the IDE reads settings. Windows fonts stay unchanged.
 
 The compiler kits require Windows x64 and install toolchains\w64devkit or
 toolchains\winlibs beside devcpp.exe. WinLibs includes x86 and x64 builds
-for both UCRT and MSVCRT. The build verifies the extracted files and tests both
-x86 and x64 targets without running setup. The other compiler kits and all
+for both UCRT and MSVCRT. Staging adds a GCC specs file to each WinLibs
+16.2.0-r3 package so the linker finds default-manifest.o in paths with
+spaces. The build tests both targets from an extracted directory named
+Installed Dev-Cpp without running setup. The other compiler kits and all
 MSI packages remain planned. See the root README for the build matrix,
 upgrade restrictions and redistribution checklist.
 

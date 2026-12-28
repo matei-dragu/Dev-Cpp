@@ -39,6 +39,36 @@ function Get-PayloadFiles([string]$Root) {
     return ,$paths
 }
 
+# WinLibs 16.2.0-r3 wraps default-manifest.o%s in %:if-exists, which splits
+# the resolved path at spaces. Use GCC's ordinary object lookup for executables.
+# Keep the reviewed *endfile rule portable without running gcc during staging.
+function Set-WinLibsSpecs($Spec, $Package, [string]$Directory, [switch]$CheckOnly) {
+    if ($Spec.compiler -cne 'gcc' -or $Spec.version -cne '16.2.0-r3' -or $Spec.compilerVersion -cne '16.2.0' -or
+        $Package.targets.Count -ne 1 -or $Package.targets[0] -cnotin 'x86','x64') {
+        throw 'Review the WinLibs GCC *endfile rule before staging this compiler or target.'
+    }
+    $triple = if ($Package.targets[0] -eq 'x86') { 'i686-w64-mingw32' } else { 'x86_64-w64-mingw32' }
+    $object = [IO.FileInfo]::new((Join-Path $Directory "$triple/lib/default-manifest.o"))
+    if (!$object.Exists -or !$object.Length) { throw "Missing or empty WinLibs object $($object.FullName)." }
+
+    $file = Join-Path $Directory "lib/gcc/$triple/$($Spec.compilerVersion)/specs"
+    $template = [IO.File]::ReadAllText("$PSScriptRoot/../installer/winlibs-$($Spec.version).specs")
+    $content = $template.Replace("`r`n", "`n").TrimEnd() + "`n`n"
+    if ($CheckOnly) {
+        if (![IO.File]::Exists($file) -or [IO.FileInfo]::new($file).Length -ne $content.Length -or
+            [IO.File]::ReadAllText($file) -cne $content) {
+            throw "Missing or incorrect WinLibs specs at $file. Run Stage-Toolchains.ps1 with -Force to rebuild."
+        }
+    } else {
+        # Never overwrite an upstream specs file.
+        $stream = [IO.File]::Open($file, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+        try {
+            $bytes = [Text.Encoding]::ASCII.GetBytes($content)
+            $stream.Write($bytes, 0, $bytes.Length)
+        } finally { $stream.Dispose() }
+    }
+}
+
 function New-PayloadManifest($Release, $Kit, [string]$Root, [switch]$Packaged) {
     if ($Packaged) {
         # Only the toolchains subtree belongs to this inventory. The IDE and
@@ -61,6 +91,7 @@ function New-PayloadManifest($Release, $Kit, [string]$Root, [switch]$Packaged) {
             }
             foreach ($pkg in $spec.packages) {
                 $directory = Join-Path $Root $pkg.installDirectory
+                if ($id -eq 'winlibs') { Set-WinLibsSpecs $spec $pkg $directory -CheckOnly }
                 foreach ($file in @($spec.tools.Values) + $pkg.requiredFiles) {
                     $required = [IO.FileInfo]::new((Join-Path $directory $file))
                     if (!$required.Exists -or !$required.Length) {
@@ -154,7 +185,8 @@ function Expand-CompilerPayload($Kit, [string]$Downloads, [string]$Work, [string
     $config = Get-ToolchainMetadata -Offline
     $reader = Get-ArchiveReader $config.sevenZip $Downloads $Work -Offline:$Offline
     foreach ($id in $Kit.Toolchains.Keys) {
-        foreach ($pkg in $Kit.Toolchains[$id].packages) {
+        $spec = $Kit.Toolchains[$id]
+        foreach ($pkg in $spec.packages) {
             $archive = Get-ReleaseArchive $pkg (Join-Path $Downloads $id) -Offline:$Offline
             $target = Join-Path $Root $pkg.installDirectory
             $scratch = Join-Path $Work "$id-$($pkg.runtime)-$($pkg.host)"
@@ -164,8 +196,8 @@ function Expand-CompilerPayload($Kit, [string]$Downloads, [string]$Work, [string
             if (!$IsWindows) { Merge-DirectoryAliases $source }
             $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))
             Move-StageDirectory $source $target
+            if ($id -eq 'winlibs') { Set-WinLibsSpecs $spec $pkg $target }
         }
-        $spec = $Kit.Toolchains[$id]
         if ($spec.Contains('runtimes')) {
             [IO.File]::WriteAllText((Join-Path $Root "toolchains/$id/default-runtime.txt"), $spec.defaultRuntime)
         }
