@@ -67,9 +67,10 @@ Community Edition using the English IDE. From the repository root run
 
 This prepares the pinned distribution dependencies and w64devkit, builds both
 Win32 Release applications in an isolated copy, builds and tests the C++ helpers,
-and compiles the compiler-free NSIS installer by default. To include GCC and
-GDB for both x86 and x64, run `.\scripts\Build-All.ps1 -Variant w64devkit-no-fonts`.
-Both builds extract the package to verify its contents without running setup. The installer and
+and compiles the compiler-free NSIS installer without fonts by default. To include
+WinLibs for x86 and x64 with private IDE fonts, run
+`.\scripts\Build-All.ps1 -Variant winlibs-fonts`.
+Each build extracts the package to verify its contents without running setup. The installer and
 SHA-256 checksum go under `build/installers/`. The unpacked applications and
 runtime assets are in `build/delphi/Win32/Release/`.
 
@@ -149,50 +150,71 @@ downloads.
 ```
 
 **Available** means the automated build supports the kit. **Planned** reserves
-its filename for a future build. Two NSIS kits are available. Neither includes fonts.
+its filename for a future build. Six NSIS kits are available.
 
 | Variant | Local installer |
 | --- | --- |
 | `no-compiler-no-fonts` (default) | `Matei-Dev-Cpp-7.0.0-dev-no-compiler-no-fonts-Setup.exe` |
+| `no-compiler-fonts` | `Matei-Dev-Cpp-7.0.0-dev-no-compiler-fonts-Setup.exe` |
 | `w64devkit-no-fonts` | `Matei-Dev-Cpp-7.0.0-dev-w64devkit-2.12.1-no-fonts-Setup.exe` |
+| `w64devkit-fonts` | `Matei-Dev-Cpp-7.0.0-dev-w64devkit-2.12.1-fonts-Setup.exe` |
+| `winlibs-no-fonts` | `Matei-Dev-Cpp-7.0.0-dev-winlibs-16.2.0-r3-no-fonts-Setup.exe` |
+| `winlibs-fonts` | `Matei-Dev-Cpp-7.0.0-dev-winlibs-16.2.0-r3-fonts-Setup.exe` |
+
+Kits with fonts place Heebo Regular, Source Code Pro Regular and their two
+license files in `BundledFonts\` beside the IDE. The IDE loads them privately
+before reading preferences. Windows font settings and saved IDE choices stay
+unchanged. The font-free kits use the existing system fonts and fallbacks.
 
 To package an existing verified Delphi build, run
 
 ```powershell
 .\scripts\Build-Installer.ps1 -Variant w64devkit-no-fonts -Offline
-.\scripts\Build-Installer.ps1 -Variant w64devkit-no-fonts -CheckOnly
+.\scripts\Build-Installer.ps1 -Variant winlibs-fonts -Offline
+.\scripts\Build-Installer.ps1 -Variant winlibs-fonts -CheckOnly
 ```
 
 The build creates the compiler stage if missing, or verifies the existing
 stage. Omit `-Offline` to allow downloads. `-CheckOnly` requires an existing
-stage. For a stale stage, run `.\scripts\Stage-Toolchains.ps1 -Variant w64devkit-no-fonts -Force`.
+stage. To refresh an older WinLibs stage for either font choice, run
+`.\scripts\Stage-Toolchains.ps1 -Variant winlibs-no-fonts -Offline -Force`.
 Before writing the installer and checksum to `build/installers/`, the build
-compares the extracted compiler files with the stage manifest and runs the
-x86 and x64 compiler tests against that copy.
+extracts the kit into `Installed Dev-Cpp`, compares the compiler files with
+the stage manifest and runs the x86 and x64 tests from that path with spaces.
 
-The bundled kit requires 64-bit Windows. It installs w64devkit beside the IDE
-in `toolchains\w64devkit` and leaves the system `PATH` unchanged. On a fresh
-profile the IDE discovers it automatically. With saved profiles, use
+Compiler kits require 64-bit Windows. Setup installs w64devkit in
+`toolchains\w64devkit` or all four WinLibs packages in
+`toolchains\winlibs\<runtime>\<host>` beside the IDE. WinLibs includes x86
+and x64 for both UCRT and MSVCRT. Allow about 3.89 GB for the installed
+WinLibs files alone. Setup leaves the system `PATH` unchanged. On a fresh
+profile the IDE discovers the compilers automatically. With saved profiles, use
 **Tools > Compiler Options > Find and automatically configure compilers**.
 Setup can upgrade the compiler-free kit or repair the same bundle. It refuses
 to replace a manually installed compiler in that directory. Uninstall the
-bundle before switching to a different kit or installation directory.
-Removal deletes the listed compiler files and leaves user-added files in place.
+bundle before switching compiler distributions, dropping the compiler or
+changing installation directories. You can change the font choice in place.
+Removal deletes the listed compiler and font files and preserves user-added files.
+
+WinLibs 16.2.0-r3 kits include a [GCC specs override](installer/winlibs-16.2.0-r3.specs)
+so executables keep their default Windows manifest when the compiler path
+contains spaces. Staging adds the override to all four WinLibs packages and
+leaves the archives and developer copies unchanged. If you installed a WinLibs
+kit built before this fix, uninstall it before installing the corrected kit.
 
 All MSI packages are planned. No MSI tools are required. The legacy NSIS
 scripts remain separate from this list.
 
-[release.yaml](installer/release.yaml) defines a compiler-free variant,
-one for each Windows distribution and a combined `all-compilers-no-fonts`
-variant. Each variant uses a list of toolchain IDs and a fonts flag.
+[release.yaml](installer/release.yaml) defines twelve variants. The compiler-free
+kit, each distribution and the combined kit each have a version with fonts
+and a version without fonts.
 [toolchains.yaml](installer/toolchains.yaml) supplies the pinned versions,
 host and target architectures, archive hashes and tool names. Changing a
 distribution version updates the individual and combined filenames while
 keeping the variant IDs and installation directories stable.
 
 The combined payload includes all six runtime variants. The WinLibs and
-MinGW-Builds payloads each include both runtimes. Packaging these payloads
-as installers is planned.
+MinGW-Builds payloads each include both runtimes. The MinGW-Builds, TDM-GCC
+and combined installers remain planned.
 
 | Distribution | C runtimes | Targets per runtime |
 | --- | --- | --- |
@@ -347,7 +369,8 @@ Delphi, NSIS and MSI. It does not create an installer or change your development
 
 Each new stage extracts the verified archives under `build/downloads/`, including
 license files, into a temporary directory. The script publishes the complete
-`build/staging/<variant>/` directory only after checking every package. Its
+`build/staging/<stage>/` directory only after checking every package. Both font
+choices share the same `-no-fonts` stage. See the Stage column in `-List`. Its
 `payload/` directory mirrors the installation layout. The compiler-free payload
 is empty. With the current pins, allow about 8.32 GB for the combined payload or
 16.65 GB for all variants, plus room for downloads and temporary files.
@@ -449,6 +472,7 @@ prerequisites available.
 The test uses a temporary Delphi build, an isolated INI file and local
 directory junctions. It checks the generated profiles against the manifest,
 including installation paths with spaces, saved defaults and repeat scans.
+It also checks private font loading and IDE font enumeration.
 It leaves the release executables and your IDE configuration alone.
 
 ### Toolchains on older Windows versions
@@ -506,6 +530,9 @@ temporary test installer without running it. From the repository root, run
 # Also compile the w64devkit kit with test applications.
 .\scripts\Stage-Toolchains.ps1 -Variant w64devkit-no-fonts
 .\scripts\Test-Installer.ps1 -Variant w64devkit-no-fonts
+# Compile WinLibs with private fonts, using the shared WinLibs stage.
+.\scripts\Stage-Toolchains.ps1 -Variant winlibs-fonts
+.\scripts\Test-Installer.ps1 -Variant winlibs-fonts
 ```
 
 [Test-Installer.ps1](scripts/Test-Installer.ps1) compiles
@@ -522,9 +549,9 @@ fresh installs, an upgrade from the old shortcut layout, reinstall and removal.
 It checks installed files, shortcut targets, settings, the Windows uninstall
 entry and file associations. Removal must preserve an unrelated file in the install directory,
 other editors' registry data and a default changed after installation.
-CI also tests the installed w64devkit on both targets, upgrades a compiler-free
-installation, repairs a missing GCC executable and checks that setup and
-removal protect unrelated toolchains and user files.
+CI exercises all six kits. It tests installed w64devkit and WinLibs compilers,
+upgrades a compiler-free installation, repairs missing fonts and GCC executables
+in every package and checks that removal preserves unrelated files.
 Silent uninstallation also deletes IDE settings, so keep live tests on CI.
 
 GitHub Actions reports the installer check in the build summary. After all checks
@@ -533,7 +560,8 @@ pass, it uploads only the two helpers as `devcpp-helpers-win32`.
 ### Before distributing a compiler kit
 
 The w64devkit kit preserves the [upstream notices](https://github.com/skeeto/w64devkit#licenses),
-including `COPYING.MinGW-w64-runtime.txt`, and its build recipe. Before
+including `COPYING.MinGW-w64-runtime.txt`, and its build recipe. Each WinLibs
+package retains its `version_info.txt` and the files in its pinned archive. Before
 publishing binaries, review each bundled component's license and make the
 matching sources and build instructions available. For GCC, see
 [GPLv3 section 6](https://github.com/gcc-mirror/gcc/blob/master/COPYING3#L218-L255).
@@ -545,9 +573,9 @@ This build does not publish installers or assemble source archives.
 
 ### Added
 
-- The optional `w64devkit-no-fonts` Windows installer bundles GCC and GDB for x86 and x64.
+- Windows installers offer w64devkit, WinLibs or no compiler, each with optional private IDE fonts.
 - [Compiler tests](scripts/Test-Toolchains.ps1) verify x86 and x64 builds, Windows resources and GDB breakpoints locally and in GitHub Actions.
-- [Release metadata](installer/release.yaml) drives application and installer versions. All six variants have distinct filenames for NSIS and MSI.
+- [Release metadata](installer/release.yaml) drives application and installer versions. All twelve variants have distinct filenames for NSIS and MSI.
 - [Compiler staging](scripts/Stage-Toolchains.ps1) prepares and verifies individual and combined compiler payloads from pinned archives.
 - [Build-All.ps1](scripts/Build-All.ps1) automates the Win32 release build, tests the C++ helpers, verifies the contents of the NSIS installer and writes a SHA-256 checksum.
 - The [PowerShell dependency script](scripts/Install-Dependencies.ps1) detects Delphi, checks the project's VCL styles, and compiles resources with the Borland Resource Compiler (`brcc32.exe`). Use `-CheckOnly` for a read-only check.

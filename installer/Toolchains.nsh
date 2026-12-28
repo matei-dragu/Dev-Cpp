@@ -1,4 +1,4 @@
-; The two kits share a Windows uninstall entry. Do not replace the only
+; All kits share a Windows uninstall entry. Do not replace the only
 ; uninstaller that knows which compiler files belong to a previous kit.
 !macro CheckToolchainDestination
   ReadRegStr $2 HKLM "${DEVCPP_UNINSTALL_KEY}" "BundledToolchain"

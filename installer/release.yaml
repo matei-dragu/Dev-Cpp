@@ -21,18 +21,36 @@ installers:
     no-compiler-no-fonts:
       toolchains: []
       fonts: false
+    no-compiler-fonts:
+      toolchains: []
+      fonts: true
     w64devkit-no-fonts:
       toolchains: [w64devkit]
       fonts: false
+    w64devkit-fonts:
+      toolchains: [w64devkit]
+      fonts: true
     winlibs-no-fonts:
       toolchains: [winlibs]
       fonts: false
+    winlibs-fonts:
+      toolchains: [winlibs]
+      fonts: true
     mingw-builds-no-fonts:
       toolchains: [mingw-builds]
       fonts: false
+    mingw-builds-fonts:
+      toolchains: [mingw-builds]
+      fonts: true
     tdm-gcc-no-fonts:
       toolchains: [tdm-gcc]
       fonts: false
+    tdm-gcc-fonts:
+      toolchains: [tdm-gcc]
+      fonts: true
     all-compilers-no-fonts:
       toolchains: [w64devkit, winlibs, mingw-builds, tdm-gcc]
       fonts: false
+    all-compilers-fonts:
+      toolchains: [w64devkit, winlibs, mingw-builds, tdm-gcc]
+      fonts: true

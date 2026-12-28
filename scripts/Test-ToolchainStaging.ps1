@@ -78,6 +78,13 @@ try {
                     $names += "lib/$runtime.txt"
                 }
                 if ($groups[$runtime].packages.Count -gt 1) { $prefix += "/$($pkg.host)" }
+                if ($id -eq 'winlibs') {
+                    $triple = if ($pkg.host -eq 'x86') { 'i686-w64-mingw32' } else { 'x86_64-w64-mingw32' }
+                    $gcc = "lib/gcc/$triple/$($spec.compilerVersion)"
+                    $names += "$triple/lib/default-manifest.o", "$gcc/crtend.o"
+                    $rule = Get-Content -LiteralPath "$repo/installer/winlibs-$($spec.version).specs"
+                    $expected["$prefix/$gcc/specs"] = ($rule -join "`n") + "`n`n"
+                }
                 foreach ($name in $names) { $expected["$prefix/$name"] = "kit/$name" }
                 $pkg['sha256'] = New-Archive "$cache/$id/$archiveName.zip" ($names | ForEach-Object { "kit/$_" })
             }
@@ -201,6 +208,32 @@ try {
     if ([IO.Directory]::GetFileSystemEntries("$empty/payload").Count -ne 0) {
         throw 'Compiler-free payload must be empty.'
     }
+    $options.Variant = 'winlibs-fonts'
+    $shared = Invoke-ToolchainStaging @options -PassThru
+    if ($shared.variant -cne 'winlibs-no-fonts' -or (Test-Path -LiteralPath "$test/staging/winlibs-fonts")) {
+        throw 'Font variants must share a single compiler stage.'
+    }
+    $options.Variant = 'winlibs-no-fonts'
+    Invoke-ToolchainStaging @options -CheckOnly
+    Assert-PackagedToolchains $release 'winlibs-fonts' "$test/staging/winlibs-no-fonts/payload" $test
+    $overrides = @($shared.files | Where-Object path -Like '*/specs')
+    if ($overrides.Count -ne 4) { throw 'Expected one GCC override per WinLibs package.' }
+    $winlibs = $release.Installers[$options.Variant].Toolchains['winlibs']
+    $pinnedVersion = $winlibs.version
+    $winlibs.version = '17.0.0-r1'
+    Assert-Rejected { Invoke-ToolchainStaging @options -CheckOnly } 'Review the WinLibs GCC'
+    $winlibs.version = $pinnedVersion
+    $root = "$test/staging/winlibs-no-fonts/payload"
+    $override = Join-Path $root $overrides[0].path
+    [IO.File]::WriteAllText($override, 'changed')
+    Assert-Rejected { Assert-PackagedToolchains $release 'winlibs-fonts' $root $test } 'incorrect WinLibs specs'
+    [IO.File]::Delete($override)
+    Assert-Rejected { Invoke-ToolchainStaging @options -CheckOnly } 'incorrect WinLibs specs.*-Force'
+    Invoke-ToolchainStaging @options -Force
+    $object = $shared.files | Where-Object path -Like '*/default-manifest.o' | Select-Object -First 1
+    [IO.File]::Delete((Join-Path $root $object.path))
+    Assert-Rejected { Invoke-ToolchainStaging @options -CheckOnly } 'Missing or empty WinLibs object'
+    Write-Host '[OK] Both WinLibs kits require the corrected GCC specs and manifest objects.'
     Write-Host '[OK] Unmanaged directory protected and compiler-free payload empty.'
 } finally {
     Remove-BuildStage $test $build

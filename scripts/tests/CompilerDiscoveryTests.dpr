@@ -9,7 +9,7 @@ program devcpp;
 
 uses
   FastMM5, System.SysUtils, System.IOUtils, System.Classes, System.StrUtils,
-  devCFG, Version, CppPreprocessor, CompilerDiscovery;
+  devCFG, Version, CppPreprocessor, CompilerDiscovery, Vcl.Forms, BundledFonts;
 
 procedure Check(Condition: Boolean; const Text: string);
 begin
@@ -169,6 +169,14 @@ end;
 
 begin
   try
+    // The working directory differs from the application directory.
+    Check(LoadBundledFonts = 0, 'Unexpected bundled fonts in a compiler-only fixture');
+    TDirectory.Move(ExtractFilePath(ParamStr(0)) + 'TestFonts', ExtractFilePath(ParamStr(0)) + 'BundledFonts');
+    Check(LoadBundledFonts = 2, 'Failed to load the two private fonts');
+    Check((Screen.Fonts.IndexOf('Heebo') >= 0) and (Screen.Fonts.IndexOf('Source Code Pro') >= 0),
+      'Private fonts unavailable to the IDE');
+    Check(LoadBundledFonts = 0, 'Private fonts registered twice');
+    Check(devData.InterfaceFont = 'Heebo', 'First-run UI did not select the private font');
     TestCompilerDefines;
     TestDiscovery;
   except

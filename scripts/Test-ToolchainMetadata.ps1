@@ -50,11 +50,22 @@ foreach ($id in 'winlibs','mingw-builds') {
 Write-Host '[OK] WinLibs and MinGW-Builds include UCRT and MSVCRT for both architectures.'
 $options = @(Get-InstallerOptions $release)
 $available = @($options | Where-Object Status -EQ 'Available')
-if ($available.Count -ne 2 -or (Compare-Object @('no-compiler-no-fonts','w64devkit-no-fonts') $available.Variant) -or
+$expectedKits = foreach ($id in 'no-compiler','w64devkit','winlibs') { "$id-no-fonts"; "$id-fonts" }
+if ($available.Count -ne $expectedKits.Count -or (Compare-Object $expectedKits $available.Variant) -or
     ($available.Format -cne 'nsis') -or $release.DefaultInstaller.Id -cne 'no-compiler-no-fonts' -or
+    $release.Installers.Count -ne 2 * ($matrix.Count + 2) -or
     $release.DefaultInstaller.Toolchains.Count -or $options.Count -ne 2 * $release.Installers.Count -or
     @($options.FileName | Sort-Object -Unique).Count -ne $options.Count) {
     throw 'Incorrect availability, default installer or output filenames.'
+}
+foreach ($id in @('no-compiler','all-compilers') + $matrix) {
+    $plain = $release.Installers["$id-no-fonts"]
+    $fonts = $release.Installers["$id-fonts"]
+    if ($plain.Fonts -or !$fonts.Fonts -or $fonts.StageId -cne $plain.Id -or
+        $fonts.FileName -cne $plain.FileName.Replace('-no-fonts-Setup.exe','-fonts-Setup.exe') -or
+        $fonts.FileNames.msi -cne $plain.FileNames.msi.Replace('-no-fonts-Setup.msi','-fonts-Setup.msi')) {
+        throw "Expected matching font and font-free kits for $id with a shared compiler stage."
+    }
 }
 foreach ($option in $available) {
     $layout = Get-InstallerLayout $release -Variant $option.Variant
@@ -63,7 +74,7 @@ foreach ($option in $available) {
         throw "Mismatched NSIS layout for $($option.Variant)."
     }
 }
-foreach ($id in 'winlibs-no-fonts', 'all-compilers-no-fonts', 'unknown') {
+foreach ($id in 'mingw-builds-fonts', 'tdm-gcc-no-fonts', 'all-compilers-no-fonts', 'unknown') {
     try { $null = Get-InstallerLayout $release -Variant $id; throw "Unexpected layout for $id." }
     catch { if ($_.Exception.Message -notmatch 'planned only|Unknown installer variant') { throw } }
 }

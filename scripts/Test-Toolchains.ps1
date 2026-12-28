@@ -92,7 +92,35 @@ function Test-Probe([string]$Directory, [string]$Name, [int]$Bits, [string]$Expe
     Write-Host "[OK] $actual"
 }
 
-function Test-CompilerTarget([string]$Bin, [string]$Target, [string]$Runtime, [string]$Inspector) {
+function Test-WinLibsManifest([string]$Bin, [string]$Work) {
+    $gcc = Join-Path $Bin 'gcc.exe'
+    # Compare with GCC's built-in rule so a compiler upgrade cannot silently
+    # change the other endfile options. The driver must find specs by itself.
+    $dump = Invoke-TestProgram $gcc @('-dumpspecs') $Work $Bin
+    $rule = [regex]::Match($dump, '(?m)^\*endfile:\r?\n([^\r\n]+)').Groups[1].Value
+    $lookup = '%:if-exists(default-manifest.o%s)'
+    $specs = Invoke-TestProgram $gcc @('-print-file-name=specs') $Work $Bin
+    if (!$rule.Contains($lookup) -or
+        [IO.File]::ReadAllText($specs) -cne "*endfile:`n$($rule.Replace($lookup, 'default-manifest.o%s'))`n`n") {
+        throw 'WinLibs specs must change only the default manifest lookup.'
+    }
+
+    # The installed kit already has a path with spaces. For a checkout without
+    # spaces, point GCC at a copy of just the object in a spaced directory.
+    $link = @('manifest.c', '-o', 'manifest.exe')
+    if (!$Bin.Contains(' ')) {
+        $object = Invoke-TestProgram $gcc @('-print-file-name=default-manifest.o') $Work $Bin
+        $prefix = Join-Path $Work 'link objects'
+        $null = [IO.Directory]::CreateDirectory($prefix)
+        Copy-Item -LiteralPath $object -Destination $prefix
+        $link = @("-B$prefix/") + $link
+    }
+    $null = Invoke-TestProgram $gcc $link $Work $Bin
+    $null = Invoke-TestProgram "$Work\manifest.exe" @() $Work
+    Write-Host '[OK] WinLibs linked and loaded the default manifest from a path with spaces.'
+}
+
+function Test-CompilerTarget([string]$Bin, [string]$Target, [string]$Runtime, [string]$Inspector, [switch]$CheckWinLibs) {
     switch ($Target) {
         'x86' { $bits = 32; $format = 'pe-i386' }
         'x64' { $bits = 64; $format = 'pe-x86-64' }
@@ -103,6 +131,7 @@ function Test-CompilerTarget([string]$Bin, [string]$Target, [string]$Runtime, [s
     try {
         $work = Join-Path $stage 'test project'
         Copy-Item -LiteralPath "$PSScriptRoot/tests/toolchain" -Destination $work -Recurse
+        if ($CheckWinLibs) { Test-WinLibsManifest $Bin $work }
         $makeArgs = @('--no-builtin-rules', "BITS=$bits", "FORMAT=$format", 'all')
         $null = Invoke-TestProgram "$Bin\mingw32-make.exe" $makeArgs $work $Bin
         Test-Probe $work 'probe-c.exe' $bits "C $bits-bit resource loaded"
@@ -154,6 +183,8 @@ function Assert-TestPayload {
 
 if ($StagedVariant) {
     $release = Get-ReleaseMetadata
+    if ($StagedVariant -cnotin $release.Installers.Keys) { throw "Unknown installer variant '$StagedVariant'." }
+    $StagedVariant = $release.Installers[$StagedVariant].StageId
     $root = if ($InstalledRoot) { (Resolve-Path -LiteralPath $InstalledRoot).ProviderPath }
             else { Join-Path $build "staging/$StagedVariant/payload" }
     Assert-TestPayload
@@ -195,7 +226,7 @@ foreach ($id in $selected) {
             Write-Host "Testing $label"
             try {
                 $inspector = Join-Path (Split-Path -Parent $bin) $spec.tools.objectInspector
-                Test-CompilerTarget $bin $target $package.runtime $inspector
+                Test-CompilerTarget $bin $target $package.runtime $inspector -CheckWinLibs:($StagedVariant -and $id -eq 'winlibs')
                 $passed++
             } catch {
                 Write-Warning "[$label] $($_.Exception.Message)"

@@ -3,6 +3,13 @@ Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 Import-Module "$PSScriptRoot/ReleaseMetadata.psm1" -Scope Local
 $repo = Split-Path -Parent $PSScriptRoot
+# Package the two regular faces used by the IDE, with distinct license files.
+$fontSources = [ordered]@{
+    'Heebo-Regular.ttf' = 'Fonts/Heebo-Regular.ttf'
+    'SourceCodePro-Regular.ttf' = 'Fonts/SourceCodePro-Regular.ttf'
+    'Heebo-OFL.txt' = 'Fonts/Heebo/OFL.txt'
+    'SourceCodePro-OFL.txt' = 'Fonts/Source_Code_Pro/OFL.txt'
+}
 
 function Remove-BuildStage([string]$Path, [string]$Parent) {
     $resolved = (Resolve-Path -LiteralPath $Path).ProviderPath
@@ -55,10 +62,9 @@ function Get-InstallerOptions($Metadata) {
     foreach ($variant in $Metadata.Installers.Values) {
         foreach ($format in $variant.FileNames.Keys) {
             # Metadata may describe kits before a packaging backend exists.
-            $available = $format -eq 'nsis' -and !$variant.Fonts -and (
-                ($variant.Id -eq 'no-compiler-no-fonts' -and !$variant.Toolchains.Count) -or
-                ($variant.Id -eq 'w64devkit-no-fonts' -and $variant.Toolchains.Count -eq 1 -and
-                    $variant.Toolchains.Contains('w64devkit')))
+            $available = $format -eq 'nsis' -and (!$variant.Toolchains.Count -or
+                ($variant.Toolchains.Count -eq 1 -and
+                    ($variant.Toolchains.Contains('w64devkit') -or $variant.Toolchains.Contains('winlibs'))))
             [pscustomobject]@{
                 Variant = $variant.Id
                 Format = $format
@@ -79,7 +85,7 @@ function Get-InstallerLayout($Metadata, [string]$Variant) {
         Script = 'devcppnocompilerNoFonts.nsi'
         FileName = $selected.FileName
         Metadata = $Metadata
-        Includes = 'installer\Uninstall.nsh', 'installer\Release.nsh', 'installer\Shortcuts.nsh', 'installer\Toolchains.nsh'
+        Includes = 'installer\Uninstall.nsh', 'installer\Release.nsh', 'installer\Shortcuts.nsh', 'installer\Toolchains.nsh', 'installer\Fonts.nsh'
         Assets = 'Lang', 'Templates', 'Help', 'Icons', 'AStyle'
         Files = 'devcpp.ico', 'devcpp.exe.manifest', 'COPYING.txt', 'NEWS.txt'
         Helpers = 'ConsolePauser.exe', 'devcppPortable.exe'
@@ -87,7 +93,15 @@ function Get-InstallerLayout($Metadata, [string]$Variant) {
     }
 }
 
+function Copy-InstallerFonts([string]$Stage) {
+    $null = [IO.Directory]::CreateDirectory("$Stage\BundledFonts")
+    foreach ($name in $fontSources.Keys) {
+        Copy-Item -LiteralPath (Join-Path $repo $fontSources[$name]) -Destination "$Stage\BundledFonts\$name"
+    }
+}
+
 function Copy-InstallerInputs([string]$Stage, $Layout) {
+    if ($Layout.Kit.Fonts) { Copy-InstallerFonts $Stage }
     foreach ($name in @($Layout.Script) + $Layout.Files + $Layout.Assets) {
         Copy-Item -LiteralPath "$repo\$name" -Destination $Stage -Recurse
     }
@@ -103,6 +117,12 @@ function Copy-InstallerInputs([string]$Stage, $Layout) {
 
 function Get-InstallerPayload([string]$Stage, $Layout) {
     $Layout.Files + $Layout.Helpers + $Layout.Applications
+    if ($Layout.Kit.Fonts) {
+        foreach ($name in $fontSources.Keys) {
+            if (!(Get-Item -LiteralPath (Join-Path $repo $fontSources[$name])).Length) { throw "Empty font input $name." }
+            "BundledFonts\$name"
+        }
+    }
     foreach ($folder in $Layout.Assets) {
         $items = @(Get-ChildItem -LiteralPath "$Stage\$folder" -File -Recurse)
         if (!$items.Count) { throw "Empty asset folder $folder." }
@@ -113,25 +133,53 @@ function Get-InstallerPayload([string]$Stage, $Layout) {
 function Write-ToolchainInclude([string]$Stage, $Kit, $Manifest) {
     # Compile the verified list into the uninstaller. Never interpret a list
     # of paths from the installed machine or recursively delete toolchains.
-    if (!$Manifest -or $Manifest.variant -cne $Kit.Id -or $Manifest.packages.Count -ne 1 -or
+    if (!$Manifest -or $Manifest.variant -cne $Kit.StageId -or $Kit.Toolchains.Count -ne 1 -or
         !$Manifest.fileCount -or $Manifest.files.Count -ne $Manifest.fileCount) {
         throw "Missing or incompatible staging manifest for '$($Kit.Id)'."
     }
-    $pkg = $Manifest.packages[0]
-    $id = $pkg.toolchain
-    if (!$Kit.Toolchains.Contains($id) -or $pkg.installDirectory -cne "toolchains/$id" -or
-        $pkg.version -cne $Kit.Toolchains[$id].version -or
-        $pkg.sha256 -cne $Kit.Toolchains[$id].packages[0].sha256) {
-        throw "Unexpected package in '$($Kit.Id)'."
+    $id = @($Kit.Toolchains.Keys)[0]
+    $spec = $Kit.Toolchains[$id]
+    if ($Manifest.packages.Count -ne $spec.packages.Count) { throw "Incomplete package set for $id." }
+    $identity = for ($i = 0; $i -lt $spec.packages.Count; $i++) {
+        $pin = $spec.packages[$i]
+        $pkg = $Manifest.packages[$i]
+        if ($pkg.toolchain -cne $id -or $pkg.version -cne $spec.version -or
+            $pkg.installDirectory -cne $pin.installDirectory -or $pkg.sha256 -cne $pin.sha256 -or
+            $pkg.host -cne $pin.host -or $pkg.runtime -cne $pin.runtime) {
+            throw "Unexpected package in '$($Kit.Id)'."
+        }
+        "$($pin.installDirectory)=$($pin.sha256)"
     }
-    foreach ($notice in 'COPYING.MinGW-w64-runtime.txt', 'README.md', 'Dockerfile') {
-        if ("toolchains/$id/$notice" -cnotin $Manifest.files.path) { throw "Missing $id distribution file '$notice'." }
+    if ($id -eq 'w64devkit') {
+        # Preserve the ownership token of previously installed w64devkit kits.
+        $digest = $spec.packages[0].sha256
+        $notices = 'COPYING.MinGW-w64-runtime.txt', 'README.md', 'Dockerfile'
+        $required = $notices | ForEach-Object { "toolchains/$id/$_" }
+    } else {
+        $required = @("toolchains/$id/default-runtime.txt")
+        foreach ($pin in $spec.packages) { $required += "$($pin.installDirectory)/version_info.txt" }
+        # Include the staged GCC overrides in the bundle ownership token.
+        # An older uninstaller knows only the original archive contents.
+        if ($id -eq 'winlibs') {
+            foreach ($file in $Manifest.files) {
+                if ($file.path.EndsWith('/specs', [StringComparison]::Ordinal)) {
+                    $identity += "$($file.path)=$($file.sha256)"
+                }
+            }
+        }
+        $bytes = [Text.Encoding]::UTF8.GetBytes($spec.defaultRuntime + '|' + ($identity -join '|'))
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try { $digest = [BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '').ToLowerInvariant() }
+        finally { $sha.Dispose() }
+    }
+    $paths = $Manifest.files.path
+    foreach ($notice in $required) {
+        if ($notice -cnotin $paths) { throw "Missing $id distribution file '$notice'." }
     }
     $lines = [Collections.Generic.List[string]]::new()
-    $lines.Add('!define DEVCPP_VARIANT "' + $Kit.Tag + '"')
     $lines.Add('!define BUNDLE_DIR "toolchains\' + $id + '"')
-    $lines.Add('!define BUNDLE_NAME "' + $id + ' ' + $pkg.version + '"')
-    $lines.Add('!define BUNDLE_SHA256 "' + $pkg.sha256 + '"')
+    $lines.Add('!define BUNDLE_NAME "' + $id + ' ' + $spec.version + '"')
+    $lines.Add('!define BUNDLE_SHA256 "' + $digest + '"')
     $lines.Add('!macro InstallBundledFiles')
     $remove = [Collections.Generic.List[string]]::new()
     $previous = ''
@@ -168,10 +216,12 @@ function Write-ToolchainInclude([string]$Stage, $Kit, $Manifest) {
 }
 
 function Invoke-InstallerCompiler([string]$Stage, $Layout, [string]$Compiler, $Manifest) {
-    $options = @('/V2')
+    $options = @('/V2', "/DDEVCPP_VARIANT=$($Layout.Kit.Tag)")
+    if ($Layout.Kit.Fonts) { $options += '/DDEVCPP_FONTS' }
     if ($Layout.Kit.Toolchains.Count) {
         Write-ToolchainInclude $Stage $Layout.Kit $Manifest
-        $options += "/DDEVCPP_PAYLOAD=$repo\build\staging\$($Layout.Kit.Id)\payload"
+        $options += "/DDEVCPP_PAYLOAD=$repo\build\staging\$($Layout.Kit.StageId)\payload"
+        if ($Manifest.totalBytes -gt 2GB) { $options += '/DDEVCPP_LARGE_PAYLOAD' }
     }
     Write-Host "Compiling $($Layout.FileName) with NSIS"
     & $Compiler @options (Join-Path $Stage $Layout.Script) | Out-Host
@@ -184,4 +234,4 @@ function Invoke-InstallerCompiler([string]$Stage, $Layout, [string]$Compiler, $M
     return $package.FullName
 }
 
-Export-ModuleMember -Function Remove-BuildStage, Set-InstallerRelease, Get-NsisScripts, Get-InstallerOptions, Get-InstallerLayout, Copy-InstallerInputs, Get-InstallerPayload, Invoke-InstallerCompiler
+Export-ModuleMember -Function Remove-BuildStage, Set-InstallerRelease, Get-NsisScripts, Get-InstallerOptions, Get-InstallerLayout, Copy-InstallerInputs, Copy-InstallerFonts, Get-InstallerPayload, Invoke-InstallerCompiler

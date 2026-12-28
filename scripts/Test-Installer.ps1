@@ -4,7 +4,7 @@
 Compile disposable installers for the current, previous and example products.
 Only GitHub-hosted Windows runners may run the lifecycle tests with -RunInstaller.
 .PARAMETER Variant
-Also test a bundled NSIS variant using its verified local stage.
+Also test a font or compiler variant using its verified local inputs.
 #>
 [CmdletBinding()]
 param([switch]$RunInstaller, [string]$Variant)
@@ -99,10 +99,11 @@ function Invoke-Setup([string]$Path, [string]$Arguments, [switch]$ExpectRejectio
     $start.WindowStyle = 'Hidden'
     $process = [Diagnostics.Process]::Start($start)
     try {
-        if (!$process.WaitForExit(180000)) {
+        # A complete WinLibs repair writes over 46,000 files on a hosted runner.
+        if (!$process.WaitForExit(600000)) {
             $process.Kill($true)
             $null = $process.WaitForExit(5000)
-            throw "$Path timed out after 180 seconds."
+            throw "$Path timed out after 600 seconds."
         }
         if ($ExpectRejection) {
             if ($process.ExitCode -ne 2) { throw "Expected setup to abort, got exit code $($process.ExitCode)." }
@@ -156,7 +157,14 @@ function Install-AndVerify($Package) {
         Assert-Association $ext "DevCpp$ext"
         Assert-Association "DevCpp$ext" "$($identity.Name) $($fileTypes[$ext]) File"
     }
-    foreach ($path in $payload) {
+    $expectedFiles = $payload
+    if ($Package -eq $bundled -and $selected.Kit.Fonts) {
+        if ($registration.BundledFonts -ne "$install\BundledFonts") { throw 'Missing private font ownership.' }
+        $expectedFiles = @(Get-InstallerPayload $stage $selected)
+    } elseif (Test-Path -LiteralPath "$install\BundledFonts") {
+        throw 'Font-free setup left the private fonts directory.'
+    }
+    foreach ($path in $expectedFiles) {
         $original = (Get-FileHash -LiteralPath (Join-Path $stage $path)).Hash
         $installed = (Get-FileHash -LiteralPath (Join-Path $install $path)).Hash
         if ($original -ne $installed) { throw "Installed file differs from the fixture at $path." }
@@ -175,7 +183,7 @@ function Install-AndVerify($Package) {
         $target = $shell.CreateShortcut($path).TargetPath
         if ($target -ne (Join-Path $install $shortcuts[$path])) { throw "Unexpected target $target for $path." }
     }
-    Write-Host "[OK] Verified $($payload.Count) files, registration, shortcuts and association backups."
+    Write-Host "[OK] Verified $($expectedFiles.Count) files, registration, shortcuts and association backups."
 }
 
 function Uninstall-AndVerify([string]$ExpectedC = 'Original.c', [hashtable]$Preserve = @{}) {
@@ -211,6 +219,24 @@ function Uninstall-AndVerify([string]$ExpectedC = 'Original.c', [hashtable]$Pres
     Write-Host '[OK] Verified removal, file associations and user data.'
 }
 
+function Test-FontLifecycle {
+    Write-Host 'Private font installation, repair, removal and unmanaged directory protection'
+    Install-AndVerify $current
+    Install-AndVerify $bundled
+    [IO.File]::Delete("$install\BundledFonts\Heebo-Regular.ttf")
+    Install-AndVerify $bundled
+    Install-AndVerify $current
+    Uninstall-AndVerify
+
+    Install-AndVerify $bundled
+    $keep = "$install\BundledFonts\user.txt"
+    [IO.File]::WriteAllText($keep, 'user data')
+    Uninstall-AndVerify -Preserve @{ $keep = 'user data' }
+    Invoke-Setup $bundled.Setup "/S /D=$install" -ExpectRejection
+    Assert-Registration 0
+    if ([IO.File]::ReadAllText($keep) -cne 'user data') { throw 'Setup modified unmanaged fonts.' }
+}
+
 function Test-BundledLifecycle {
     Write-Host 'Clean compiler bundle installation and removal'
     Install-AndVerify $bundled
@@ -230,11 +256,17 @@ function Test-BundledLifecycle {
     [IO.File]::WriteAllText($userFile, $preserve[$userFile])
     Install-AndVerify $bundled
     Assert-PackagedToolchains $metadata $selected.Kit.Id $install
-    $tools = Join-Path $install $manifest.packages[0].installDirectory
-    [IO.File]::Delete("$tools\bin\gcc.exe")
+    foreach ($package in $manifest.packages) {
+        $tools = Join-Path $install $package.installDirectory
+        [IO.File]::Delete("$tools\bin\gcc.exe")
+        $preserve["$tools\bin\user.txt"] = 'user data'
+    }
+    if ($selected.Kit.Fonts) {
+        [IO.File]::Delete("$install\BundledFonts\SourceCodePro-Regular.ttf")
+        $preserve["$install\BundledFonts\user.txt"] = 'user data'
+    }
     Install-AndVerify $bundled
     Assert-PackagedToolchains $metadata $selected.Kit.Id $install
-    $preserve["$tools\include\user.h"] = 'user header'
     $preserve["$install\toolchains\other\user.txt"] = 'other toolchain'
     $null = [IO.Directory]::CreateDirectory("$install\toolchains\other")
     foreach ($path in $preserve.Keys) {
@@ -246,7 +278,7 @@ function Test-BundledLifecycle {
     Invoke-Setup $bundled.Setup "/S /D=$install" -ExpectRejection
     Assert-Registration 0
     if ((Test-Path -LiteralPath "$install\devcpp.exe") -or (Test-Path -LiteralPath "$tools\bin\gcc.exe") -or
-        [IO.File]::ReadAllText("$tools\include\user.h") -cne 'user header') {
+        [IO.File]::ReadAllText("$tools\bin\user.txt") -cne 'user data') {
         throw 'Setup modified an unmanaged compiler directory.'
     }
     Write-Host '[OK] Bundled compiler upgrade, repair, ownership checks and cleanup.'
@@ -287,7 +319,8 @@ function Test-InstallerLifecycle {
     Uninstall-AndVerify
 
     if ($bundled) {
-        Test-BundledLifecycle
+        if ($selected.Kit.Toolchains.Count) { Test-BundledLifecycle }
+        else { Test-FontLifecycle }
         $install = Join-Path $stage 'Upgrade Dev-Cpp'
         $userFile = Join-Path $install 'user-file.cpp'
     }
@@ -323,13 +356,17 @@ $stage = Join-Path $parent ('.installer-test-' + [IO.Path]::GetRandomFileName())
 $null = New-Item -ItemType Directory -Path $stage
 try {
     $current = [pscustomobject]@{ Identity = $metadata; Setup = New-TestInstaller }
+    Test-VariantHeaders
     $bundled = $null
-    if ($selected.Kit.Toolchains.Count) {
-        $manifest = Invoke-ToolchainStaging -Release $metadata -Variant $selected.Kit.Id -CheckOnly -PassThru
+    if ($selected.Kit.Id -ne $layout.Kit.Id) {
+        $manifest = $null
+        if ($selected.Kit.Fonts) { Copy-InstallerFonts $stage }
+        if ($selected.Kit.Toolchains.Count) {
+            $manifest = Invoke-ToolchainStaging -Release $metadata -Variant $selected.Kit.Id -CheckOnly -PassThru
+        }
         $setup = Invoke-InstallerCompiler $stage $selected $makeNsis -Manifest $manifest
         $bundled = [pscustomobject]@{ Identity = $metadata; Setup = $setup }
     }
-    Test-VariantHeaders
     $previous = New-IdentityFixture $previousName 'Dev-Cpp'
     $example = New-IdentityFixture 'Example Studio' 'Example-Studio'
     $payload = @(Get-InstallerPayload $stage $layout)

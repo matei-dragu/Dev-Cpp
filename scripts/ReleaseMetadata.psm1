@@ -76,11 +76,21 @@ function Get-InstallerVariants($Settings, $Catalog, [string]$Prefix) {
         }
         $variants[$id] = [pscustomobject]@{
             Id = $id
+            StageId = $id
             Tag = $tag
             Fonts = $variant.fonts
             Toolchains = $members
             FileNames = $files
             FileName = $files.nsis
+        }
+    }
+    # Fonts belong to the application. Share the existing compiler stage
+    # between kits with the same distributions, irrespective of their IDs.
+    foreach ($kit in $variants.Values) {
+        if (!$kit.Fonts) { continue }
+        $plainTag = $kit.Tag -creplace '-fonts$', '-no-fonts'
+        foreach ($other in $variants.Values) {
+            if (!$other.Fonts -and $other.Tag -ceq $plainTag) { $kit.StageId = $other.Id; break }
         }
     }
     if ($Settings.default -isnot [string] -or $Settings.default -cnotin $variants.Keys) {

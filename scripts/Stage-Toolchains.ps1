@@ -36,12 +36,12 @@ if ($PSCmdlet.ParameterSetName -eq 'List') {
             $runtimes = @($kit.Toolchains[$id].packages.runtime | Sort-Object -Unique)
             if ($runtimes.Count -gt 1) { "$id ($($runtimes -join '/'))" } else { $id }
         }
-        [pscustomobject]@{ Variant = $kit.Id; Toolchains = $variants -join ', ' }
+        [pscustomobject]@{ Variant = $kit.Id; Stage = $kit.StageId; Toolchains = $variants -join ', ' }
     }
     return
 }
 
-$ids = if ($All) { $release.Installers.Keys } else { $Variant }
+$ids = if ($All) { $release.Installers.Values.StageId | Sort-Object -Unique } else { $Variant }
 foreach ($id in $ids) {
     if ($id -cnotin $release.Installers.Keys) { throw "Unknown installer variant '$id'. Use -List." }
     if ($CheckOnly -or $PSCmdlet.ShouldProcess("build/staging/$id", 'Stage compiler payload')) {

@@ -60,12 +60,30 @@ if ($CheckOnly) {
     return
 }
 
-& "$PSScriptRoot\Build-Helpers.ps1"
-& "$PSScriptRoot\Test-Helpers.ps1"
+# Concurrent variants share the helper outputs. Serialize their build, tests
+# and copy into each private stage, leaving NSIS and archive checks parallel.
+function Invoke-WithHelperLock([scriptblock]$Action) {
+    $mutex = [Threading.Mutex]::new($false, 'Local\DevCpp-Win32-InstallerHelpers')
+    $owned = $false
+    try {
+        try { $owned = $mutex.WaitOne([TimeSpan]::FromMinutes(3)) }
+        catch [Threading.AbandonedMutexException] { $owned = $true }
+        if (!$owned) { throw 'Timed out waiting for another installer to finish with the Win32 helpers.' }
+        & $Action
+    } finally {
+        if ($owned) { $mutex.ReleaseMutex() }
+        $mutex.Dispose()
+    }
+}
+
 $stage = Join-Path $build ('.package-' + [IO.Path]::GetRandomFileName())
 $null = New-Item -ItemType Directory -Path $stage
 try {
-    Copy-InstallerInputs $stage $layout
+    Invoke-WithHelperLock {
+        & "$PSScriptRoot\Build-Helpers.ps1"
+        & "$PSScriptRoot\Test-Helpers.ps1"
+        Copy-InstallerInputs $stage $layout
+    }
     foreach ($file in $layout.Applications) {
         Copy-Item -LiteralPath "$applications\$file" -Destination $stage
     }
@@ -73,9 +91,13 @@ try {
 
     # Inspect the archive without executing setup or changing the registry.
     $reader = Get-ArchiveReader $tools.sevenZip "$build\downloads" $stage -Offline:$Offline
-    $extracted = Join-Path $stage 'extracted'
+    # Exercise the compiler under a real path with spaces, as in Program Files.
+    $extracted = Join-Path $stage 'Installed Dev-Cpp'
     & $reader x -tNsis -y -bso0 "-o$extracted" -- $installer
     if ($LASTEXITCODE) { throw "Cannot inspect $installer." }
+    if (!$layout.Kit.Fonts -and (Test-Path -LiteralPath "$extracted\BundledFonts")) {
+        throw 'Unexpected fonts in the font-free installer.'
+    }
     foreach ($file in $payload) {
         $expected = (Get-FileHash -LiteralPath "$stage\$file").Hash
         if ((Get-FileHash -LiteralPath "$extracted\$file").Hash -ne $expected) {
@@ -95,8 +117,10 @@ try {
     "$hash  $name" | Set-Content -LiteralPath "$installer.sha256" -Encoding utf8
     $null = [IO.Directory]::CreateDirectory($output)
     Move-Item -LiteralPath $installer, "$installer.sha256" -Destination $output -Force
-    foreach ($helper in $layout.Helpers) {
-        Copy-Item -LiteralPath "$stage\$helper" -Destination $applications -Force
+    Invoke-WithHelperLock {
+        foreach ($helper in $layout.Helpers) {
+            Copy-Item -LiteralPath "$stage\$helper" -Destination $applications -Force
+        }
     }
     Write-Host "[OK] $output\$name"
     Write-Host "[OK] $output\$name.sha256"
