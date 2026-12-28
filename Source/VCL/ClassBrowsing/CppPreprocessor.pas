@@ -81,6 +81,7 @@ type
     procedure OpenInclude(const FileName: String; Stream: TMemoryStream = nil);
     property Includes[index: integer]: PFile read GetInclude; default;
     procedure CloseInclude;
+    procedure ClearWorkingDefines;
     // branch stuff
     function GetCurrentBranch: boolean;
     procedure SetCurrentBranch(value: boolean);
@@ -96,6 +97,7 @@ type
     procedure AddDefineByLine(const Line: String; HardCoded: boolean);
     function GetDefine(const Name: String; var Index: integer): PDefine;
     procedure Reset;
+    procedure ClearDefines;
     procedure ResetDefines;
     procedure SetScanOptions(ParseSystem, ParseLocal: boolean);
     procedure SetIncludePaths(var List: TStringList);
@@ -139,12 +141,8 @@ begin
     Dispose(PFile(fIncludes[i]));
   end;
   fIncludes.Free;
-  for I := 0 to fHardDefines.Count - 1 do
-    Dispose(PDefine(fHardDefines.Objects[i]));
+  ClearDefines;
   fHardDefines.Free;
-  for I := 0 to fDefines.Count - 1 do
-    if not PDefine(fDefines.Objects[i])^.HardCoded then // has already been released
-      Dispose(PDefine(fDefines.Objects[i]));
   fDefines.Free;
   fBranchResults.Free;
   fResult.Free;
@@ -499,17 +497,32 @@ begin
   AddDefineByParts(Name, Args, Value, HardCoded);
 end;
 
-procedure TCppPreprocessor.ResetDefines;
+procedure TCppPreprocessor.ClearWorkingDefines;
 var
-  I: integer;
+  I: Integer;
 begin
-  // Assign hard list to soft list
-  for I := 0 to fDefines.Count - 1 do begin // remove memory first
-    if not PDefine(fDefines.Objects[i])^.HardCoded then // memory belongs to hardcoded list
-      Dispose(PDefine(fDefines.Objects[i]));
-  end;
+  for I := 0 to fDefines.Count - 1 do
+    if not PDefine(fDefines.Objects[I])^.HardCoded then
+      Dispose(PDefine(fDefines.Objects[I]));
+  fDefines.Clear;
+end;
 
-  // Assign does clear too
+procedure TCppPreprocessor.ClearDefines;
+var
+  I: Integer;
+begin
+  // The working list can reference compiler macros. Drop those references
+  // before freeing their owners when changing the compiler or shutting down.
+  ClearWorkingDefines;
+  for I := 0 to fHardDefines.Count - 1 do
+    Dispose(PDefine(fHardDefines.Objects[I]));
+  fHardDefines.Clear;
+end;
+
+procedure TCppPreprocessor.ResetDefines;
+begin
+  ClearWorkingDefines;
+  // Restore the current compiler macros for the next source file.
   fDefines.Duplicates := dupAccept;
   fDefines.Sorted := False;
   try

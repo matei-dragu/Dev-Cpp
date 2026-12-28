@@ -23,7 +23,7 @@ interface
 
 uses
   Dialogs, Windows, Classes, Graphics, SynEdit, editor, CFGData, IniFiles, ProjectTypes, Math, ShellAPI, ShlObj,
-  ComCtrls, System.UITypes, Vcl.Themes, SynEditTextBuffer, System.SysUtils;
+  ComCtrls, System.UITypes, Vcl.Themes, SynEditTextBuffer, System.SysUtils, CompilerDiscovery;
 
 const
   BoolValYesNo: array[boolean] of String = ('No', 'Yes');
@@ -60,11 +60,8 @@ type
     fLibDir: TStringList;
 
     // Misc. properties
-    fDumpMachine: String; // "x86_64-w64-mingw32", "mingw32" etc
-    fVersion: String; // "4.7.1"
-    fType: String; // "TDM-GCC", "MinGW"
-    fName: String; // "TDM-GCC 4.7.1 Release"
-    fFolder: String; // TDM-GCC-64, MinGW64, MinGW32
+    fName: String;
+    fDiscoveryID, fGeneratedName: String;
     fDefInclude: TStringList; // default include dir
     fDefines: TStringList; // list of predefined constants
 
@@ -78,10 +75,6 @@ type
     fOptions: TList;
 
     // Initialization
-    procedure SetProperties(const BinDir, BinFile: String);
-    procedure SetExecutables;
-    procedure SetDirectories;
-    procedure SetUserInput;
     procedure SetOptions;
 
     // Converts to and from memory format
@@ -94,8 +87,7 @@ type
     function ValidateExes: boolean; // idem
     function FindBinFile(const FileName: String): String;
   public
-    constructor Create; overload; // create empty shell
-    constructor Create(const CompilerFolder: String); overload; // create, and let if configure itself
+    constructor Create;
     destructor Destroy; override;
     procedure Assign(Source: TPersistent); override;
 
@@ -110,11 +102,10 @@ type
     procedure SetOption(const Option: String; Value: Integer); overload;
     procedure SetOption(Option: PCompilerOption; Value: Integer); overload;
 
-    // Obtain response from compiler
-    function GetCompilerOutput(const BinDir, BinFile, Input: String): String;
-
     // Executables
     function ResolveDebuggerPath: String;
+    function HasBuildTools: Boolean;
+    procedure ReadDefaults;
     property gccName: String read fgccName write fgccName;
     property gppName: String read fgppName write fgppName;
     property makeName: String read fmakeName write fmakeName;
@@ -161,17 +152,18 @@ type
     procedure LoadSet(Index: integer; const SetName: String = '');
     procedure SaveSet(Index: integer);
     function AddSet: TdevCompilerSet; overload; // add empty shell
-    function AddSet(const Folder: String): TdevCompilerSet; overload; // add empty shell, let it configure itself
     function AddSet(compilerset: TdevCompilerSet): TdevCompilerSet; overload; // add deep copy
     function GetSet(Index: integer): TdevCompilerSet;
     procedure DeleteSet(Index: integer);
     function Count: integer;
 
     // all set management on disk
-    procedure LoadSets; // load everything from disk
+    procedure LoadSets(DiscoverIfEmpty: Boolean = True);
     procedure SaveSets; // save everything to disk
     procedure SaveSetList; // only save the CompilerSets section
-    procedure FindSets;
+    function CompilerBins(const Directory: string): TArray<string>;
+    procedure MergeTargets(const Targets: TArray<TCompilerTarget>);
+    function FindSets(const Directory: string; Unavailable: TStrings): Integer;
     procedure ClearSets;
 
     // access to list
@@ -788,8 +780,6 @@ var
   devFormatterAStyle: TdevFormatterAStyle = nil;
   devFormatterClang: TdevFormatterClang = nil;
 
-  TDM_GCC_64_Folder: string = 'TDM-GCC-64';
-
 implementation
 
 uses
@@ -797,50 +787,12 @@ uses
   FileAssocs, TypInfo, DateUtils, Types, System.IOUtils, Vcl.ExtDlgs;
 
 procedure CreateOptions;
-var
-  I: integer;
 begin
   if not Assigned(devDirs) then
     devDirs := TdevDirs.Create;
 
   if not Assigned(devCompilerSets) then
     devCompilerSets := TdevCompilerSets.Create;
-
-  // load available compiler sets on first run
-  if devData.First then begin
-
-    // Obtain list of default compilers
-    devCompilerSets.FindSets;
-    devCompilerSets.DefaultSetIndex := -1;
-
-    // Pick a proper default
-    if IsWindows64 then begin // TDM-GCC x64, MinGW32, ???
-      for I := 0 to devCompilerSets.Count - 1 do begin
-        if ContainsText(devCompilerSets[i].Name, 'TDM-GCC') then begin
-          devCompilerSets.DefaultSetIndex := i;
-          break;
-        end;
-      end;
-
-      // Pick the 'release' build
-      if (devCompilerSets.DefaultSetIndex = -1) and (devCompilerSets.Count > 0) then
-        devCompilerSets.DefaultSetIndex := 0;
-
-    end else begin // TDM-GCC x86, MinGW32, ???
-      for I := 0 to devCompilerSets.Count - 1 do begin
-        if ContainsText(devCompilerSets[i].Name, 'TDM-GCC') and ContainsText(devCompilerSets[i].Name, '32-bit') then
-          begin
-          devCompilerSets.DefaultSetIndex := i;
-          break;
-        end;
-      end;
-
-      // Again, pick the 'release' build
-      if (devCompilerSets.DefaultSetIndex = -1) and (devCompilerSets.Count > 0) then
-        devCompilerSets.DefaultSetIndex := 0; // pick any
-    end;
-    devCompilerSets.SaveSets; // save everything to disk
-  end;
 
   if not assigned(devEditor) then
     devEditor := TdevEditor.Create;
@@ -1130,37 +1082,6 @@ begin
   SetOptions;
 end;
 
-constructor TdevCompilerSet.Create(const CompilerFolder: String);
-begin
-  inherited Create;
-
-  // Create stuff on heap
-  fBinDir := TStringList.Create;
-  fCDir := TStringList.Create;
-  fCppDir := TStringList.Create;
-  fLibDir := TStringList.Create;
-  fOptions := TList.Create;
-
-  // Misc.
-  fDefInclude := TStringList.Create;
-  fDefines := TStringList.Create;
-
-  // Set properties, assume bin\gcc.exe exists (it is our helper)
-  SetProperties(CompilerFolder + pd + 'bin', GCC_PROGRAM);
-
-  // Depending on properties, set default exes
-  SetExecutables;
-
-  // Again depending on properties, set directories
-  SetDirectories;
-
-  // Same story, user input
-  SetUserInput;
-
-  // load options
-  SetOptions;
-end;
-
 destructor TdevCompilerSet.Destroy;
 var
   I: integer;
@@ -1207,11 +1128,9 @@ begin
   fLibDir.Assign(input.fLibDir);
 
   // Misc. properties
-  fDumpMachine := input.fDumpMachine;
-  fVersion := input.fVersion;
-  fType := input.fType;
   fName := input.fName;
-  fFolder := input.fFolder;
+  fDiscoveryID := input.fDiscoveryID;
+  fGeneratedName := input.fGeneratedName;
   fDefInclude.Assign(input.fDefInclude);
   fDefines.Assign(input.fDefines);
 
@@ -1225,133 +1144,28 @@ begin
   INIOptions := input.INIOptions;
 end;
 
-procedure TdevCompilerSet.SetProperties(const BinDir, BinFile: String);
+procedure TdevCompilerSet.ReadDefaults;
 var
-  output {,DummyFileName,Cmd}: String;
-  DelimPos1, DelimPos2 {,DummyHandle}: integer;
+  Flags: string;
 begin
-  // GCC binaries not found../
-  if not FileExists(BinDir + pd + BinFile) then
-    Exit;
-
-  // Obtain version number and compiler distro etc
-  output := GetCompilerOutput(BinDir + pd, BinFile, '-v');
-  DelimPos1 := Pos('gcc version ', output);
-  if DelimPos1 = 0 then
-    Exit; // unknown binary
-
-  // Find version number
-  Inc(DelimPos1, Length('gcc version '));
-  DelimPos2 := DelimPos1;
-  while (DelimPos2 <= Length(output)) and not CharInSet(output[DelimPos2], [#0..#32]) do
-    Inc(DelimPos2);
-  fVersion := Copy(output, DelimPos1, DelimPos2 - DelimPos1);
-
-  // Set compiler folder
-  DelimPos1 := RPos(pd, BinDir);
-  if DelimPos1 > 0 then
-    fFolder := Copy(BinDir, 1, DelimPos1 - 1);
-
-  // Find compiler builder
-  DelimPos1 := DelimPos2;
-  while (DelimPos1 <= Length(output)) and not (output[DelimPos1] = '(') do
-    Inc(DelimPos1);
-  while (DelimPos2 <= Length(output)) and not (output[DelimPos2] = ')') do
-    Inc(DelimPos2);
-  fType := Copy(output, DelimPos1 + 1, DelimPos2 - DelimPos1 - 1);
-
-  // Assemble user friendly name if we don't have one yet
-  if fName = '' then begin
-    if ContainsStr(fType, 'tdm64') then
-      fName := 'TDM-GCC ' + fVersion
-    else if ContainsStr(fType, 'tdm') then
-      fName := 'TDM-GCC ' + fVersion
-    else if ContainsStr(fType, 'GCC') then
-      fName := 'MinGW GCC ' + fVersion;
-  end;
-
-  // Obtain compiler target
-  fDumpMachine := GetCompilerOutput(BinDir + pd, BinFile, '-dumpmachine');
-
-  // Find default include directories
-  {if FileExists(BinDir + pd + "cpp.exe") then begin
-   output := GetCompilerOutput(BinDir + pd,"cpp.exe","-v");
-   DelimPos1 := Pos("#include <...> search starts here:",output);
-   if DelimPos1 > 0 then begin
-    DelimPos2 := ("End of search list.",output);
-    if DelimPos2 > 0 then begin
-     S := Copy(output,DelimPos1,DelimPos2-DelimPos1);
-     fDefInclude.Clear;
-     ExtractStrings([#10],[],PChar(S),fDefInclude);
-    end;
-   end;
-  end;}
-
-  // Obtain default includes when changing current file?
-  // Don't use CommaText:
-  // http://stackoverflow.com/questions/1335027/delphi-stringlist-delimiter-is-always-a-space-character-even-if-delimiter-is-se
-  output := GetCompilerOutput(BinDir + pd, 'cpp.exe', '-dM -E -x c++ -std=gnu++11 NUL');
-  // TODO: use command of current file
-  ExtractStrings([#10], [], PChar(output), fDefines);
-end;
-
-procedure TdevCompilerSet.SetExecutables;
-begin
-  // Set executables
-  fgccName := GCC_PROGRAM;
-  fgppName := GPP_PROGRAM;
-  fgdbName := GDB_PROGRAM;
-  fmakeName := MAKE_PROGRAM;
-  fwindresName := WINDRES_PROGRAM;
-  fgprofName := GPROF_PROGRAM;
-end;
-
-procedure TdevCompilerSet.SetDirectories;
-  procedure AddExistingDirectory(var list: TStringList; const Directory: String);
-  begin
-    if DirectoryExists(Directory) then
-      list.Add(Directory);
-  end;
-begin
-  // Add both the default and the autoconf directories
-  AddExistingDirectory(fBinDir, fFolder + pd + 'bin');
-  AddExistingDirectory(fLibDir, fFolder + pd + 'lib');
-  AddExistingDirectory(fCDir, fFolder + pd + 'include');
-  AddExistingDirectory(fCppDir, fFolder + pd + 'include');
-
-  // Try to obtain our target/autoconf folder
-  if fDumpMachine <> '' then begin
-    AddExistingDirectory(fBinDir, fFolder + pd + fDumpMachine + pd + 'bin');
-    AddExistingDirectory(fLibDir, fFolder + pd + fDumpMachine + pd + 'lib');
-
-    // Regular include folder
-    AddExistingDirectory(fCDir, fFolder + pd + fDumpMachine + pd + 'include');
-    AddExistingDirectory(fCppDir, fFolder + pd + fDumpMachine + pd + 'include');
-
-    // Other include folder?
-    AddExistingDirectory(fCDir,
-      fFolder + pd + 'lib' + pd + 'gcc' + pd + fDumpMachine + pd + fVersion + pd + 'include');
-    AddExistingDirectory(fCppDir,
-      fFolder + pd + 'lib' + pd + 'gcc' + pd + fDumpMachine + pd + fVersion + pd + 'include');
-
-    // C++ only folder
-    AddExistingDirectory(fCppDir,
-      fFolder + pd + 'lib' + pd + 'gcc' + pd + fDumpMachine + pd + fVersion + pd + 'include' + pd + 'c++');
-  end;
-end;
-
-procedure TdevCompilerSet.SetUserInput;
-begin
-  // User input
-  fCompAdd := FALSE;
-  fLinkAdd := TRUE;
-  fCompOpt := '';
-
-  // MinGW32 requires special treatment
-  if ContainsStr(fName, 'MinGW') or ContainsStr(fName, 'TDC-GCC') then
-    fLinkOpt := '-static-libstdc++ -static-libgcc'
+  if fBinDir.Count = 0 then Exit;
+  case GetOption('-') of
+    1: Flags := '-m32';
+    2: Flags := '-m64';
   else
-    fLinkOpt := '-static-libgcc';
+    Flags := '';
+  end;
+  // Keep GCC's implicit search order separate from user-supplied -I and -L.
+  // Forcing native paths onto a multilib project can select the wrong headers.
+  try
+    ReadCompilerDefaults(fBinDir[0], fgccName, Flags, fDefInclude, fDefines);
+  except
+    // Parser hints are optional. An inaccessible tool or scratch directory
+    // must not prevent the rest of the IDE from opening.
+    on EOSError do Exit;
+    on EInOutError do Exit;
+    on EStreamError do Exit;
+  end;
 end;
 
 procedure TdevCompilerSet.SetOptions;
@@ -1649,11 +1463,6 @@ begin
   Option^.Value := Value;
 end;
 
-function TdevCompilerSet.GetCompilerOutput(const BinDir, BinFile, Input: String): String;
-begin
-  result := Trim(RunAndGetOutput(BinDir + pd + BinFile + ' ' + Input, BinDir, nil, nil, false))
-end;
-
 function TdevCompilerSet.ValidateDirs: boolean;
 var
   msg, goodbin, badbin, goodlib, badlib, goodinc, badinc, goodinccpp, badinccpp: String;
@@ -1698,11 +1507,6 @@ var
     end;
   end;
 
-  procedure AddUnique(var list: TStringList; const entry: String);
-  begin
-    if (list.IndexOf(entry) = -1) and DirectoryExists(entry) then
-      list.Add(entry);
-  end;
 begin
   result := true;
 
@@ -1739,9 +1543,13 @@ begin
     msg := msg + #13#10 + #13#10;
   end;
   if msg <> '' then begin
+    if fDiscoveryID <> '' then begin
+      MessageDlg(Format(Lang[ID_COMPVALID_CHECKINGSET], [Name]) + sLineBreak + msg, mtWarning, [mbOK], 0);
+      Exit(False);
+    end;
     msg := Format(Lang[ID_COMPVALID_CHECKINGSET], [Name]) + #13#10#13#10 + msg + Lang[ID_COMPVALID_DIRFIXSUGGESTION];
 
-    // If confirmed, insert working dirs into default path list
+    // Only remove invalid entries with explicit consent.
     if MessageDlg(msg, mtConfirmation, [mbYes, mbNo], 0) = mrYes then begin
 
       // Remove invalid
@@ -1749,75 +1557,6 @@ begin
       RemoveDirs(fLibDir, badlib);
       RemoveDirs(fCDir, badinc);
       RemoveDirs(fCppDir, badinccpp);
-
-      // If we know the folder, we should be able to predict dirs (copy from SetDirectories)
-      if fFolder <> '' then begin
-
-        // Add both the default and the autoconf directories
-        AddUnique(fBinDir, fFolder + pd + 'bin');
-        AddUnique(fLibDir, fFolder + pd + 'lib');
-        AddUnique(fCDir, fFolder + pd + 'include');
-        AddUnique(fCppDir, fFolder + pd + 'include');
-
-        // Try to obtain our target/autoconf folder
-        if fDumpMachine <> '' then begin
-          AddUnique(fBinDir, fFolder + pd + fDumpMachine + pd + 'bin');
-          AddUnique(fLibDir, fFolder + pd + fDumpMachine + pd + 'lib');
-          AddUnique(fCDir, fFolder + pd + fDumpMachine + pd + 'include');
-          AddUnique(fCppDir, fFolder + pd + fDumpMachine + pd + 'include');
-
-          // Custom STL folder?
-          // Currently, Dev-C++ is a bit slow at parsing this shit
-          AddUnique(fCppDir, fFolder + pd + 'lib' + pd + 'gcc' + pd + fDumpMachine + pd + fVersion + pd + 'include' + pd
-            + 'c++');
-        end;
-
-        // Otherwise, make some guesses based on the set name...
-      end else if ContainsStr(fName, 'MinGW') and ContainsStr(fName, '32-bit') then begin
-
-        // Add defaults
-        if (badbin <> '') or (fBinDir.Count = 0) then
-          AddUnique(fBinDir, devDirs.fExec + 'MinGW32' + pd + 'bin');
-        if badlib <> '' then
-          AddUnique(fLibDir, devDirs.fExec + 'MinGW32' + pd + 'lib');
-        if badinc <> '' then
-          AddUnique(fCDir, devDirs.fExec + 'MinGW32' + pd + 'include');
-        if badinccpp <> '' then
-          AddUnique(fCppDir, devDirs.fExec + 'MinGW32' + 'include');
-
-      end else if ContainsStr(fName, 'TDM-GCC-64') then begin
-
-        // Add defaults
-        if (badbin <> '') or (fBinDir.Count = 0) then
-          AddUnique(fBinDir, devDirs.fExec + 'TDM-GCC-64\bin');
-        if badlib <> '' then begin
-          if ContainsStr(fName, 'TDM-GCC') and ContainsStr(fName, '32-bit') then
-            AddUnique(fLibDir, devDirs.fExec + 'TDM-GCC-64' + pd + 'x86_64-w64-mingw32' + pd + 'lib32')
-          else
-            AddUnique(fLibDir, devDirs.fExec + 'TDM-GCC-64' + pd + 'x86_64-w64-mingw32' + pd + 'lib');
-        end;
-        if badinc <> '' then
-          AddUnique(fCDir, devDirs.fExec + 'TDM-GCC-64' + 'x86_64-w64-mingw32' + pd + 'include');
-        if badinccpp <> '' then
-          AddUnique(fCppDir, devDirs.fExec + 'TDM-GCC-64' + pd + 'x86_64-w64-mingw32' + pd + 'include');
-
-      end else begin
-
-        // Add defaults
-        if (badbin <> '') or (fBinDir.Count = 0) then
-          AddUnique(fBinDir, devDirs.fExec + 'MinGW64\bin');
-        if badlib <> '' then begin
-          if ContainsStr(fName, 'TDM-GCC') and ContainsStr(fName, '32-bit') then
-            AddUnique(fLibDir, devDirs.fExec + 'MinGW64' + pd + 'x86_64-w64-mingw32' + pd + 'lib32')
-          else
-            AddUnique(fLibDir, devDirs.fExec + 'MinGW64' + pd + 'x86_64-w64-mingw32' + pd + 'lib');
-        end;
-        if badinc <> '' then
-          AddUnique(fCDir, devDirs.fExec + 'MinGW64' + 'x86_64-w64-mingw32' + pd + 'include');
-        if badinccpp <> '' then
-          AddUnique(fCppDir, devDirs.fExec + 'MinGW64' + pd + 'x86_64-w64-mingw32' + pd + 'include');
-
-      end;
 
       result := false; // not valid
     end;
@@ -1839,6 +1578,17 @@ begin
     if FileExists(Candidate) then
       Exit(ExpandFileName(Candidate));
   end;
+end;
+
+function TdevCompilerSet.HasBuildTools: Boolean;
+begin
+  // An unavailable managed installation must not silently fall back to a
+  // different GCC on PATH. Manual profiles retain their custom lookup rules.
+  Result := (fDiscoveryID = '') or ((fBinDir.Count > 0) and
+    FileExists(TPath.Combine(fBinDir[0], fgccName)) and
+    FileExists(TPath.Combine(fBinDir[0], fgppName)) and
+    FileExists(TPath.Combine(fBinDir[0], fmakeName)) and
+    FileExists(TPath.Combine(fBinDir[0], fwindresName)));
 end;
 
 function TdevCompilerSet.ResolveDebuggerPath: String;
@@ -1904,6 +1654,8 @@ end;
 
 procedure TdevCompilerSet.Clear;
 begin
+  fDiscoveryID := '';
+  fGeneratedName := '';
   fgccName := '';
   fgppName := '';
   fgdbName := '';
@@ -2023,9 +1775,6 @@ end;
 procedure TdevCompilerSets.LoadSet(index: integer; const SetName: String = '');
 var
   key: String;
-  I: Integer;
-  Item: TdevCompilerSet;
-
   procedure ReadDirList(list: TStringList; const entry: String);
   var
     i: integer;
@@ -2051,6 +1800,9 @@ begin
     if SetName <> '' then
       fName := SetName;
 
+    fDiscoveryID := devData.ReadS(key, 'DiscoveryID');
+    fGeneratedName := devData.ReadS(key, 'GeneratedName');
+
     // Load executable names
     fgccName := devData.ReadS(key, GCC_PROGRAM);
     fgppName := devData.ReadS(key, GPP_PROGRAM);
@@ -2073,27 +1825,6 @@ begin
     ReadDirList(fLibDir, 'Lib');
     ReadDirList(fCDir, 'C');
     ReadDirList(fCppDir, 'Cpp');
-
-    // Set properties for current gcc path
-    if fBinDir.Count > 0 then begin
-      // Check if this directory has already been used to set properties
-      for I := 0 to devCompilerSets.Count - 1 do begin
-        if I <> index then begin
-          Item := devCompilerSets[i];
-          if (Item.BinDir.Count > 0) and (Item.BinDir[0] = fBinDir[0]) and (Item.gccName = fgccName) then begin
-            fVersion := Item.fVersion;
-            fFolder := Item.fFolder;
-            fType := Item.fType;
-            if fName = '' then
-              fName := Item.fName;
-            fDumpMachine := Item.fDumpMachine;
-            //fDefInclude.Assign(Item.fDefInclude);
-            fDefines.Assign(Item.fDefines);
-          end else
-            SetProperties(fBinDir[0], fgccName); // read properties from disk
-        end;
-      end;
-    end;
   end;
 end;
 
@@ -2109,8 +1840,9 @@ var
     sl := TStringList.Create;
     try
       sl.Assign(list); // work on a local copy
+      sl.StrictDelimiter := True; // spaces in compiler paths are literal
       for I := 0 to sl.Count - 1 do
-        sl[i] := ReplaceFirstStr(sl[i], devDirs.Exec, '%path%\');
+        sl[i] := ReplaceFirstText(sl[i], devDirs.Exec, '%path%\');
 
       // Convert stringlist to string
       devData.WriteDelimitedString(key, entry, sl);
@@ -2123,6 +1855,9 @@ begin
   key := 'CompilerSets_' + IntToStr(Index);
 
   with TdevCompilerSet(fList[index]) do begin
+
+    devData.Write(key, 'DiscoveryID', fDiscoveryID);
+    devData.Write(key, 'GeneratedName', fGeneratedName);
 
     // Programs
     devData.Write(key, GCC_PROGRAM, fgccName);
@@ -2155,12 +1890,6 @@ begin
   fList.Add(result);
 end;
 
-function TdevCompilerSets.AddSet(const Folder: String): TdevCompilerSet;
-begin
-  result := TdevCompilerSet.Create(Folder);
-  fList.Add(result);
-end;
-
 function TdevCompilerSets.AddSet(compilerset: TdevCompilerSet): TdevCompilerSet;
 begin
   result := TdevCompilerSet.Create;
@@ -2174,20 +1903,10 @@ begin
 end;
 
 procedure TdevCompilerSets.DeleteSet(Index: integer);
-var
-  I: integer;
 begin
-  // Erase all sections at and above from disk
-  for I := Index to fList.Count - 1 do
-    devData.EraseSection('CompilerSets_' + IntToStr(I));
-
-  // Update memory
+  // Commit the revised list only when the options dialog is accepted.
   TdevCompilerSet(fList[index]).Free;
   fList.Delete(index);
-
-  // Save new memory
-  for I := Index to fList.Count - 1 do
-    SaveSet(I);
 end;
 
 function TdevCompilerSets.Count: integer;
@@ -2195,7 +1914,7 @@ begin
   result := fList.Count;
 end;
 
-procedure TdevCompilerSets.LoadSets;
+procedure TdevCompilerSets.LoadSets(DiscoverIfEmpty: Boolean);
 var
   I, SetToActivate: integer;
   sl: TStringList;
@@ -2221,16 +1940,15 @@ begin
     // Activate the current set after everything has been loaded
     DefaultSetIndex := SetToActivate;
 
-    // Validate and load the current set
-    CurrentSet := GetDefaultSet;
-
-    // Check if it is usable
-    if Assigned(CurrentSet) and CurrentSet.Validate then begin
-      SaveSet(DefaultSetIndex);
-      if CurrentSet.BinDir.Count > 0 then begin
-        CurrentSet.SetProperties(CurrentSet.BinDir[0], CurrentSet.gccName);
-      end;
+    // Load the saved indices first, even on an upgrade marked as first run.
+    if DiscoverIfEmpty and (Count = 0) then begin
+      sl.Clear;
+      if FindSets('', sl) > 0 then
+        SaveSets;
     end;
+    CurrentSet := GetDefaultSet;
+    if DiscoverIfEmpty and Assigned(CurrentSet) and CurrentSet.Validate then
+      CurrentSet.ReadDefaults;
   finally
     sl.Free;
   end;
@@ -2240,7 +1958,12 @@ procedure TdevCompilerSets.SaveSets;
 var
   I: integer;
 begin
-  // Write all sets separately
+  // Remove trailing sections after an explicit deletion, never on a rescan.
+  I := fList.Count;
+  while devData.ReadS('CompilerSets', IntToStr(I)) <> '' do begin
+    devData.EraseSection('CompilerSets_' + IntToStr(I));
+    Inc(I);
+  end;
   for I := 0 to fList.Count - 1 do
     SaveSet(i);
 
@@ -2250,18 +1973,12 @@ end;
 
 procedure TdevCompilerSets.SaveSetList;
 var
-  sl: TStringList;
   I: integer;
 begin
-  // For the summary, compiler list first
-  sl := TStringList.Create;
-  try
-    for I := 0 to fList.Count - 1 do
-      sl.Add(TdevCompilerSet(fList[i]).Name);
-    devData.WriteStrings('CompilerSets', sl);
-  finally
-    sl.Free;
-  end;
+  // Keep numeric keys even if a user-supplied name contains an equals sign.
+  devData.EraseSection('CompilerSets');
+  for I := 0 to fList.Count - 1 do
+    devData.Write('CompilerSets', IntToStr(I), GetSet(I).Name);
 
   // Then current index
   if fDefaultIndex >= fList.Count then
@@ -2269,87 +1986,139 @@ begin
   devData.Write('CompilerSets', 'Current', fDefaultIndex);
 end;
 
-procedure TdevCompilerSets.FindSets;
+function TdevCompilerSets.FindSets(const Directory: string; Unavailable: TStrings): Integer;
 var
-  BaseSet: TdevCompilerSet;
-  BaseName: String;
-  option: PCompilerOption;
-  index, I: integer;
+  Targets: TArray<TCompilerTarget>;
 begin
-  // Assume 64bit compilers are put in the TDM-GCC (MinGW64) folder
-  TDM_GCC_64_Folder := TPath.Combine(devDirs.Exec, TDM_GCC_64_Folder);
+  Targets := ProbeCompilers(CompilerBins(Directory), Unavailable);
+  MergeTargets(Targets);
+  Result := Length(Targets);
+end;
 
-  if TDirectory.Exists(TDM_GCC_64_Folder) then begin
+procedure TdevCompilerSets.MergeTargets(const Targets: TArray<TCompilerTarget>);
+var
+  Target: TCompilerTarget;
+  BestScore, PreferredBits: Integer;
+  PickDefault: Boolean;
 
-    // we only require GCC.exe to be present
-    if TFile.Exists(TPath.Combine(TPath.Combine(TDM_GCC_64_Folder, 'bin'), GCC_PROGRAM)) then begin
-
-      // Default, release profile
-      BaseSet := AddSet(TDM_GCC_64_Folder);
-      BaseName := BaseSet.Name;
-      with BaseSet do begin
-        Name := BaseName + ' 64-bit Release';
-        if FindOption('-j', option, index) then
-          SetOption(option, System.CPUCount);
+  function Match(const ID, Mode: string; const Info: TCompilerTarget): Integer;
+  var
+    Item: TdevCompilerSet;
+    Width: Integer;
+  begin
+    // Projects store numeric indices. Never sort, replace or delete existing
+    // sets. A renamed or customized generated profile keeps its original ID.
+    for var I := 0 to Count - 1 do begin
+      Item := GetSet(I);
+      if SameText(Item.fDiscoveryID, ID) then Exit(I);
+      if (Item.fDiscoveryID <> '') or (Item.BinDir.Count = 0) or
+         not SameText(Item.gccName, GCC_PROGRAM) or
+         not SameFileName(ExcludeTrailingPathDelimiter(Item.BinDir[0]), Info.Bin) then
+        Continue;
+      // Older sets have no ID. Respect equivalent manual/legacy profiles
+      // without taking ownership of their names or settings.
+      case Item.GetOption('-') of
+        1: Width := 32;
+        2: Width := 64;
+      else
+        Width := Info.NativeBits;
       end;
+      if (Width = Info.Bits) and ((Item.GetOption('-pg') <> 0) = (Mode = 'Profiling')) and
+         ((Item.GetOption('-g3') <> 0) = (Mode = 'Debug')) then
+        Exit(I);
+    end;
+    Result := -1;
+  end;
 
-      // Debug profile
-      with AddSet(BaseSet) do begin
-        Name := BaseName + ' 64-bit Debug';
-        if FindOption('-g3', option, index) then
-          SetOption(option, 1);
-        if FindOption('-j', option, index) then
-          SetOption(option, 0);
-      end;
-
-      // Profiling profile
-      with AddSet(BaseSet) do begin
-        Name := BaseName + ' 64-bit Profiling';
-        if FindOption('-pg', option, index) then
-          SetOption(option, 1);
-        if FindOption('-j', option, index) then
-          SetOption(option, 0);
-      end;
-
-      // Default, 32bit release profile
-      BaseSet := AddSet(BaseSet);
-      with BaseSet do begin
-        Name := BaseName + ' 32-bit Release';
-        if FindOption('-', option, index) then // -m is used my -mINSTRUCTIONSET, so use - instead
-          SetOption(option, 1);
-
-        // Keep the inherited GDB unless this toolchain ships a dedicated 32-bit debugger.
-        if FindBinFile(GDB32_PROGRAM) <> '' then
-          fgdbName := GDB32_PROGRAM;
-        for I := fLibDir.Count - 1 downto 0 do
-          if DirectoryExists(fLibDir[i] + '32') then
-            fLibDir[i] := fLibDir[i] + '32'
-          else
-            fLibDir.Delete(i);
-        if FindOption('-j', option, index) then
-          SetOption(option, System.CPUCount);
-      end;
-
-      // Debug profile
-      with AddSet(BaseSet) do begin
-        Name := BaseName + ' 32-bit Debug';
-        if FindOption('-g3', option, index) then
-          SetOption(option, 1);
-        if FindOption('-j', option, index) then
-          SetOption(option, 0);
-      end;
-
-      // Profiling profile
-      with AddSet(BaseSet) do begin
-        Name := BaseName + ' 32-bit Profiling';
-        if FindOption('-pg', option, index) then
-          SetOption(option, 1);
-        if FindOption('-j', option, index) then
-          SetOption(option, 0);
+  procedure Merge(const Info: TCompilerTarget; const Mode: string);
+  var
+    ID, Title: string;
+    Item: TdevCompilerSet;
+    Index, Score: Integer;
+  begin
+    ID := ReplaceFirstText(Info.Bin, devDirs.Exec, '%path%\') + '|' + IntToStr(Info.Bits) + '|' + Mode;
+    Title := Info.Distribution;
+    if not EndsText('GCC', Title) then
+      Title := Title + ' GCC';
+    Title := Format('%s %s %d-bit %s', [Title, Info.GCCVersion, Info.Bits, Mode]);
+    Index := Match(ID, Mode, Info);
+    if Index < 0 then begin
+      Index := Count;
+      Item := AddSet;
+      Item.fDiscoveryID := ID;
+      Item.BinDir.Add(Info.Bin);
+      Item.gccName := GCC_PROGRAM;
+      Item.gppName := GPP_PROGRAM;
+      Item.makeName := MAKE_PROGRAM;
+      Item.windresName := WINDRES_PROGRAM;
+      Item.gdbName := Info.Debugger;
+      Item.gprofName := Info.Profiler;
+      Item.AddtoLink := True;
+      Item.LinkOpts := '-static';
+      if Info.Bits = 32 then
+        Item.SetOption('-', 1)
+      else
+        Item.SetOption('-', 2);
+      if Mode = 'Debug' then
+        Item.SetOption('-g3', 1)
+      else if Mode = 'Profiling' then
+        Item.SetOption('-pg', 1)
+      else
+        Item.SetOption('-j', System.CPUCount);
+    end else
+      Item := GetSet(Index);
+    if Item.fDiscoveryID <> '' then begin
+      if Item.Name = Item.fGeneratedName then
+        Item.Name := Title;
+      Item.fGeneratedName := Title;
+    end;
+    if PickDefault and (Mode = 'Release') then begin
+      Score := 2 * Ord(Info.Bits = PreferredBits) + Ord(Info.Distribution = 'w64devkit');
+      if Score > BestScore then begin
+        BestScore := Score;
+        fDefaultIndex := Index;
       end;
     end;
   end;
 
+begin
+  PickDefault := not Assigned(DefaultSet);
+  BestScore := -1;
+  if TOSVersion.Architecture in [arIntelX64, arARM64] then
+    PreferredBits := 64
+  else
+    PreferredBits := 32;
+  for Target in Targets do begin
+    Merge(Target, 'Release');
+    if Target.Debugger <> '' then
+      Merge(Target, 'Debug');
+    if Target.Profiler <> '' then
+      Merge(Target, 'Profiling');
+  end;
+end;
+
+function TdevCompilerSets.CompilerBins(const Directory: string): TArray<string>;
+var
+  Bins: TStringList;
+begin
+  Bins := TStringList.Create;
+  try
+    Bins.Sorted := True;
+    Bins.Duplicates := dupIgnore;
+    if Directory <> '' then
+      AddCompilerRoots(Directory, Bins)
+    else begin
+      AddCompilerRoots(devDirs.Exec + 'toolchains', Bins);
+      AddCompilerRoots(devDirs.Exec + 'TDM-GCC-64', Bins);
+      for var I := 0 to Count - 1 do
+        if (GetSet(I).BinDir.Count > 0) and SameText(GetSet(I).gccName, GCC_PROGRAM) and
+           (GetSet(I).BinDir[0] <> '') then
+          Bins.Add(ExcludeTrailingPathDelimiter(ExpandFileName(GetSet(I).BinDir[0])));
+    end;
+    Result := Bins.ToStringArray;
+  finally
+    Bins.Free;
+  end;
 end;
 
 procedure TdevCompilerSets.ClearSets;

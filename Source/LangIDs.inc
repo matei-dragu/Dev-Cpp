@@ -706,12 +706,15 @@ const
   ID_COPT_RENAMECOMPSET                 = 47007;
   ID_COPT_PROMPTRENAMECOMPSET           = 47008;
   ID_COPT_FURTHEROPTS                   = 47009;
-  ID_COPT_ADDCOMPILERS                  = 47010;
   ID_COPT_FINDCOMPHINT                  = 47011;
   ID_COPT_ADDCOMPHINT                   = 47012;
   ID_COPT_DELCOMPHINT                   = 47013;
   ID_COPT_RENAMECOMPHINT                = 47014;
   ID_COPT_ADDFOLDERCOMPHINT             = 47015;
+  ID_COPT_FOUND                         = 47016;
+  ID_COPT_NOTOOLCHAIN                   = 47017;
+  ID_COPT_UNAVAILABLE                   = 47018;
+  ID_COPT_SCANNING                      = 47019;
   
   // Help Menu Editor Form
   ID_HE                                 = 48001;

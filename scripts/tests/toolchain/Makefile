@@ -2,7 +2,7 @@
 all: probe-c.exe probe-cpp.exe
 
 probe-res.o: probe.rc
-	windres.exe --use-temp-file -F $(FORMAT) --preprocessor-arg=-m$(BITS) -i $< -O coff -o $@
+	windres.exe --use-temp-file --preprocessor=gcc.exe --preprocessor-arg=-E --preprocessor-arg=-xc --preprocessor-arg=-DRC_INVOKED -F $(FORMAT) --preprocessor-arg=-m$(BITS) -i $< -O coff -o $@
 
 probe-c.exe: probe.c probe-res.o
 	gcc.exe -m$(BITS) -std=c11 -static $^ -o $@

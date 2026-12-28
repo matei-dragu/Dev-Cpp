@@ -70,6 +70,11 @@ both projects and does not accept licenses or install missing styles. Run
 styles. The resource checks in that command refer to the source tree. AutoBuild
 compiles its own copy of those resources.
 
+On Delphi 13 the script starts AutoBuild with a temporary IDE profile.
+It skips the GetIt feed, background indexing and the first-run file association
+prompt. The script removes the temporary registry key and profile folders
+when the build finishes. Your normal IDE settings stay separate.
+
 To run individual steps after preparing the dependencies, use
 
 ```powershell
@@ -235,6 +240,28 @@ On Windows, use Windows PowerShell 5.1 or PowerShell 7 and either an installed
 and `tar` with XZ support on x64 or ARM64. All compiler packages currently
 target Windows.
 
+### Finding compilers in the IDE
+
+When no compiler profiles are saved, the IDE looks beside `devcpp.exe` in
+`toolchains/<id>/` and the legacy `TDM-GCC-64/` folder. It supports a single
+`bin/` folder, separate `x86/bin/` and `x64/bin/` folders and the versioned
+layout used by the toolchain installer. The no-compiler installer still
+ships without GCC.
+
+In **Tools > Compiler Options**, choose **Add compiler profiles from a folder**
+and select a trusted installation or its `bin` folder. For a local build you can
+also select the repository's `build/toolchains` folder to detect all installed
+distributions. **Find and automatically configure compilers** rescans bundled
+and configured installations. Discovery runs tools in those folders to check
+C, C++, resources and linking for each advertised target.
+
+The IDE adds Release profiles for working targets, Debug profiles when GDB
+is available and Profiling profiles when gprof and the `-pg` link work.
+On a fresh 64-bit Windows installation it prefers w64devkit 64-bit Release.
+Rescans keep existing profile positions, custom names, settings and the selected
+default. This preserves the numeric compiler references in existing `.dev`
+projects. Click **OK** to save or **Cancel** to discard the changes.
+
 ### Testing compiler toolchains
 
 Use 64-bit PowerShell 7 on Windows. Install the selected toolchains once, then
@@ -257,12 +284,26 @@ builds a [sample project](scripts/tests/toolchain) with GNU Make, GCC, G++
 and windres. It checks the executable architecture, runs both programs with
 only the Windows system directory on PATH and checks their output, including
 a string loaded from the compiled resource. GDB must hit a C++ breakpoint,
-read the expected argument and continue to a normal exit.
+read the expected argument and continue to a normal exit. A separate build
+with `-pg` must produce profiling data that gprof can read.
 
 The script removes its temporary projects under `build/` and returns a
 nonzero exit code if any check fails. The [Windows workflow](.github/workflows/build.yml)
 tests w64devkit before building the helpers. WinLibs, MinGW-Builds and TDM-GCC
 run in separate parallel jobs so each reports its own result.
+
+To test the IDE's discovery and settings code locally, install all four
+toolchains and run the following command with the Windows Delphi build
+prerequisites available.
+
+```powershell
+.\scripts\Build-Delphi.ps1 -TestDiscovery
+```
+
+The test uses a temporary Delphi build, an isolated INI file and local
+directory junctions. It checks the generated profiles against the manifest,
+including installation paths with spaces, saved defaults and repeat scans.
+It leaves the release executables and your IDE configuration alone.
 
 ### Building the Windows helpers
 

@@ -106,12 +106,15 @@ type
     procedure btnAddFilledCompilerSetClick(Sender: TObject);
   private
     fOldIndex: integer;
+    fScan: TThread;
     fBinDirCopy: TStringList;
     fLibDirCopy: TStringList;
     fCDirCopy: TStringList;
     fCppDirCopy: TStringList;
     procedure LoadSet(Index: integer);
     procedure SaveSet(Index: integer);
+    procedure DiscoverCompilers(const Directory: string);
+    procedure ScanFinished(Sender: TObject);
     procedure UpdateButtons;
     procedure LoadText;
   end;
@@ -119,9 +122,36 @@ type
 implementation
 
 uses
-  System.UItypes, ShellAPI, Main, FileCtrl, version, devcfg, utils, MultiLangSupport, DataFrm;
+  System.UItypes, ShellAPI, Main, FileCtrl, version, devcfg, utils, MultiLangSupport, DataFrm, CompilerDiscovery;
 
 {$R *.dfm}
+
+type
+  // The worker owns a snapshot of the search paths. Only its completion
+  // handler on the main thread can merge profiles or touch VCL controls.
+  TCompilerScan = class(TThread)
+  public
+    Bins: TArray<string>;
+    Targets: TArray<TCompilerTarget>;
+    Unavailable: TStringList;
+    procedure Execute; override;
+    destructor Destroy; override;
+  end;
+
+procedure TCompilerScan.Execute;
+begin
+  Unavailable := TStringList.Create;
+  Targets := ProbeCompilers(Bins, Unavailable, function: Boolean
+    begin
+      Result := Terminated;
+    end);
+end;
+
+destructor TCompilerScan.Destroy;
+begin
+  Unavailable.Free;
+  inherited;
+end;
 
 procedure TCompOptForm.btnCancelClick(Sender: TObject);
 begin
@@ -137,11 +167,10 @@ begin
     devCompilerSets[i].Name := cmbCompilerSetComp.Items[i];
   devCompilerSets.DefaultSetIndex := cmbCompilerSetComp.ItemIndex;
 
-  // Save the current set to disk
   SaveSet(cmbCompilerSetComp.ItemIndex);
-
-  // Save list of sets only
-  devCompilerSets.SaveSetList;
+  devCompilerSets.SaveSets;
+  if Assigned(devCompilerSets.DefaultSet) then
+    devCompilerSets.DefaultSet.ReadDefaults;
 end;
 
 procedure TCompOptForm.LoadSet(Index: integer);
@@ -197,7 +226,7 @@ begin
   if (index >= devCompilerSets.Count) or (index < 0) then
     Exit;
 
-  // Save the set to disk (can't be undone by Cancel...)
+  // Stage edits until the dialog is accepted.
   with devCompilerSets[index] do begin
 
     // General
@@ -222,9 +251,6 @@ begin
     windresName := WindresEdit.Text;
     gprofName := GprofEdit.Text;
   end;
-
-  // Save...
-  devCompilerSets.SaveSet(index);
 
   // Mark unmodified
   cmbCompilerSetComp.Tag := 0;
@@ -297,6 +323,7 @@ begin
     2: fCDirCopy.Assign(lstDIrs.Items);
     3: fCppDirCopy.Assign(lstDirs.Items);
   end;
+  InterfaceChange(nil);
   edEntry.SetFocus;
 end;
 
@@ -321,6 +348,7 @@ begin
     2: fCDirCopy.Assign(lstDIrs.Items);
     3: fCppDirCopy.Assign(lstDirs.Items);
   end;
+  InterfaceChange(nil);
   UpdateButtons;
 end;
 
@@ -479,11 +507,8 @@ begin
   if fOldIndex = cmbCompilerSetComp.ItemIndex then
     Exit; // why the hell is this event firing anyway?
 
-  // Save old if it still exists
-  if (fOldIndex >= 0) and (fOldIndex < devCompilerSets.Count) then
-    if (cmbCompilerSetComp.Tag = 1) and (MessageDlg(Format(Lang[ID_MSG_ASKSAVECLOSE],
-      [cmbCompilerSetComp.Items[fOldIndex]]), mtConfirmation, [mbYes, mbNo], 0) = mrYes) then
-      SaveSet(fOldIndex);
+  if cmbCompilerSetComp.Tag = 1 then
+    SaveSet(fOldIndex);
 
   fOldIndex := cmbCompilerSetComp.ItemIndex;
   CompOptionsFrame1.fCurrentIndex := fOldIndex;
@@ -522,15 +547,7 @@ begin
   if not NewSelectDirectory('', '', Directory) then
     Exit;
 
-  // Add empty compiler set
-  devCompilerSets.AddSet(Directory);
-
-  // Add name to list
-  cmbCompilerSetComp.ItemIndex := cmbCompilerSetComp.Items.Add(devCompilerSets[devCompilerSets.Count - 1].Name);
-  cmbCompilerSetCompChange(nil);
-
-  // Mark modified
-  InterfaceChange(nil);
+  DiscoverCompilers(Directory);
 end;
 
 procedure TCompOptForm.btnDelCompilerSetClick(Sender: TObject);
@@ -545,6 +562,7 @@ begin
 
     // Remove from list
     deleteindex := cmbCompilerSetComp.ItemIndex;
+    fOldIndex := -1;
     devCompilerSets.DeleteSet(deleteindex);
     cmbCompilerSetComp.Items.Delete(deleteindex);
 
@@ -598,50 +616,90 @@ begin
   // Fix bug in VCL (http://qc.embarcadero.com/wc/qcmain.aspx?d=5265)
   CompOptionsFrame1.vle.Strings.Clear;
 
+  if Assigned(fScan) then begin
+    fScan.OnTerminate := nil;
+    fScan.Terminate;
+    fScan := nil;
+  end;
+  if ModalResult <> mrOk then
+    devCompilerSets.LoadSets(False);
+
   // Destroy local copies we can modify
   fBinDirCopy.Free;
   fLibDirCopy.Free;
   fCDirCopy.Free;
   fCppDirCopy.Free;
 
-  Action := caFree;
+  // The caller owns this modal form. A queued Release could run while
+  // the parser processes messages, before the caller's finally block.
+  Action := caHide;
 end;
 
 procedure TCompOptForm.btnFindCompilersClick(Sender: TObject);
-var
-  dlgresult, I: integer;
 begin
-  dlgresult := MessageDlg(
-    Format(Lang[ID_COPT_ADDCOMPILERS], [devDirs.Exec + 'TDM-GCC-64\x86_64-w64-mingw32', devDirs.Exec + 'TDM-GCC-64']), mtConfirmation, [mbYes,
-    mbNo, mbCancel], 0);
+  DiscoverCompilers('');
+end;
 
-  if dlgresult = mrCancel then
+procedure TCompOptForm.DiscoverCompilers(const Directory: string);
+var
+  Scan: TCompilerScan;
+  Bins: TArray<string>;
+begin
+  if Assigned(fScan) then Exit;
+  if cmbCompilerSetComp.Tag = 1 then
+    SaveSet(cmbCompilerSetComp.ItemIndex);
+  for var I := 0 to cmbCompilerSetComp.Items.Count - 1 do
+    devCompilerSets[I].Name := cmbCompilerSetComp.Items[I];
+  Bins := devCompilerSets.CompilerBins(Directory);
+  Scan := TCompilerScan.Create(True);
+  Scan.Bins := Bins;
+  Scan.FreeOnTerminate := True;
+  Scan.OnTerminate := ScanFinished;
+  fScan := Scan;
+  grpCompSet.Enabled := False;
+  MainPages.Enabled := False;
+  btnOk.Enabled := False;
+  Caption := Lang[ID_COPT_SCANNING];
+  Scan.Start;
+end;
+
+procedure TCompOptForm.ScanFinished(Sender: TObject);
+var
+  Scan: TCompilerScan;
+  Before: Integer;
+  Msg: string;
+begin
+  Scan := TCompilerScan(Sender);
+  fScan := nil;
+  grpCompSet.Enabled := True;
+  MainPages.Enabled := devCompilerSets.Count > 0;
+  btnOk.Enabled := True;
+  Caption := Lang[ID_COPT];
+  if Assigned(Scan.FatalException) then begin
+    Application.ShowException(Exception(Scan.FatalException));
     Exit;
-
-  // Dialog asked to clear the current compiler list...
-  if dlgresult = mrYes then
-    devCompilerSets.ClearSets;
-
-  // Find a bunch of compilers
-  devCompilerSets.FindSets;
-
-  // Add names to selection box
-  cmbCompilerSetComp.Clear;
-  for I := 0 to devCompilerSets.Count - 1 do
-    cmbCompilerSetComp.Items.Add(devCompilerSets[i].Name);
-
-  // Set a default selection
-  fOldIndex := -1;
-  if cmbCompilerSetComp.Items.Count > 0 then
-    cmbCompilerSetComp.ItemIndex := 0
-  else
-    cmbCompilerSetComp.ItemIndex := -1;
-
-  // Change event does not happen when changing ItemIndex...
-  cmbCompilerSetCompChange(nil);
-
-  // Save them to disk immediately
-  devCompilerSets.SaveSets; // save the list too
+  end;
+  if Length(Scan.Targets) = 0 then
+    Msg := Lang[ID_COPT_NOTOOLCHAIN]
+  else begin
+    Before := devCompilerSets.Count;
+    devCompilerSets.MergeTargets(Scan.Targets);
+    Msg := Format(Lang[ID_COPT_FOUND], [Length(Scan.Targets), devCompilerSets.Count - Before]);
+    cmbCompilerSetComp.Items.BeginUpdate;
+    try
+      cmbCompilerSetComp.Clear;
+      for var I := 0 to devCompilerSets.Count - 1 do
+        cmbCompilerSetComp.Items.Add(devCompilerSets[I].Name);
+      cmbCompilerSetComp.ItemIndex := devCompilerSets.DefaultSetIndex;
+    finally
+      cmbCompilerSetComp.Items.EndUpdate;
+    end;
+    fOldIndex := -1;
+    cmbCompilerSetCompChange(nil);
+  end;
+  if Scan.Unavailable.Count > 0 then
+    Msg := Msg + sLineBreak + sLineBreak + Lang[ID_COPT_UNAVAILABLE] + sLineBreak + Scan.Unavailable.Text;
+  MessageDlg(Msg, mtInformation, [mbOK], 0);
 end;
 
 procedure TCompOptForm.cmbCompilerSetCompEnter(Sender: TObject);

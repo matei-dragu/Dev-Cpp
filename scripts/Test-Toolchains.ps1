@@ -1,7 +1,7 @@
 #requires -Version 7.0
 <#
 .SYNOPSIS
-Verify installed Windows compiler packages, then build, run and debug each target.
+Verify installed Windows compiler packages, then build, run, debug and profile each target.
 .EXAMPLE
 .\scripts\Test-Toolchains.ps1 -Toolchain w64devkit,winlibs
 .EXAMPLE
@@ -109,6 +109,17 @@ function Test-CompilerTarget([string]$Bin, [string]$Target) {
             throw "GDB did not stop at checkpoint(41) and resume to a clean exit. $log"
         }
         Write-Host "[OK] GDB $bits-bit breakpoint, argument and normal exit."
+
+        # Discovery offers a profiling preset when the -pg link and gprof work.
+        # Verify the complete runtime path independently of the Delphi build.
+        $profileArgs = @("-m$bits", '-static', '-pg', 'probe.cpp', '-o', 'profile.exe')
+        $null = Invoke-TestProgram "$Bin\g++.exe" $profileArgs $work $Bin
+        Test-Probe $work 'profile.exe' $bits "C++ $bits-bit 42"
+        $report = Invoke-TestProgram "$Bin\gprof.exe" @('-p', 'profile.exe', 'gmon.out') $work $Bin
+        if ($report -notmatch '(?m)^Flat profile:') {
+            throw "gprof did not read the $bits-bit profile. $report"
+        }
+        Write-Host "[OK] gprof read $bits-bit profiling data."
     } finally {
         Remove-BuildStage $stage $build
     }
