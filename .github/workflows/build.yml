@@ -14,7 +14,7 @@ jobs:
   windows:
     name: Windows x64
     runs-on: windows-2022
-    timeout-minutes: 35
+    timeout-minutes: 55
     env:
       DEVCPP_BUILD_SHA: ${{ github.sha }}
     defaults:
@@ -91,10 +91,14 @@ jobs:
         id: smoke_helpers
         run: ./scripts/Test-Helpers.ps1 -RuntimeOnly
 
-      - name: Test both NSIS kits, installed compiler, upgrade and removal
+      - name: Test compiler-free and w64devkit installers with and without fonts
         id: installer
-        timeout-minutes: 18
-        run: ./scripts/Test-Installer.ps1 -Variant w64devkit-no-fonts -RunInstaller
+        timeout-minutes: 40
+        run: |
+          # Every invocation also exercises the default compiler-free kit.
+          foreach ($kit in 'no-compiler-fonts', 'w64devkit-no-fonts', 'w64devkit-fonts') {
+            ./scripts/Test-Installer.ps1 -Variant $kit -RunInstaller
+          }
 
       - name: Upload Win32 helpers
         id: upload
@@ -129,7 +133,7 @@ jobs:
             '| Build Win32 C++ helpers | ${{ steps.helpers.outcome }} |'
             '| Validate Win32 executables | ${{ steps.validate_helpers.outcome }} |'
             '| Run Win32 helper smoke tests | ${{ steps.smoke_helpers.outcome }} |'
-            '| Test both NSIS kits, installed compiler, upgrade and removal | ${{ steps.installer.outcome }} |'
+            '| Test compiler-free and w64devkit installers, fonts, upgrade and removal | ${{ steps.installer.outcome }} |'
             '| Upload Win32 helpers | ${{ steps.upload.outcome }} |'
             if ($env:VERSIONS) {
               ''
@@ -145,7 +149,7 @@ jobs:
   toolchains:
     name: ${{ matrix.toolchain }} (x86 and x64)
     runs-on: windows-2022
-    timeout-minutes: 20
+    timeout-minutes: ${{ matrix.toolchain == 'winlibs' && 90 || 20 }}
     strategy:
       fail-fast: false
       matrix:
@@ -181,3 +185,19 @@ jobs:
           $variant = "$env:TOOLCHAIN-no-fonts"
           ./scripts/Stage-Toolchains.ps1 -Variant $variant -Offline
           ./scripts/Test-Toolchains.ps1 -StagedVariant $variant
+
+      - name: Test WinLibs installers with and without fonts
+        if: matrix.toolchain == 'winlibs'
+        timeout-minutes: 70
+        run: |
+          # The developer copy has passed its tests. Reclaim its space before
+          # installing the four packages from the independent verified stage.
+          Import-Module ./scripts/WindowsBuild.psm1
+          $parent = Join-Path $PWD 'build/toolchains'
+          Remove-BuildStage (Join-Path $parent 'winlibs') $parent
+          ./scripts/Install-DistributionDependencies.ps1
+          ./scripts/Install-Toolchains.ps1 -Toolchain w64devkit
+          ./scripts/Build-Helpers.ps1
+          foreach ($kit in 'winlibs-no-fonts', 'winlibs-fonts') {
+            ./scripts/Test-Installer.ps1 -Variant $kit -RunInstaller
+          }

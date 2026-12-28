@@ -71,17 +71,25 @@ To inspect available and planned Windows installer filenames, run
 
     .\scripts\Build-Installer.ps1 -List | Format-Table -Wrap
 
-The default NSIS installer is compiler-free. To build the IDE and Packman
-with the w64devkit installer, run
+The default NSIS installer is no-compiler-no-fonts. Choose no-compiler,
+w64devkit or winlibs with the -fonts or -no-fonts suffix. To build the IDE,
+Packman and an installer, run one of these commands.
 
     .\scripts\Build-All.ps1 -Variant w64devkit-no-fonts
+    .\scripts\Build-All.ps1 -Variant winlibs-fonts
 
 With verified Delphi outputs, package just the installer by running
 
     .\scripts\Build-Installer.ps1 -Variant w64devkit-no-fonts -Offline
+    .\scripts\Build-Installer.ps1 -Variant winlibs-fonts -Offline
 
-The bundled kit requires Windows x64 and installs toolchains\w64devkit
-beside devcpp.exe. The build verifies the extracted files and tests both
+The font variants install Heebo Regular, Source Code Pro Regular and both
+licenses under BundledFonts beside devcpp.exe. BundledFonts.pas loads them
+privately before the IDE reads settings. Windows fonts stay unchanged.
+
+The compiler kits require Windows x64 and install toolchains\w64devkit or
+toolchains\winlibs beside devcpp.exe. WinLibs includes x86 and x64 builds
+for both UCRT and MSVCRT. The build verifies the extracted files and tests both
 x86 and x64 targets without running setup. The other compiler kits and all
 MSI packages remain planned. See the root README for the build matrix,
 upgrade restrictions and redistribution checklist.
@@ -107,8 +115,9 @@ default-runtime.txt file comes from defaultRuntime in toolchains.yaml.
 The IDE prefers MSVCRT on older Windows versions. Saved selections take
 priority. w64devkit and TDM-GCC each provide MSVCRT only.
 
-Each variant has a payload directory and a manifest.json file under
-build\staging\<variant>. Use -Offline to require cached archives. To update
+Each pair of variants shares the payload and manifest.json under
+build\staging\<id>-no-fonts. The Stage column of -List identifies the
+directory. Use -Offline to require cached archives. To update
 from the old layout, run .\scripts\Install-Toolchains.ps1 -All followed by
 .\scripts\Stage-Toolchains.ps1 -All -Offline -Force. On 64-bit Windows,
 test all 12 compiler targets directly from the combined payload.

@@ -3,7 +3,8 @@
 
 !ifdef DEVCPP_PAYLOAD
 !include "installer\ToolchainFiles.nsh"
-!else
+!endif
+!ifndef DEVCPP_VARIANT
 !define DEVCPP_VARIANT "no-compiler-no-fonts"
 !endif
 
@@ -25,11 +26,17 @@ ShowInstDetails show
 AutoCloseWindow false
 SilentInstall normal
 CRCCheck on
+!ifdef DEVCPP_LARGE_PAYLOAD
+; Avoid offsets into a multi-gigabyte uncompressed solid stream.
+SetCompressor /FINAL zlib
+!else
 SetCompressor /SOLID /FINAL lzma
+!endif
 SetDatablockOptimize on
 SetOverwrite try
 XPStyle on
 !include "installer\Toolchains.nsh"
+!include "installer\Fonts.nsh"
 
 InstType "Full";1
 InstType "Minimal";2
@@ -94,6 +101,7 @@ Section "${DEVCPP_NAME} program files (required)" SectionMain
   SectionIn 1 2 3 RO
 
   !insertmacro CheckToolchainDestination
+  !insertmacro CheckFontDestination
   SetOutPath $INSTDIR
 
   !insertmacro RegisterDevCpp
@@ -109,6 +117,7 @@ Section "${DEVCPP_NAME} program files (required)" SectionMain
   File "devcpp.exe.manifest"
   File "copying.txt"
   File "NEWS.txt"
+  !insertmacro InstallBundledFonts
   
   ; Write required paths
   SetOutPath $INSTDIR\Lang
@@ -369,8 +378,14 @@ ShowUninstDetails show
 
 Section "Uninstall"
 
+!ifdef DEVCPP_FONTS
+  !insertmacro CheckFontDestination
+!endif
 !ifdef DEVCPP_PAYLOAD
   !insertmacro UninstallToolchain
+!endif
+!ifdef DEVCPP_FONTS
+  !insertmacro RemoveBundledFonts
 !endif
   !insertmacro UninstallShortcuts
   Delete "$INSTDIR\uninstall.exe"

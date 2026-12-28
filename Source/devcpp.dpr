@@ -29,6 +29,7 @@ uses
   SHFolder,
   Messages,
   System.IOUtils,
+  BundledFonts in 'BundledFonts.pas',
   main in 'main.pas' {MainForm},
   MultiLangSupport in 'MultiLangSupport.pas',
   Version in 'Version.pas',
@@ -153,6 +154,8 @@ begin
     Exit;
   end;}
 
+  // The first access to devData constructs it and chooses the UI font.
+  LoadBundledFonts;
   devData.IsPortable := TPath.GetFileNameWithoutExtension(ParamStr(0)).EndsWith('portable', True)
                         or FindCmdLineSwitch('portable', True)
                         or FindCmdLineSwitch('-portable', True);

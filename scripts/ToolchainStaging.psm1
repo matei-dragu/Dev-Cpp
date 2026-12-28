@@ -89,6 +89,7 @@ function New-PayloadManifest($Release, $Kit, [string]$Root, [switch]$Packaged) {
     # of files, including licenses, runtime DLLs and headers outside bin/.
     $total = 0L
     $files = [Collections.Generic.List[object]]::new($paths.Count)
+    if ($paths.Count -ge 5000) { Write-Host "  Checking $($paths.Count) compiler files in $Root" }
     $sha = [Security.Cryptography.SHA256]::Create()
     try {
         foreach ($relative in $paths) {
@@ -98,6 +99,9 @@ function New-PayloadManifest($Release, $Kit, [string]$Root, [switch]$Packaged) {
                 $files.Add([ordered]@{ path = $relative; size = $stream.Length; sha256 = $hash })
                 $total += $stream.Length
             } finally { $stream.Dispose() }
+            if (($files.Count % 5000) -eq 0) {
+                Write-Host "  Computed SHA-256 for $($files.Count) of $($paths.Count) files"
+            }
         }
     } finally { $sha.Dispose() }
     return [ordered]@{
@@ -181,6 +185,7 @@ function Invoke-ToolchainStaging {
     )
     if ($CheckOnly -and $Force) { throw '-CheckOnly and -Force cannot be used together.' }
     if ($Variant -cnotin $Release.Installers.Keys) { throw "Unknown installer variant '$Variant'." }
+    $Variant = $Release.Installers[$Variant].StageId
     $kit = $Release.Installers[$Variant]
     if ($kit.Id -cne $Variant -or $Variant -cnotmatch '\A[a-z0-9]+(-[a-z0-9]+)*\z') {
         throw "Invalid staging directory for '$Variant'."
@@ -258,6 +263,7 @@ function Invoke-ToolchainStaging {
 
 function Assert-PackagedToolchains($Release, [string]$Variant, [string]$Root, [string]$Build = $buildRoot) {
     if ($Variant -cnotin $Release.Installers.Keys) { throw "Unknown installer variant '$Variant'." }
+    $Variant = $Release.Installers[$Variant].StageId
     $saved = [IO.File]::ReadAllText((Join-Path $Build "staging/$Variant/manifest.json"))
     $manifest = New-PayloadManifest $Release $Release.Installers[$Variant] $Root -Packaged
     $actual = ConvertTo-Json -InputObject $manifest -Depth 8 -Compress

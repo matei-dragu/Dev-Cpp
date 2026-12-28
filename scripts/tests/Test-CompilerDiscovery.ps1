@@ -40,12 +40,15 @@ try {
         }
     }
     $expected | Set-Content -LiteralPath "$fixture\expected.txt" -Encoding ascii
+    $fonts = New-Item -ItemType Directory -Path (Join-Path (Split-Path -Parent $Executable) 'TestFonts')
+    Copy-Item -LiteralPath "$repo\Fonts\Heebo-Regular.ttf","$repo\Fonts\SourceCodePro-Regular.ttf" -Destination $fonts.FullName
     $process = Start-Process -FilePath $Executable -WorkingDirectory $fixture -WindowStyle Hidden -PassThru
     try {
         if (!$process.WaitForExit(180000)) { throw 'Compiler discovery tests timed out.' }
         $result = Get-Content -LiteralPath "$fixture\result.txt" -Raw
         if ($process.ExitCode -or !$result.StartsWith('[OK]')) { throw $result }
         Write-Host $result
+        Write-Host '[OK] IDE font enumeration, missing fonts and repeated private registration.'
     } finally {
         if (!$process.HasExited) { $process.Kill($true); $process.WaitForExit() }
         $process.Dispose()

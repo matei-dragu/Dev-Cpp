@@ -201,6 +201,14 @@ try {
     if ([IO.Directory]::GetFileSystemEntries("$empty/payload").Count -ne 0) {
         throw 'Compiler-free payload must be empty.'
     }
+    $options.Variant = 'winlibs-fonts'
+    $shared = Invoke-ToolchainStaging @options -PassThru
+    if ($shared.variant -cne 'winlibs-no-fonts' -or (Test-Path -LiteralPath "$test/staging/winlibs-fonts")) {
+        throw 'Font variants must share a single compiler stage.'
+    }
+    $options.Variant = 'winlibs-no-fonts'
+    Invoke-ToolchainStaging @options -CheckOnly
+    Assert-PackagedToolchains $release 'winlibs-fonts' "$test/staging/winlibs-no-fonts/payload" $test
     Write-Host '[OK] Unmanaged directory protected and compiler-free payload empty.'
 } finally {
     Remove-BuildStage $test $build

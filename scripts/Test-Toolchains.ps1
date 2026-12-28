@@ -154,6 +154,8 @@ function Assert-TestPayload {
 
 if ($StagedVariant) {
     $release = Get-ReleaseMetadata
+    if ($StagedVariant -cnotin $release.Installers.Keys) { throw "Unknown installer variant '$StagedVariant'." }
+    $StagedVariant = $release.Installers[$StagedVariant].StageId
     $root = if ($InstalledRoot) { (Resolve-Path -LiteralPath $InstalledRoot).ProviderPath }
             else { Join-Path $build "staging/$StagedVariant/payload" }
     Assert-TestPayload
