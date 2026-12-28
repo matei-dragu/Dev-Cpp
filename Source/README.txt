@@ -76,6 +76,24 @@ expands the placeholder after selecting a translation or its English fallback.
 Keep the existing language file encoding, numeric keys and format arguments.
 Preserve historical credits, project URLs and the existing configuration path.
 
+Staging compiler payloads
+-------------------------
+
+Use PowerShell 7 and the local YAML parser to prepare compiler files from
+verified release archives. Run these commands from the repository root.
+
+    .\scripts\Stage-Toolchains.ps1 -List
+    .\scripts\Stage-Toolchains.ps1 -Variant all-compilers-no-fonts
+    .\scripts\Stage-Toolchains.ps1 -Variant all-compilers-no-fonts -CheckOnly
+
+Each variant has a payload directory and a manifest.json file under
+build\staging\<variant>. Use -Offline to require cached archives. On 64-bit
+Windows, test both compiler targets directly from the combined payload.
+
+    .\scripts\Test-Toolchains.ps1 -StagedVariant all-compilers-no-fonts
+
+Staging is independent of the Delphi build and does not create installers.
+
 VCL styles and GetIt
 --------------------
 

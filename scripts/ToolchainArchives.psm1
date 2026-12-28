@@ -174,12 +174,31 @@ function Get-ArchiveReader($Config, [string]$Downloads, [string]$Workspace, [swi
 
 function Expand-CheckedArchive($Reader, $Type, $Archive, $Destination, $Timer) {
     $listing = Invoke-ArchiveCommand $Reader @('l', $Type, '-ba', '-slt', '-sccUTF-8', $Archive) $Timer
-    $entries = [regex]::Matches($listing, '(?m)^Path = ([^\r\n]+)')
+    $entries = [regex]::Matches($listing, '(?m)^Path = ([^\r\n]+)((?:\r?\n[^\r\n]+)*)')
     if (!$entries.Count) { throw "No entries found in $Archive." }
-    # Treat both separators as significant, including when staging on Unix.
+    # Detect collisions before 7-Zip can silently overwrite files on Windows.
+    # Some archives have both Bin/ and bin/ with disjoint contents. TDM also
+    # deliberately overlays separate TAR components in manifest order.
+    $files = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    $dirs = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($entry in $entries) {
-        $name = $entry.Groups[1].Value
-        if ($name -match '(^[/\\]|:|(^|[/\\])\.\.([/\\]|$))') { throw "Unsafe archive path '$name'." }
+        $name = $entry.Groups[1].Value.Replace('\','/')
+        if ($name -match '(^/|[:*?"<>|\x00-\x1f]|[. ](/|$)|//|(^|/)(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\.|/|$))') {
+            throw "Unsafe archive path '$name'."
+        }
+        if ($entry.Groups[2].Value -match '(?m)^(Folder = \+|Attributes = D|Mode = d)') {
+            $null = $dirs.Add($name.TrimEnd('/'))
+        } elseif (!$files.Add($name)) {
+            throw "Duplicate archive file '$name'."
+        }
+        # ZIP archives can omit directory entries. Include implicit parents.
+        while (($slash = $name.LastIndexOf('/')) -gt 0) {
+            $name = $name.Substring(0, $slash)
+            if (!$dirs.Add($name)) { break }
+        }
+    }
+    if ($files.Overlaps($dirs)) {
+        throw "Conflicting file and directory paths in $Archive."
     }
     if ($listing -match '(?m)^(Symbolic Link|Hard Link) = [^\r\n]|^Attributes = .* l[rwx-]') {
         throw "Link entries are not allowed in $Archive."

@@ -6,11 +6,14 @@ Verify installed Windows compiler packages, then build, run, debug and profile e
 .\scripts\Test-Toolchains.ps1 -Toolchain w64devkit,winlibs
 .EXAMPLE
 .\scripts\Test-Toolchains.ps1 -All
+.EXAMPLE
+.\scripts\Test-Toolchains.ps1 -StagedVariant all-compilers-no-fonts
 #>
 [CmdletBinding(DefaultParameterSetName='Selected')]
 param(
     [Parameter(ParameterSetName='Selected')][string[]]$Toolchain = @('w64devkit'),
-    [Parameter(Mandatory, ParameterSetName='All')][switch]$All
+    [Parameter(Mandatory, ParameterSetName='All')][switch]$All,
+    [Parameter(Mandatory, ParameterSetName='Staged')][string]$StagedVariant
 )
 
 Set-StrictMode -Version 3.0
@@ -20,7 +23,7 @@ if (!$IsWindows -or ![Environment]::Is64BitProcess) {
 }
 $repo = Split-Path -Parent $PSScriptRoot
 $build = Join-Path $repo 'build'
-Import-Module "$PSScriptRoot/DistributionYaml.psm1" -Scope Local -Force
+Import-Module "$PSScriptRoot/ToolchainMetadata.psm1" -Scope Local
 Import-Module "$PSScriptRoot/WindowsBuild.psm1" -Scope Local
 
 function Invoke-TestProgram([string]$File, [string[]]$Arguments, [string]$Directory, [string]$Bin) {
@@ -49,6 +52,8 @@ function Invoke-TestProgram([string]$File, [string[]]$Arguments, [string]$Direct
     $start.Environment['PATH'] = [Environment]::SystemDirectory
     if ($Bin) { $start.Environment['PATH'] = "$Bin;$($start.Environment['PATH'])" }
     $start.Environment['LC_ALL'] = 'C'
+    # Embedded Python in GDB must not add cache files to the release payload.
+    $start.Environment['PYTHONDONTWRITEBYTECODE'] = '1'
 
     $process = [Diagnostics.Process]::Start($start)
     try {
@@ -125,9 +130,18 @@ function Test-CompilerTarget([string]$Bin, [string]$Target) {
     }
 }
 
-$config = Read-DistributionYaml -Path "$repo/installer/toolchains.yaml" -Offline
-$enabled = @($config.toolchains.Keys | Where-Object { $config.toolchains[$_].enabled } | Sort-Object)
-if ($All) {
+if ($StagedVariant) {
+    Import-Module "$PSScriptRoot/ReleaseMetadata.psm1" -Scope Local
+    Import-Module "$PSScriptRoot/ToolchainStaging.psm1" -Scope Local
+    $release = Get-ReleaseMetadata
+    Invoke-ToolchainStaging -Release $release -Variant $StagedVariant -CheckOnly
+    $catalog = $release.Installers[$StagedVariant].Toolchains
+    $root = Join-Path $build "staging/$StagedVariant/payload"
+} else {
+    $catalog = (Get-ToolchainMetadata -Offline).toolchains
+}
+$enabled = @($catalog.Keys | Where-Object { $catalog[$_].enabled } | Sort-Object)
+if ($All -or $StagedVariant) {
     $selected = $enabled
 } else {
     $selected = @($Toolchain -split ',' | Sort-Object -Unique)
@@ -140,14 +154,21 @@ foreach ($id in $selected) {
 $passed = 0
 $failures = @()
 foreach ($id in $selected) {
-    & "$PSScriptRoot/Install-Toolchains.ps1" -Toolchain $id -CheckOnly
-    if ($LASTEXITCODE) {
-        $failures += "$id verification"
-        continue
+    if (!$StagedVariant) {
+        & "$PSScriptRoot/Install-Toolchains.ps1" -Toolchain $id -CheckOnly
+        if ($LASTEXITCODE) {
+            $failures += "$id verification"
+            continue
+        }
     }
-    $spec = $config.toolchains[$id]
+    $spec = $catalog[$id]
+    if ($spec.compiler -ne 'gcc') { throw "No compiler probes for '$($spec.compiler)'." }
     foreach ($package in $spec.packages) {
-        $bin = Join-Path $build "toolchains/$id/$($spec.version)/$($package.host)/bin"
+        $bin = if ($StagedVariant) {
+            Join-Path $root "$($package.installDirectory)/bin"
+        } else {
+            Join-Path $build "toolchains/$id/$($spec.version)/$($package.host)/bin"
+        }
         foreach ($target in $package.targets) {
             $label = "$id $($spec.version) host $($package.host) -> $target"
             Write-Host "Testing $label"
@@ -160,6 +181,9 @@ foreach ($id in $selected) {
             }
         }
     }
+}
+if ($StagedVariant) {
+    Invoke-ToolchainStaging -Release $release -Variant $StagedVariant -CheckOnly
 }
 Write-Host "Compiler targets passed: $passed. Failed checks: $($failures.Count)."
 if ($failures.Count) { throw "Failed checks: $($failures -join ', ')" }
