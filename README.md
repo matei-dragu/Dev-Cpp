@@ -121,15 +121,43 @@ PowerShell 7. The first command prepares the local YAML parser.
 .\scripts\Install-DistributionDependencies.ps1
 .\scripts\Sync-ReleaseMetadata.ps1
 .\scripts\Test-ReleaseMetadata.ps1
+.\scripts\Test-ToolchainMetadata.ps1
 ```
 
 Keep the generated Delphi and NSIS defaults with the YAML change so manual
 builds use the same version. Use `Sync-ReleaseMetadata.ps1 -CheckOnly` to
 check them without writing files. CI rejects stale defaults.
 
-The default installer is `Matei-Dev-Cpp-7.0.0-dev-no-compiler-no-fonts-Setup.exe`
-for a local `7.0.0-dev` build. Each NSIS variant has a distinct filename.
-The automated release build currently packages only `no-compiler-no-fonts`.
+### Windows installer variants
+
+Use PowerShell 7 with the local YAML parser to list the Windows kits and
+their filenames. Listing works offline without Delphi, NSIS or compiler
+downloads.
+
+```powershell
+.\scripts\Build-Installer.ps1 -List | Format-Table -Wrap
+```
+
+**Available** means the automated build supports the kit. **Planned** reserves
+its filename for a future build. The only available kit is the compiler-free
+NSIS installer, `Matei-Dev-Cpp-7.0.0-dev-no-compiler-no-fonts-Setup.exe`
+for a local `7.0.0-dev` build. All MSI packages are planned. No MSI tools are
+required. The legacy NSIS scripts remain separate from this list.
+
+[release.yaml](installer/release.yaml) defines a compiler-free variant,
+one for each Windows distribution and a combined `all-compilers-no-fonts`
+variant. Each variant uses a list of toolchain IDs and a fonts flag.
+[toolchains.yaml](installer/toolchains.yaml) supplies the pinned versions,
+host and target architectures, archive hashes and tool names. Changing a
+distribution version updates the individual and combined filenames while
+keeping the variant IDs and installation directories stable.
+
+The combined kit is planned to include w64devkit, WinLibs, MinGW-Builds
+and TDM-GCC. Each distribution gets its own `toolchains/<id>/` directory.
+Distributions with separate host packages use `x86/` and `x64/` subdirectories.
+The compiler family supplies the default executable names, which a distribution
+can override under `tools`. A synthetic Clang test checks the format without
+adding a Clang download or enabling Clang in the IDE.
 
 ### Upgrading from Embarcadero Dev-C++
 

@@ -33,9 +33,47 @@ function Set-InstallerRelease([string]$Root, $Metadata, [switch]$CheckOnly) {
     Set-ReleaseFile "$Root/installer/ReleaseVersion.nsh" $definitions -CheckOnly:$CheckOnly
 }
 
+# NSIS scripts include older manual variants that are independent of the
+# current compiler matrix. Keep testing their own IDs and output names.
+function Get-NsisScripts($Metadata) {
+    $ids = @{}
+    foreach ($script in Get-ChildItem -LiteralPath $repo -File -Filter 'devcpp*.nsi') {
+        $match = @(Select-String -LiteralPath $script.FullName -Pattern '^!define DEVCPP_VARIANT "([a-z0-9.-]+)"\s*$')
+        if ($match.Count -ne 1) { throw "Expected one variant ID in $script." }
+        $id = $match[0].Matches[0].Groups[1].Value
+        if ($ids.ContainsKey($id)) { throw "Duplicate NSIS script ID '$id'." }
+        $ids[$id] = $script.Name
+        [pscustomobject]@{
+            Id = $id
+            Script = $script.Name
+            FileName = "$($Metadata.Slug)-$($Metadata.Version)-$id-Setup.exe"
+        }
+    }
+}
+
+function Get-InstallerOptions($Metadata) {
+    foreach ($variant in $Metadata.Installers.Values) {
+        foreach ($format in $variant.FileNames.Keys) {
+            # Metadata may describe kits before a packaging backend exists.
+            $available = $format -eq 'nsis' -and $variant.Id -eq 'no-compiler-no-fonts' -and
+                !$variant.Fonts -and !$variant.Toolchains.Count
+            [pscustomobject]@{
+                Variant = $variant.Id
+                Format = $format
+                Status = if ($available) { 'Available' } else { 'Planned' }
+                FileName = $variant.FileNames[$format]
+            }
+        }
+    }
+}
+
 function Get-InstallerLayout($Metadata) {
+    $id = $Metadata.DefaultInstaller.Id
+    $selected = Get-InstallerOptions $Metadata | Where-Object { $_.Variant -eq $id -and $_.Format -eq 'nsis' }
+    if ($selected.Status -ne 'Available') { throw "Packaging '$id' is planned only." }
     [pscustomobject]@{
-        Script = $Metadata.DefaultInstaller.Script
+        Script = 'devcppnocompilerNoFonts.nsi'
+        FileName = $selected.FileName
         Metadata = $Metadata
         Includes = 'installer\Uninstall.nsh', 'installer\Release.nsh', 'installer\Shortcuts.nsh'
         Assets = 'Lang', 'Templates', 'Help', 'Icons', 'AStyle'
@@ -72,11 +110,11 @@ function Invoke-InstallerCompiler([string]$Stage, $Layout, [string]$Compiler) {
     & $Compiler /V2 (Join-Path $Stage $Layout.Script) | Out-Host
     if ($LASTEXITCODE -ne 0) { throw "NSIS compilation failed with exit code $LASTEXITCODE." }
     $metadata = $Layout.Metadata
-    $package = Get-Item -LiteralPath (Join-Path $Stage $metadata.DefaultInstaller.FileName)
+    $package = Get-Item -LiteralPath (Join-Path $Stage $Layout.FileName)
     if (!$package.Length) { throw "Empty installer $package." }
     Assert-ReleaseBinary $package.FullName $metadata.Name $metadata.FileVersion $metadata.Version
     Write-Host "[OK] $($package.Name) version $($metadata.Version)"
     return $package.FullName
 }
 
-Export-ModuleMember -Function Remove-BuildStage, Set-InstallerRelease, Get-InstallerLayout, Copy-InstallerInputs, Get-InstallerPayload, Invoke-InstallerCompiler
+Export-ModuleMember -Function Remove-BuildStage, Set-InstallerRelease, Get-NsisScripts, Get-InstallerOptions, Get-InstallerLayout, Copy-InstallerInputs, Get-InstallerPayload, Invoke-InstallerCompiler

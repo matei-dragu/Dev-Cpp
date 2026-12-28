@@ -3,6 +3,8 @@ Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 Import-Module "$PSScriptRoot/DistributionYaml.psm1" -Scope Local
 
+Import-Module "$PSScriptRoot/ToolchainMetadata.psm1" -Scope Local
+
 function Assert-ReleaseFields($Mapping, [string]$Section, [string[]]$Keys) {
     if ($Mapping -isnot [Collections.IDictionary] -or $Mapping.Count -ne $Keys.Count -or
         @($Mapping.Keys | Where-Object { $_ -cnotin $Keys }).Count) {
@@ -18,16 +20,84 @@ function Assert-ReleaseVersion($Version, [string]$Field) {
     }
 }
 
+function Get-InstallerVariants($Settings, $Catalog, [string]$Prefix) {
+    Assert-ReleaseFields $Settings 'installers' @('default', 'formats', 'variants')
+    $extensions = @{ nsis = 'exe'; msi = 'msi' }
+    if ($Settings.formats -isnot [Collections.IList] -or 'nsis' -cnotin $Settings.formats -or
+        $Settings.variants -isnot [Collections.IDictionary] -or !$Settings.variants.Count) {
+        throw 'Invalid installer formats or variants.'
+    }
+    $formats = [ordered]@{}
+    foreach ($format in $Settings.formats) {
+        if ($format -isnot [string] -or $format -cnotin $extensions.Keys -or $formats.Contains($format)) {
+            throw "Unknown or duplicate installer format '$format'."
+        }
+        $formats[$format] = $extensions[$format]
+    }
+
+    $variants = [ordered]@{}
+    $names = @{}
+    foreach ($id in ($Settings.variants.Keys | Sort-Object)) {
+        if ($id -isnot [string] -or $id -cnotmatch '\A[a-z0-9]+(-[a-z0-9]+)*\z') {
+            throw "Invalid installer ID '$id'."
+        }
+        $variant = $Settings.variants[$id]
+        Assert-ReleaseFields $variant "installers.variants.$id" @('toolchains', 'fonts')
+        if ($variant.fonts -isnot [bool] -or $variant.toolchains -isnot [Collections.IList]) {
+            throw "Invalid fonts or toolchains for '$id'."
+        }
+
+        $members = [ordered]@{}
+        foreach ($key in $variant.toolchains) {
+            if ($key -isnot [string] -or $key -cnotin $Catalog.Keys -or !$Catalog[$key].enabled) {
+                throw "Unknown or disabled toolchain '$key' in '$id'."
+            }
+            if ($members.Contains($key)) { throw "Duplicate toolchain '$key' in '$id'." }
+            $spec = $Catalog[$key]
+            if ($spec.hostOS -cne 'windows') { throw "Expected a Windows host for '$key' in '$id'." }
+            $members[$key] = $spec
+        }
+
+        # A distribution update changes the output name but keeps the variant ID
+        # and the IDE's toolchains/<id> directory stable.
+        $tags = foreach ($key in ($members.Keys | Sort-Object)) { "$key-$($members[$key].version)" }
+        $bundle = if (!$members.Count) { 'no-compiler' }
+                  elseif ($members.Count -eq 1) { $tags }
+                  else { 'all-compilers-' + ($tags -join '-') }
+        $fonts = if ($variant.fonts) { 'fonts' } else { 'no-fonts' }
+        $files = [ordered]@{}
+        foreach ($format in $formats.Keys) {
+            $file = "$Prefix-$bundle-$fonts-Setup.$($formats[$format])"
+            if ($file.Length -gt 248) { throw "Installer name too long for '$id' and its checksum." }
+            if ($names.ContainsKey($file)) { throw "Duplicate installer filename '$file'." }
+            $names[$file] = $id
+            $files[$format] = $file
+        }
+        $variants[$id] = [pscustomobject]@{
+            Id = $id
+            Fonts = $variant.fonts
+            Toolchains = $members
+            FileNames = $files
+            FileName = $files.nsis
+        }
+    }
+    if ($Settings.default -isnot [string] -or $Settings.default -cnotin $variants.Keys) {
+        throw 'Unknown installers.default.'
+    }
+    return $variants
+}
+
 function Get-ReleaseMetadata {
     [CmdletBinding()]
     param(
         [string]$Path = "$PSScriptRoot/../installer/release.yaml",
-        [string]$Commit = $env:DEVCPP_BUILD_SHA
+        [string]$Commit = $env:DEVCPP_BUILD_SHA,
+        [string]$ToolchainsPath = "$PSScriptRoot/../installer/toolchains.yaml"
     )
 
     $config = Read-DistributionYaml -Path $Path -Offline
     Assert-ReleaseFields $config 'release.yaml' @('schemaVersion', 'product', 'components', 'installers')
-    if ($config.schemaVersion -isnot [int] -or $config.schemaVersion -ne 1) { throw 'Unsupported release schemaVersion.' }
+    if ($config.schemaVersion -isnot [int] -or $config.schemaVersion -ne 2) { throw 'Unsupported release schemaVersion.' }
     $product = $config.product
     $productFields = @('name', 'slug', 'version', 'channel', 'revision')
     if ($product -is [Collections.IDictionary] -and $product.Contains('windowTitle')) {
@@ -36,7 +106,6 @@ function Get-ReleaseMetadata {
     Assert-ReleaseFields $product 'product' $productFields
     Assert-ReleaseFields $config.components 'components' @('packman')
     Assert-ReleaseFields $config.components.packman 'components.packman' @('version')
-    Assert-ReleaseFields $config.installers 'installers' @('default')
     # Names are used literally in Pascal, Windows resources and NSIS.
     foreach ($key in 'name', 'windowTitle') {
         if ($product.Contains($key) -and ($product[$key] -isnot [string] -or
@@ -76,25 +145,8 @@ function Get-ReleaseMetadata {
         $version += "-$channel.$revision"
     }
 
-    # Only the no-compiler, no-fonts payload is currently staged by Build-Installer.
-    $variants = [ordered]@{
-        'no-compiler-no-fonts' = 'devcppnocompilerNoFonts.nsi'
-        'no-compiler-fonts' = 'devcppnocompiler.nsi'
-        'tdmgcc-9.2-no-fonts' = 'devcpptdmgcc64NoFonts.nsi'
-        'tdmgcc-9.2-fonts' = 'devcpptdmgcc64.nsi'
-        'mingw64-legacy' = 'devcppmingw64.nsi'
-    }
-    if ($config.installers.default -isnot [string] -or $config.installers.default -cne 'no-compiler-no-fonts') {
-        throw 'Unsupported installers.default. Only no-compiler-no-fonts is automated.'
-    }
-    $installers = [ordered]@{}
-    foreach ($id in $variants.Keys) {
-        $installers[$id] = [pscustomobject]@{
-            Id = $id
-            Script = $variants[$id]
-            FileName = "$($product.slug)-$version-$id-Setup.exe"
-        }
-    }
+    $catalog = Get-ToolchainMetadata -Path $ToolchainsPath -Offline
+    $installers = Get-InstallerVariants $config.installers $catalog.toolchains "$($product.slug)-$version"
     [pscustomobject]@{
         Name = $product.name
         Slug = $product.slug

@@ -2,23 +2,35 @@
 <#
 .SYNOPSIS
 Verify the Win32 applications, build and test the helpers, and package the no-compiler, no-fonts installer.
+.PARAMETER List
+List available and planned Windows installer outputs using only local YAML metadata.
 .PARAMETER CheckOnly
 Validate existing inputs without compiling, downloading, or writing files.
 .PARAMETER Offline
 Use the cached, pinned archive reader for installer verification.
 #>
-[CmdletBinding()]
-param([switch]$CheckOnly, [switch]$Offline)
+[CmdletBinding(DefaultParameterSetName='Build')]
+param(
+    [Parameter(ParameterSetName='List', Mandatory)][switch]$List,
+    [Parameter(ParameterSetName='Build')][switch]$CheckOnly,
+    [switch]$Offline
+)
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
+Import-Module "$PSScriptRoot/ReleaseMetadata.psm1" -Scope Local
+Import-Module "$PSScriptRoot/WindowsBuild.psm1" -Scope Local -Force
+$metadata = Get-ReleaseMetadata
+if ($List) {
+    Get-InstallerOptions $metadata
+    return
+}
 if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw 'Use 64-bit PowerShell 7 on Windows.' }
 $repo = Split-Path -Parent $PSScriptRoot
 $build = Join-Path $repo 'build'
 $output = Join-Path $build 'installers'
 & "$PSScriptRoot\Install-DistributionDependencies.ps1" -CheckOnly
 if ($LASTEXITCODE) { throw 'Run scripts\Install-DistributionDependencies.ps1 first.' }
-Import-Module "$PSScriptRoot\WindowsBuild.psm1" -Scope Local -Force
 Import-Module "$PSScriptRoot\DelphiBuild.psm1" -Scope Local -Force
 Import-Module "$PSScriptRoot\DistributionYaml.psm1" -Scope Local -Force
 Import-Module "$PSScriptRoot\ToolchainArchives.psm1" -Scope Local -Force
@@ -27,8 +39,6 @@ $tools = Read-DistributionYaml -Path "$repo\installer\toolchains.yaml" -Offline
 $distribution = Read-DistributionYaml -Path "$repo\installer\dependencies.yaml" -Offline
 $nsis = $distribution.dependencies.nsis
 $compiler = Join-Path $build "dependencies\nsis\$($nsis.version)\$($nsis.executable)"
-Import-Module "$PSScriptRoot\ReleaseMetadata.psm1" -Scope Local
-$metadata = Get-ReleaseMetadata
 $layout = Get-InstallerLayout $metadata
 $applications = Get-ApplicationRelease $metadata
 foreach ($file in @($layout.Script) + $layout.Includes + $layout.Files) {

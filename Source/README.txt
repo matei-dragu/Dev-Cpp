@@ -53,6 +53,7 @@ in PowerShell 7.
 
     .\scripts\Sync-ReleaseMetadata.ps1
     .\scripts\Test-ReleaseMetadata.ps1
+    .\scripts\Test-ToolchainMetadata.ps1
 
 Source\Release.inc supplies the application captions. DevCppVersion.rc
 and Tools\Packman\PackmanVersion.rc store the Windows versions separately
@@ -60,6 +61,15 @@ from Delphi's automatic version fields. Leave the automatic fields disabled
 so a display version such as 7.0.0-dev can use numeric file version 7.0.0.0.
 The sync command also updates installer\ReleaseVersion.nsh for manual NSIS
 builds. Normal builds generate these files in their isolated copies.
+
+To inspect available and planned Windows installer filenames, run
+
+    .\scripts\Build-Installer.ps1 -List | Format-Table -Wrap
+
+The current build produces the compiler-free NSIS installer. The individual
+and combined compiler kits and all MSI packages are planned. Listing them
+uses installer\release.yaml and installer\toolchains.yaml with the local
+YAML parser. It requires no MSI tools. See the root README for the matrix.
 
 Use <PRODUCT_NAME> in translated interface strings. MultiLangSupport.pas
 expands the placeholder after selecting a translation or its English fallback.
