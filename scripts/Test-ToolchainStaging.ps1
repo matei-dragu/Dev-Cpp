@@ -56,22 +56,34 @@ try {
     foreach ($id in $plan.installers.variants[$combined].toolchains) {
         $spec = $config.toolchains[$id]
         $null = [IO.Directory]::CreateDirectory((Join-Path $cache $id))
-        foreach ($pkg in $spec.packages) {
-            $pkg['root'] = 'kit'
-            $pkg['format'] = 'zip'
-            $pkg['url'] = "https://example.invalid/$($pkg.host).zip"
-            $pkg['requiredFiles'] = @('include/windows.h')
-            $tools = $config.compilerFamilies[$spec.compiler].tools.Clone()
-            if ($spec.Contains('tools')) {
-                foreach ($role in $spec.tools.Keys) { $tools[$role] = $spec.tools[$role] }
+        $groups = @{ '' = $spec }
+        if ($spec.Contains('runtimes')) {
+            $groups = $spec.runtimes
+            $expected["toolchains/$id/default-runtime.txt"] = $spec.defaultRuntime
+        }
+        foreach ($runtime in $groups.Keys) {
+            foreach ($pkg in $groups[$runtime].packages) {
+                $archiveName = if ($runtime) { "$runtime-$($pkg.host)" } else { $pkg.host }
+                $pkg['root'] = 'kit'
+                $pkg['format'] = 'zip'
+                $pkg['url'] = "https://example.invalid/$archiveName.zip"
+                $pkg['requiredFiles'] = @('include/windows.h')
+                $tools = $config.compilerFamilies[$spec.compiler].tools.Clone()
+                if ($spec.Contains('tools')) {
+                    foreach ($role in $spec.tools.Keys) { $tools[$role] = $spec.tools[$role] }
+                }
+                $names = @($tools.Values | Sort-Object -Unique | ForEach-Object { "bin/$_.exe" })
+                $names += 'include/windows.h', 'COPYING', 'lib/runtime.dll'
+                $names += 'share/Bin/one.exe', 'share/bin/two.exe'
+                $prefix = "toolchains/$id"
+                if ($runtime) {
+                    $prefix += "/$runtime"
+                    $names += "lib/$runtime.txt"
+                }
+                if ($groups[$runtime].packages.Count -gt 1) { $prefix += "/$($pkg.host)" }
+                foreach ($name in $names) { $expected["$prefix/$name"] = "kit/$name" }
+                $pkg['sha256'] = New-Archive "$cache/$id/$archiveName.zip" ($names | ForEach-Object { "kit/$_" })
             }
-            $names = @($tools.Values | Sort-Object -Unique | ForEach-Object { "bin/$_.exe" })
-            $names += 'include/windows.h', 'COPYING', 'lib/runtime.dll'
-            $names += 'share/Bin/one.exe', 'share/bin/two.exe'
-            $prefix = "toolchains/$id"
-            if ($spec.packages.Count -gt 1) { $prefix += "/$($pkg.host)" }
-            foreach ($name in $names) { $expected["$prefix/$name"] = "kit/$name" }
-            $pkg['sha256'] = New-Archive "$cache/$id/$($pkg.host).zip" ($names | ForEach-Object { "kit/$_" })
         }
     }
     $config | ConvertTo-Json -Depth 12 | Set-Content -LiteralPath "$test/tools.yaml" -Encoding utf8
@@ -90,6 +102,12 @@ try {
         !$expected.Contains('toolchains/test-clang/bin/clang++.exe') -or $original.Contains($test)) {
         throw 'Incorrect inventory totals, tool names or host-specific paths.'
     }
+    foreach ($id in 'winlibs', 'mingw-builds') {
+        $packages = @($inventory.packages | Where-Object toolchain -EQ $id)
+        if ($packages.Count -ne 4 -or @($packages.runtime | Sort-Object -Unique).Count -ne 2) {
+            throw "Incorrect runtime inventory for $id."
+        }
+    }
     foreach ($file in $inventory.files) {
         $path = Join-Path "$stage/payload" $file.path
         if (!$expected.Contains($file.path) -or [IO.File]::ReadAllText($path) -cne $expected[$file.path] -or
@@ -102,6 +120,10 @@ try {
     if ($original -cne [IO.File]::ReadAllText($record)) { throw 'Non-deterministic manifest.' }
     Write-Host '[OK] Repeatable combined stage, split hosts, licenses, runtime files and Clang fixture.'
 
+    $marker = Join-Path $stage 'payload/toolchains/winlibs/default-runtime.txt'
+    [IO.File]::WriteAllText($marker, 'msvcrt')
+    Assert-Rejected { Invoke-ToolchainStaging @options -CheckOnly } 'Incorrect default runtime'
+    [IO.File]::WriteAllText($marker, 'ucrt')
     $license = Join-Path $stage 'payload/toolchains/test-clang/COPYING'
     $extra = Join-Path $stage 'payload/unexpected.dll'
     [IO.File]::WriteAllText($extra, 'extra')

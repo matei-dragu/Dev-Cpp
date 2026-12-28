@@ -9,7 +9,7 @@ program devcpp;
 
 uses
   FastMM5, System.SysUtils, System.IOUtils, System.Classes, System.StrUtils,
-  devCFG, Version, CppPreprocessor;
+  devCFG, Version, CppPreprocessor, CompilerDiscovery;
 
 procedure Check(Condition: Boolean; const Text: string);
 begin
@@ -43,7 +43,8 @@ procedure TestDiscovery;
 var
   Problems, Expected, Names: TStringList;
   Selected, Width: Integer;
-  Bin, EnvPath: string;
+  Bin, EnvPath, Key, SavedBin: string;
+  Target: TCompilerTarget;
   Item: TdevCompilerSet;
 begin
   Problems := TStringList.Create;
@@ -92,16 +93,32 @@ begin
 
     // Exercise customizations, a manually added set and an old, untagged
     // installation. Check the indices as well as the selected default.
-    Selected := 1;
-    if Selected = devCompilerSets.DefaultSetIndex then Selected := 2;
+    Selected := -1;
+    for var I := 0 to devCompilerSets.Count - 1 do
+      if StartsStr('WinLibs GCC UCRT ', devCompilerSets[I].Name) and
+         EndsStr('64-bit Release', devCompilerSets[I].Name) then Selected := I;
+    Check(Selected > 0, 'Missing UCRT profile');
     devCompilerSets.DefaultSetIndex := Selected;
+    SavedBin := devCompilerSets[Selected].BinDir[0];
+    devCompilerSets[Selected].Name := 'Saved UCRT project';
+    devCompilerSets[Selected].CDir.Add(ExtractFileDir(SavedBin) + '\include');
+    devCompilerSets[Selected].CDir.Add('C:\custom headers');
     Item.Name := 'My custom name';
     Item.LinkOpts := '-static -s';
     Item.SetOption('-g3', 1);
     devCompilerSets.AddSet.Name := 'Manual = private';
     devCompilerSets.SaveSets;
     devData.Write('CompilerSets_0', 'DiscoveryID', '');
+    // Simulate an INI written before the runtime directory existed.
+    Key := 'CompilerSets_' + IntToStr(Selected);
+    for var Field in TArray<string>.Create('DiscoveryID', 'Bins', 'C') do
+      devData.Write(Key, Field, ReplaceText(devData.ReadS(Key, Field), '\ucrt\', '\'));
     devCompilerSets.LoadSets(False);
+    Check((devCompilerSets.DefaultSetIndex = Selected) and
+      (devCompilerSets[Selected].Name = 'Saved UCRT project') and
+      SameFileName(devCompilerSets[Selected].BinDir[0], SavedBin), 'Lost previous UCRT selection');
+    Check(SameFileName(devCompilerSets[Selected].CDir[0], ExtractFileDir(SavedBin) + '\include') and
+      (devCompilerSets[Selected].CDir[1] = 'C:\custom headers'), 'UCRT include path migration');
     for var I := 0 to devCompilerSets.Count - 1 do
       Names.Add(devCompilerSets[I].Name);
     Check(devCompilerSets.FindSets('', Problems) = (Names.Count - 1) div 3, 'Rescan ' + Problems.Text);
@@ -124,6 +141,21 @@ begin
     devCompilerSets.DeleteSet(0);
     devCompilerSets.LoadSets(False); // Cancel in Compiler Options
     Check((devCompilerSets.Count = Names.Count) and (devCompilerSets[0].Name = Names[0]), 'Cancel lost a profile');
+    devCompilerSets.ClearSets;
+    Problems.Clear;
+    Check(devCompilerSets.FindSets('toolchains\winlibs', Problems) = 4, 'Split runtime scan ' + Problems.Text);
+    Check(Assigned(devCompilerSets.DefaultSet) and
+      ContainsStr(devCompilerSets.DefaultSet.Name, ' UCRT '), 'Modern Windows runtime preference');
+    devCompilerSets.ClearSets;
+    System.IOUtils.TFile.WriteAllText('toolchains\winlibs\default-runtime.txt', 'msvcrt', TEncoding.ASCII);
+    Check(devCompilerSets.FindSets('toolchains\winlibs', Problems) = 4, 'Overridden runtime scan');
+    Check(Assigned(devCompilerSets.DefaultSet) and
+      ContainsStr(devCompilerSets.DefaultSet.Name, ' MSVCRT '), 'Ignored distribution preference');
+    Target.DefaultRuntime := 'ucrt';
+    Target.Runtime := 'MSVCRT';
+    Check(Target.PrefersRuntime(False) and not Target.PrefersRuntime(True), 'Legacy preference');
+    Target.Runtime := 'UCRT';
+    Check(not Target.PrefersRuntime(False) and Target.PrefersRuntime(True), 'Modern preference');
     Check(GetEnvironmentVariable('PATH') = EnvPath, 'PATH changed');
     System.IOUtils.TFile.WriteAllText('result.txt', Format('[OK] %d profiles, defaults, INI round trip, rescans and failures',
       [Names.Count - 1]));

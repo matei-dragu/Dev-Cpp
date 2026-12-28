@@ -32,10 +32,25 @@ foreach ($id in $matrix) {
     }
     foreach ($pkg in $kit.Toolchains[$id].packages) {
         $expected = "toolchains/$id"
+        $local = $pkg.host
+        if ($spec.Contains('runtimes')) {
+            $expected += "/$($pkg.runtime)"
+            $local = "$($pkg.runtime)/$local"
+        }
         if ($spec.packages.Count -gt 1) { $expected += "/$($pkg.host)" }
-        if ($pkg.installDirectory -cne $expected) { throw "Invalid install layout for '$id'." }
+        if ($pkg.localDirectory -cne $local -or $pkg.installDirectory -cne $expected) { throw "Invalid install layout for '$id'." }
     }
 }
+foreach ($id in 'winlibs','mingw-builds') {
+    $spec = $combined.Toolchains[$id]
+    $variants = @($spec.packages | ForEach-Object { "$($_.runtime)/$($_.host)/$($_.targets -join ',')" })
+    if ($spec.defaultRuntime -cne 'ucrt' -or
+        (Compare-Object @('ucrt/x86/x86','ucrt/x64/x64','msvcrt/x86/x86','msvcrt/x64/x64') $variants) -or
+        @($spec.packages.sha256 | Sort-Object -Unique).Count -ne 4) {
+        throw "Expected distinct x86 and x64 packages for both runtimes in '$id'."
+    }
+}
+Write-Host '[OK] WinLibs and MinGW-Builds include UCRT and MSVCRT for both architectures.'
 $options = @(Get-InstallerOptions $release)
 $available = @($options | Where-Object Status -EQ 'Available')
 if ($available.Count -ne 1 -or $available[0].Variant -cne 'no-compiler-no-fonts' -or
@@ -116,8 +131,15 @@ try {
     Assert-Rejected { $plan.installers.variants['w64devkit-no-fonts'].toolchains = @('unknown') } 'Unknown or disabled'
     Assert-Rejected { $plan.installers.variants['other'] = $plan.installers.variants['w64devkit-no-fonts'] } 'Duplicate installer filename'
     Assert-Rejected { $plan.installers.variants['other'] = @{toolchains = @('winlibs','winlibs'); fonts = $false} } 'Duplicate toolchain'
-    Assert-Rejected { $config.toolchains.winlibs.packages[1].host = 'x86' } 'duplicate package'
-    Assert-Rejected { $config.toolchains.winlibs.packages[0].targets = @('x86','x64') } 'target mapping'
+    Assert-Rejected { $config.toolchains.winlibs.runtimes.ucrt.packages[1].host = 'x86' } 'duplicate package'
+    Assert-Rejected { $config.toolchains.winlibs.runtimes.msvcrt.packages[0].targets = @('x86','x64') } 'target mapping'
+    Assert-Rejected { $config.toolchains.winlibs.defaultRuntime = 'unknown' } 'Invalid runtime'
+    Assert-Rejected { $config.toolchains.winlibs.runtimes['../bad'] = @{} } 'Invalid runtime'
+    Assert-Rejected { $config.toolchains.winlibs.runtimes.ucrt.packages = @() } 'Missing packages'
+    Assert-Rejected {
+        $config.toolchains.winlibs.runtimes.ucrt.packages = @($config.toolchains.winlibs.runtimes.ucrt.packages[0])
+    } 'Inconsistent runtime architectures'
+    Assert-Rejected { $config.toolchains.winlibs['packages'] = @() } 'Invalid runtime'
     Assert-Rejected { $config.toolchains.w64devkit.packages[0].targets = @('x86','bad') } 'Invalid target'
     Assert-Rejected { $config.toolchains.w64devkit.compilerVersion = '' } 'Invalid toolchain'
     Assert-Rejected { $config.toolchains.w64devkit.compiler = 'missing' } 'Unknown compiler family'

@@ -166,10 +166,14 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Install pinned compiler
+      - name: Install all pinned runtimes for the distribution
         run: ./scripts/Install-Toolchains.ps1 -Toolchain $env:TOOLCHAIN
 
-      - name: Verify compiler and test x86 and x64 targets
+      - name: Check installed runtimes with Windows PowerShell 5.1
+        shell: powershell
+        run: ./scripts/Install-Toolchains.ps1 -Toolchain $env:TOOLCHAIN -CheckOnly
+
+      - name: Verify linked runtimes and test x86 and x64 targets
         run: ./scripts/Test-Toolchains.ps1 -Toolchain $env:TOOLCHAIN
 
       - name: Stage and test the compiler payload

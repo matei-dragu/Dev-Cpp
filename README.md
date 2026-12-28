@@ -12,12 +12,10 @@ Keystone Features:
  - C++17/C++20 (partial) support.
  - Unicode support.
  - Parallel Compilation support.
- - Windows 7/8/10 support.
 
 Main Features include:
 
-- TDM-GCC 9.2.0 32/64bit
-- Support GCC-based compilers
+- [GCC-based toolchains](#installing-compiler-toolchains) for x86 and x64
 - Integrated debugging (using GDB)
 - GPROF profiling
 - Project Manager
@@ -38,11 +36,22 @@ Main Features include:
 - Find and replace facilities
 - CVS support
 
-Supported Operating System:
+## Windows compatibility
 
-- Windows 7
-- Windows 8.1
-- Windows 10
+We build Matei Dev-Cpp 7.x on **Windows 11 x64**. The IDE and Packman are
+32-bit Windows applications. We test [x86 and x64 compiler targets](#testing-compiler-toolchains)
+on a 64-bit host.
+
+| Desktop Windows version | 7.x verification |
+| --- | --- |
+| Windows 11 x64 | Local release build, installer package verification and compiler tests |
+| Windows 10 | Listed as a [Delphi 13 target](https://docwiki.embarcadero.com/RADStudio/Florence/en/Supported_Target_Platforms). Runtime testing is pending. |
+| Windows 7, 8 and 8.1 | Runtime compatibility is unverified. Some [debuggers require newer Windows APIs](#toolchains-on-older-windows-versions). |
+
+[GitHub Actions](.github/workflows/build.yml) tests the helpers, toolchains
+and installer on Windows Server 2022. The installer tests use a test program in
+place of both Delphi applications. See [Source/README.txt](Source/README.txt)
+for the steps to test the actual applications on older Windows versions.
 
 ## Building from source
 
@@ -152,9 +161,22 @@ host and target architectures, archive hashes and tool names. Changing a
 distribution version updates the individual and combined filenames while
 keeping the variant IDs and installation directories stable.
 
-The combined kit is planned to include w64devkit, WinLibs, MinGW-Builds
-and TDM-GCC. Each distribution gets its own `toolchains/<id>/` directory.
-Distributions with separate host packages use `x86/` and `x64/` subdirectories.
+The combined payload includes all six runtime variants. The WinLibs and
+MinGW-Builds payloads each include both runtimes. Packaging these payloads
+as installers is planned.
+
+| Distribution | C runtimes | Targets per runtime |
+| --- | --- | --- |
+| w64devkit | MSVCRT | x86, x64 |
+| WinLibs | UCRT, MSVCRT | x86, x64 |
+| MinGW-Builds | UCRT, MSVCRT | x86, x64 |
+| TDM-GCC | MSVCRT | x86, x64 |
+
+Each distribution has its own `toolchains/<id>/` directory. WinLibs and
+MinGW-Builds use `<runtime>/<host>/` subdirectories such as `ucrt/x64/`.
+The `defaultRuntime` field in [toolchains.yaml](installer/toolchains.yaml)
+sets the value of `default-runtime.txt` in each dual-runtime distribution.
+
 The compiler family supplies the default executable names, which a distribution
 can override under `tools`. A synthetic Clang test checks the format without
 adding a Clang download or enabling Clang in the IDE.
@@ -242,11 +264,18 @@ Run the following commands from the repository root.
 ./scripts/Install-Toolchains.ps1 -All -CheckOnly
 ```
 
-[toolchains.yaml](installer/toolchains.yaml) pins w64devkit, WinLibs, MinGW-Builds and TDM-GCC.
-The installer checks SHA-256 before extraction and stages each distribution under
-`build/toolchains/<id>/<version>/<host>/`. The host identifies the architecture of the
-compiler executable. Both w64devkit and TDM-GCC can target x86 and x64 from one installation.
-WinLibs and MinGW-Builds have a separate installation for each architecture.
+The installer checks each pinned archive's SHA-256 before extraction.
+Under `build/toolchains/<id>/<version>/`, w64devkit and TDM-GCC use one
+`<host>/` folder for both targets. WinLibs and MinGW-Builds install both
+runtimes by default, each with separate x86 and x64 hosts. For example,
+`winlibs/<version>/ucrt/x64/bin/` and `winlibs/<version>/msvcrt/x64/bin/`
+contain independent compilers. The host is the architecture of the compiler
+executable.
+
+When upgrading from the previous layout, run `./scripts/Install-Toolchains.ps1 -All`
+once to refresh the managed installations and their verification records.
+External build scripts that use the old WinLibs or MinGW-Builds paths need
+the additional `ucrt/` directory before the host.
 
 Use `-Offline` to reuse the YAML parser and archives cached under `build/`. Add `-Force` to
 reinstall an existing version. The installer replaces a managed version only after checking
@@ -291,11 +320,14 @@ Each new stage extracts the verified archives under `build/downloads/`, includin
 license files, into a temporary directory. The script publishes the complete
 `build/staging/<variant>/` directory only after checking every package. Its
 `payload/` directory mirrors the installation layout. The compiler-free payload
-is empty. With the current pins, allow about 4.8 GB for the combined payload or
-9.6 GB for all variants, plus room for downloads and temporary files.
+is empty. With the current pins, allow about 8.32 GB for the combined payload or
+16.65 GB for all variants, plus room for downloads and temporary files.
 
-The adjacent `manifest.json` records the product version, package versions, hosts,
-targets, source URLs and archive hashes, plus the relative path, size and SHA-256
+To replace older stages after installing all toolchains, run
+`./scripts/Stage-Toolchains.ps1 -All -Offline -Force` once.
+
+The adjacent `manifest.json` records the product version, package versions, runtimes,
+hosts, targets, source URLs and archive hashes, plus the relative path, size and SHA-256
 of each payload file. Rerunning the command verifies an existing stage against
 that inventory and the current metadata. `-CheckOnly` requires an existing stage
 and never downloads or writes files. Use `-Force` to rebuild a managed stage
@@ -331,10 +363,18 @@ C, C++, resources and linking for each advertised target.
 
 The IDE adds Release profiles for working targets, Debug profiles when GDB
 is available and Profiling profiles when gprof and the `-pg` link work.
-On a fresh 64-bit Windows installation it prefers w64devkit 64-bit Release.
-Rescans keep existing profile positions, custom names, settings and the selected
-default. This preserves the numeric compiler references in existing `.dev`
-projects. Click **OK** to save or **Cancel** to discard the changes.
+On a fresh 64-bit Windows installation the IDE prefers w64devkit 64-bit Release.
+For WinLibs and MinGW-Builds, the profile name includes UCRT or MSVCRT.
+The IDE prefers UCRT on Windows 10 and later and MSVCRT on older Windows
+versions when both are available. This preference applies only when choosing
+a new default.
+
+Saved profiles from the previous managed layout reconnect to UCRT when the
+old binary folder is gone. Rescans preserve profile positions, custom names,
+settings and the selected default. This keeps numeric compiler references in
+existing `.dev` projects intact. Click **OK** to save or **Cancel** to discard
+the changes. When switching runtimes, rebuild project objects and static
+libraries with the selected runtime.
 
 ### Testing compiler toolchains
 
@@ -353,6 +393,9 @@ require no Delphi installation.
 
 The test defaults to w64devkit. Use `-Toolchain w64devkit,winlibs` to select
 multiple distributions. Each must pass `-CheckOnly` before its tools run.
+`-All` tests 12 combinations of distribution, runtime and target architecture.
+For each combination, `objdump` checks the C and C++ executables' imported
+DLLs against the expected runtime.
 For each target in [toolchains.yaml](installer/toolchains.yaml), the script
 builds a [sample project](scripts/tests/toolchain) with GNU Make, GCC, G++
 and windres. It checks the executable architecture, runs both programs with
@@ -378,6 +421,20 @@ The test uses a temporary Delphi build, an isolated INI file and local
 directory junctions. It checks the generated profiles against the manifest,
 including installation paths with spaces, saved defaults and repeat scans.
 It leaves the release executables and your IDE configuration alone.
+
+### Toolchains on older Windows versions
+
+Test compilation and debugging separately. The [pinned toolchains](installer/toolchains.yaml)
+have different runtime dependencies.
+
+- [w64devkit x64](https://github.com/skeeto/w64devkit/blob/v2.12.1/README.md)
+  lists Windows 7 as its minimum. Some tools need Windows 10 or later for Unicode paths.
+- The UCRT variants of WinLibs and MinGW-Builds require the [Universal C Runtime](https://learn.microsoft.com/en-us/cpp/windows/universal-crt-deployment).
+  On older systems, check that the runtime is installed or try the MSVCRT profiles.
+- TDM-GCC's debugger loads a Python library that imports [`PathCchCombineEx`](https://learn.microsoft.com/en-us/windows/win32/api/pathcch/nf-pathcch-pathcchcombineex),
+  available since Windows 8.
+- Both MinGW-Builds variants load a Python library in GDB that imports [`PssCaptureSnapshot`](https://learn.microsoft.com/en-us/windows/win32/api/processsnapshot/nf-processsnapshot-psscapturesnapshot),
+  available since Windows 8.1.
 
 ### Building the Windows helpers
 

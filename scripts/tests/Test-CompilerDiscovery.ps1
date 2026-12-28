@@ -2,23 +2,29 @@
 param([Parameter(Mandatory)][string]$Executable, [Parameter(Mandatory)][string]$Work)
 
 $ErrorActionPreference = 'Stop'
-Import-Module "$PSScriptRoot/../DistributionYaml.psm1" -Scope Local
+Import-Module "$PSScriptRoot/../ToolchainMetadata.psm1" -Scope Local
 $repo = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
-$config = Read-DistributionYaml -Path "$repo/installer/toolchains.yaml" -Offline
+$config = Get-ToolchainMetadata -Offline
 $fixture = (New-Item -ItemType Directory -Path "$Work\test app").FullName
 $links = @()
 try {
     $expected = foreach ($id in $config.toolchains.Keys) {
         $spec = $config.toolchains[$id]
         if (!$spec.enabled) { continue }
+        $installed = "$repo\build\toolchains\$id\$($spec.version)"
+        # Exercise staged, versioned and legacy layouts in a path with spaces.
+        $base = "toolchains\$id"
+        if ($id -eq 'mingw-builds') { $base += "\$($spec.version)" }
+        if ($spec.Contains('runtimes')) {
+            $null = [IO.Directory]::CreateDirectory("$fixture\$base")
+            Copy-Item -LiteralPath "$installed\default-runtime.txt" -Destination "$fixture\$base"
+        }
         foreach ($package in $spec.packages) {
-            $target = "$repo\build\toolchains\$id\$($spec.version)\$($package.host)"
-            # Exercise single-root, split-host, versioned and legacy layouts.
+            $target = Join-Path $installed $package.localDirectory
             $location = switch ($id) {
                 'tdm-gcc' { 'TDM-GCC-64' }
-                'w64devkit' { "toolchains\$id" }
-                'winlibs' { "toolchains\$id\$($package.host)" }
-                default { "toolchains\$id\$($spec.version)\$($package.host)" }
+                'mingw-builds' { Join-Path $base $package.localDirectory }
+                default { $package.installDirectory }
             }
             $link = Join-Path $fixture $location
             $null = [IO.Directory]::CreateDirectory((Split-Path -Parent $link))
@@ -26,6 +32,7 @@ try {
             foreach ($arch in $package.targets) {
                 $bits = if ($arch -eq 'x86') { 32 } else { 64 }
                 $label = if ($spec.name -like '*GCC') { $spec.name } else { "$($spec.name) GCC" }
+                if ($spec.Contains('runtimes')) { $label += ' ' + $package.runtime.ToUpperInvariant() }
                 foreach ($mode in 'Release', 'Debug', 'Profiling') {
                     "$label $($spec.compilerVersion) $bits-bit $mode"
                 }
