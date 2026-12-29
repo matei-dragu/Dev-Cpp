@@ -7,16 +7,20 @@ No downloads or live installation. Reports go to build/benchmarks/nsis/.
 .PARAMETER Variant
 Available NSIS kit IDs. Defaults to the two compiler bundles without fonts.
 .PARAMETER Iterations
-Number of measured builds per kit, including the first build.
+Number of measured builds per kit and compression mode, including the first build.
 .PARAMETER FastPackaging
 Use the existing pull request packaging policy, including its size fallback.
 By default the benchmark uses release compression.
+.PARAMETER Compare
+Compare eligible compression settings against each kit's release mode.
+Writes separate reports in build/benchmarks/nsis/comparison/.
 #>
-[CmdletBinding()]
+[CmdletBinding(DefaultParameterSetName = 'Policy')]
 param(
     [ValidateNotNullOrEmpty()][string[]]$Variant = @('w64devkit-no-fonts', 'winlibs-no-fonts'),
     [ValidateRange('Positive')][int]$Iterations = 3,
-    [switch]$FastPackaging
+    [Parameter(ParameterSetName = 'Policy')][switch]$FastPackaging,
+    [Parameter(ParameterSetName = 'Comparison', Mandatory)][switch]$Compare
 )
 
 Set-StrictMode -Version 3.0
@@ -82,6 +86,44 @@ function Measure-Compiler([string]$Stage, [string[]]$Arguments) {
     }
 }
 
+function Get-ComparisonModes([string]$Id, [long]$ToolchainBytes, [long]$OtherBytes) {
+    # Run the unchanged release policy first. Never label a fallback as a measurement.
+    $baseline = Get-InstallerCompression $ToolchainBytes $OtherBytes
+    $releaseModes[$Id] = $baseline
+    $fast = Get-InstallerCompression $ToolchainBytes $OtherBytes -FastPackaging
+    $baseline
+    foreach ($mode in $profiles.Keys) {
+        if ($mode -eq $baseline) { continue }
+        if ($mode -like 'solid-*' -and $baseline -ne 'solid-lzma') {
+            $reason = 'Compiler bundle exceeds the NSIS solid stream budget.'
+        } elseif ($mode -eq 'store' -and $fast -ne 'store') {
+            $reason = 'Combined inputs exceed the NSIS uncompressed payload budget.'
+        } else {
+            $mode
+            continue
+        }
+        $skipped.Add([pscustomobject]@{ Variant = $Id; Mode = $mode; Reason = $reason })
+        Write-Host "[SKIP] $Id with $mode. $reason"
+    }
+}
+
+function New-ComparisonScript([string]$Stage, [string]$Source, [string]$Mode) {
+    # Only change compression directives in a disposable copy. Preserve all other
+    # bytes, including the original encoding, and keep the compiler's payload flags.
+    $encoding = [Text.Encoding]::GetEncoding(28591)
+    $script = [IO.File]::ReadAllText($Source, $encoding)
+    $compressor = [regex]'(?m)^SetCompressor /(?:SOLID /)?FINAL (?:zlib|lzma)(?=\r?$)'
+    $optimize = [regex]'(?m)^SetDatablockOptimize on(?=\r?$)'
+    if ($compressor.Matches($script).Count -ne 3 -or $optimize.Matches($script).Count -ne 1) {
+        throw 'Unexpected NSIS compression directives. Review the benchmark profiles.'
+    }
+    $script = $compressor.Replace($script, $profiles[$Mode])
+    if ($Mode -eq 'zlib-no-dedup') { $script = $optimize.Replace($script, 'SetDatablockOptimize off') }
+    $copy = Join-Path $Stage "benchmark-$Mode.nsi"
+    [IO.File]::WriteAllText($copy, $script, $encoding)
+    return $copy
+}
+
 function Measure-InstallerKit($Layout, [string]$Stage, [string]$Reader) {
     $kit = $Layout.Kit
     $manifest = $null
@@ -93,6 +135,7 @@ function Measure-InstallerKit($Layout, [string]$Stage, [string]$Reader) {
         $files = $manifest.fileCount
     }
     # All iterations use the same probe binaries, asset hashes and compiler manifest.
+    $toolchainBytes = $bytes
     New-InstallerTestInputs $Stage $Layout $bin
     $hashes = @{}
     foreach ($path in Get-InstallerPayload $Stage $Layout) {
@@ -103,46 +146,54 @@ function Measure-InstallerKit($Layout, [string]$Stage, [string]$Reader) {
     $files += $hashes.Count
     $setup = Join-Path $Stage $Layout.FileName
     $extracted = Join-Path $Stage 'Extracted kit'
-    for ($i = 1; $i -le $Iterations; $i++) {
-        # Recheck the files covered by NSIS wildcards before every compile.
-        $plan = Get-InstallerCompilerPlan $Stage $Layout $manifest -FastPackaging:$FastPackaging
-        Write-Host "[$i/$Iterations] $($kit.Id) with $($plan.Mode), $files input files."
-        $compilation = Measure-Compiler $Stage $plan.Arguments
-        $size = (Get-Item -LiteralPath $setup).Length
-        if (!$size) { throw "Empty installer $setup." }
-        Assert-ReleaseBinary $setup $release.Name $release.FileVersion $release.Version
-        Write-Host "  NSIS finished in $([math]::Round($compilation.Seconds, 3))s. Extracting $size bytes."
-
-        $timer = [Diagnostics.Stopwatch]::StartNew()
-        & $Reader x -tNsis -y -bso0 "-o$extracted" -- $setup | Out-Host
-        $timer.Stop()
-        if ($LASTEXITCODE) { throw "7-Zip extraction failed with exit code $LASTEXITCODE." }
-        Write-Host "  Extraction finished in $([math]::Round($timer.Elapsed.TotalSeconds, 3))s. Verifying SHA-256 hashes."
-
-        foreach ($path in $hashes.Keys) {
-            if ((Get-FileHash -LiteralPath (Join-Path $extracted $path) -Algorithm SHA256).Hash -cne $hashes[$path]) {
-                throw "Extracted file differs from its input: $path."
+    $modes = if ($Compare) { Get-ComparisonModes $kit.Id $toolchainBytes ($bytes - $toolchainBytes) }
+             else { Get-InstallerCompression $toolchainBytes ($bytes - $toolchainBytes) -FastPackaging:$FastPackaging }
+    foreach ($mode in $modes) {
+        for ($i = 1; $i -le $Iterations; $i++) {
+            # Recheck the files covered by NSIS wildcards before every compile.
+            $plan = Get-InstallerCompilerPlan $Stage $Layout $manifest -FastPackaging:($FastPackaging -or $mode -eq 'store')
+            if ($plan.Mode -ne $mode) {
+                if (!$Compare -or $mode -eq 'store') { throw "Unexpected fallback from $mode to $($plan.Mode)." }
+                $plan.Arguments[-1] = New-ComparisonScript $Stage $plan.Arguments[-1] $mode
             }
-        }
-        if (!(Get-Item -LiteralPath "$extracted/uninstall.exe").Length) { throw 'Empty uninstaller.' }
-        if (!$kit.Fonts -and (Test-Path -LiteralPath "$extracted/BundledFonts")) { throw 'Unexpected private fonts.' }
-        if ($manifest) { Assert-PackagedToolchains $release $kit.Id $extracted }
-        elseif (Test-Path -LiteralPath "$extracted/toolchains") { throw 'Unexpected compiler payload.' }
+            Write-Host "[$i/$Iterations] $($kit.Id) with $mode, $files input files."
+            $compilation = Measure-Compiler $Stage $plan.Arguments
+            $size = (Get-Item -LiteralPath $setup).Length
+            if (!$size) { throw "Empty installer $setup." }
+            Assert-ReleaseBinary $setup $release.Name $release.FileVersion $release.Version
+            Write-Host "  NSIS finished in $([math]::Round($compilation.Seconds, 3))s. Extracting $size bytes."
 
-        Remove-BuildStage $extracted $Stage
-        [IO.File]::Delete($setup)
-        Write-Host "[OK] Verified $files files and the uninstaller."
-        [pscustomobject]@{
-            Variant = $kit.Id
-            Mode = $plan.Mode
-            Iteration = $i
-            VerifiedFiles = $files
-            InputBytes = $bytes
-            InstallerBytes = $size
-            SizePercent = [math]::Round(100.0 * $size / $bytes, 3)
-            CompileSeconds = [math]::Round($compilation.Seconds, 3)
-            ExtractSeconds = [math]::Round($timer.Elapsed.TotalSeconds, 3)
-            PeakWorkingSetBytes = $compilation.PeakBytes
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            & $Reader x -tNsis -y -bso0 "-o$extracted" -- $setup | Out-Host
+            $timer.Stop()
+            if ($LASTEXITCODE) { throw "7-Zip extraction failed with exit code $LASTEXITCODE." }
+            Write-Host "  Extraction finished in $([math]::Round($timer.Elapsed.TotalSeconds, 3))s. Verifying SHA-256 hashes."
+
+            foreach ($path in $hashes.Keys) {
+                if ((Get-FileHash -LiteralPath (Join-Path $extracted $path) -Algorithm SHA256).Hash -cne $hashes[$path]) {
+                    throw "Extracted file differs from its input: $path."
+                }
+            }
+            if (!(Get-Item -LiteralPath "$extracted/uninstall.exe").Length) { throw 'Empty uninstaller.' }
+            if (!$kit.Fonts -and (Test-Path -LiteralPath "$extracted/BundledFonts")) { throw 'Unexpected private fonts.' }
+            if ($manifest) { Assert-PackagedToolchains $release $kit.Id $extracted }
+            elseif (Test-Path -LiteralPath "$extracted/toolchains") { throw 'Unexpected compiler payload.' }
+
+            Remove-BuildStage $extracted $Stage
+            [IO.File]::Delete($setup)
+            Write-Host "[OK] Verified $files files and the uninstaller."
+            [pscustomobject]@{
+                Variant = $kit.Id
+                Mode = $mode
+                Iteration = $i
+                VerifiedFiles = $files
+                InputBytes = $bytes
+                InstallerBytes = $size
+                SizePercent = [math]::Round(100.0 * $size / $bytes, 3)
+                CompileSeconds = [math]::Round($compilation.Seconds, 3)
+                ExtractSeconds = [math]::Round($timer.Elapsed.TotalSeconds, 3)
+                PeakWorkingSetBytes = $compilation.PeakBytes
+            }
         }
     }
 }
@@ -154,11 +205,11 @@ function Get-Median([double[]]$Values) {
     return ($Values[$middle - 1] + $Values[$middle]) / 2
 }
 
-function Write-BenchmarkReports([object[]]$Samples) {
-    $medians = @(foreach ($group in $Samples | Group-Object Variant) {
+function Write-BenchmarkReports([object[]]$Samples, [switch]$Partial) {
+    $medians = @(foreach ($group in $Samples | Group-Object Variant, Mode) {
         $rows = $group.Group
         [pscustomobject]@{
-            Variant = $group.Name
+            Variant = $rows[0].Variant
             Mode = $rows[0].Mode
             CompileSeconds = Get-Median $rows.CompileSeconds
             ExtractSeconds = Get-Median $rows.ExtractSeconds
@@ -179,10 +230,22 @@ function Write-BenchmarkReports([object[]]$Samples) {
         Samples = $Samples
         Medians = $medians
     }
+    if ($Compare) {
+        $report.Complete = !$Partial
+        $report.Skipped = $skipped
+        foreach ($row in $medians) {
+            $baseline = $medians | Where-Object { $_.Variant -eq $row.Variant -and $_.Mode -eq $releaseModes[$row.Variant] }
+            $row | Add-Member ReleaseMode $baseline.Mode
+            $row | Add-Member SizeChangePercent ([math]::Round(100 * ($row.InstallerBytes / $baseline.InstallerBytes - 1), 2))
+            $row | Add-Member CompileChangePercent ([math]::Round(100 * ($row.CompileSeconds / $baseline.CompileSeconds - 1), 2))
+        }
+    }
     $summary = @(
         '# NSIS installer benchmark'
         ''
-        "NSIS $($nsis.version), 7-Zip $($tools.sevenZip.version). Each median uses $Iterations verified sample$(if ($Iterations -ne 1) { 's' }) per kit."
+        "NSIS $($nsis.version), 7-Zip $($tools.sevenZip.version)."
+        if ($Partial) { 'Comparison in progress. Only verified samples are shown.' }
+        else { "Each median uses $Iterations verified sample$(if ($Iterations -ne 1) { 's' }) per kit and mode." }
         'Size is the installer as a percentage of uncompressed input bytes. Peak is the compiler working set.'
         ''
         '| Kit | Mode | Compile (s) | Extract (s) | Peak (MiB) | Installer (MiB) | Size (%) |'
@@ -192,25 +255,59 @@ function Write-BenchmarkReports([object[]]$Samples) {
             $sizeMiB = [math]::Round($row.InstallerBytes / 1MB, 2)
             "| $($row.Variant) | $($row.Mode) | $($row.CompileSeconds) | $($row.ExtractSeconds) | $peakMiB | $sizeMiB | $($row.SizePercent) |"
         }
+        if ($Compare) {
+            ''
+            '## Changes from release compression'
+            ''
+            '| Kit | Mode | Release mode | Compile time (%) | Installer size (%) |'
+            '| --- | --- | --- | ---: | ---: |'
+            foreach ($row in $medians) {
+                "| $($row.Variant) | $($row.Mode) | $($row.ReleaseMode) | $($row.CompileChangePercent) | $($row.SizeChangePercent) |"
+            }
+            if ($skipped.Count) {
+                ''
+                '## Skipped configurations'
+                ''
+                foreach ($skip in $skipped) { "- $($skip.Variant) / $($skip.Mode). $($skip.Reason)" }
+            }
+        }
     )
     $output = Join-Path $build 'benchmarks/nsis'
+    if ($Compare) { $output = Join-Path $output 'comparison' }
     $null = [IO.Directory]::CreateDirectory($output)
     $report | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "$output/results.json" -Encoding utf8
     $Samples | Export-Csv -LiteralPath "$output/results.csv" -NoTypeInformation -Encoding utf8
     $summary | Set-Content -LiteralPath "$output/summary.md" -Encoding utf8
+    if ($Partial) { return }
     $medians | Format-Table -AutoSize
     Write-Host "[OK] Benchmark reports in $output"
 }
 
+$profiles = [ordered]@{
+    'store' = $null # Always use the existing fast packaging policy.
+    'zlib' = 'SetCompressor /FINAL zlib'
+    'zlib-no-dedup' = 'SetCompressor /FINAL zlib'
+    'solid-zlib' = 'SetCompressor /SOLID /FINAL zlib'
+    'lzma' = 'SetCompressor /FINAL lzma'
+    'solid-lzma' = 'SetCompressor /SOLID /FINAL lzma'
+    'solid-lzma-1m' = "SetCompressor /SOLID /FINAL lzma`r`nSetCompressorDictSize 1"
+    'solid-lzma-4m' = "SetCompressor /SOLID /FINAL lzma`r`nSetCompressorDictSize 4"
+}
+$releaseModes = @{}
+$skipped = [Collections.Generic.List[object]]::new()
+$samples = [Collections.Generic.List[object]]::new()
 $started = [DateTime]::UtcNow.ToString('o')
 $work = Join-Path $build ('.nsis-benchmark-' + [IO.Path]::GetRandomFileName())
 $null = New-Item -ItemType Directory -Path $work
 try {
     $reader = Get-ArchiveReader $tools.sevenZip "$build/downloads" $work -Offline
-    $samples = foreach ($layout in $layouts) {
+    foreach ($layout in $layouts) {
         $stage = Join-Path $work $layout.Kit.Id
         $null = New-Item -ItemType Directory -Path $stage
-        Measure-InstallerKit $layout $stage $reader
+        Measure-InstallerKit $layout $stage $reader | ForEach-Object {
+            $samples.Add($_)
+            if ($Compare) { Write-BenchmarkReports $samples -Partial }
+        }
     }
     Write-BenchmarkReports $samples
 } finally {
