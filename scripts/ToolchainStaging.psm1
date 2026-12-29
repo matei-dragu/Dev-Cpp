@@ -92,35 +92,62 @@ function New-PayloadManifest($Release, $Kit, [string]$Root, [switch]$Packaged) {
         }
     )
 
-    # Hash streams directly. A full combined kit contains tens of thousands
-    # of files, including licenses, runtime DLLs and headers outside bin/.
-    $total = 0L
-    $files = [Collections.Generic.List[object]]::new($paths.Count)
-    if ($paths.Count -ge 5000) { Write-Host "  Checking $($paths.Count) compiler files in $Root" }
-    $sha = [Security.Cryptography.SHA256]::Create()
-    try {
-        foreach ($relative in $paths) {
-            $stream = [IO.File]::OpenRead([IO.Path]::Combine($Root, $relative))
-            try {
-                $hash = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '').ToLowerInvariant()
-                $files.Add([ordered]@{ path = $relative; size = $stream.Length; sha256 = $hash })
-                $total += $stream.Length
-            } finally { $stream.Dispose() }
-            if (($files.Count % 5000) -eq 0) {
-                Write-Host "  Computed SHA-256 for $($files.Count) of $($paths.Count) files"
-            }
-        }
-    } finally { $sha.Dispose() }
+    $inventory = Get-PayloadInventory $Root $paths
     return [ordered]@{
         schemaVersion = 2
         product = $Release.Name
         version = $Release.Version
         variant = $Kit.Id
         packages = $packages
-        fileCount = $files.Count
-        totalBytes = $total
-        files = $files.ToArray()
+        fileCount = $inventory.Files.Count
+        totalBytes = $inventory.TotalBytes
+        files = $inventory.Files
     }
+}
+
+function Get-PayloadInventory([string]$Root, $Paths, [ValidateRange('Positive')][int]$BatchSize = 500) {
+    # Give each batch disjoint slots in the sorted inventory. Workers only read
+    # the validated list, and completion order cannot change the manifest.
+    $files = [object[]]::new($Paths.Count)
+    $starts = @(for ($i = 0; $i -lt $Paths.Count; $i += $BatchSize) { $i })
+    # One worker per ten batches limits contention on smaller extracted kits.
+    $limit = [math]::Min(4, [Environment]::ProcessorCount)
+    $workers = [math]::Clamp([int][math]::Ceiling($starts.Count / 10), 1, $limit)
+    $total = 0L
+    $checked = 0
+    $nextReport = 5000
+    if ($Paths.Count -ge $nextReport) { Write-Host "  Checking $($Paths.Count) compiler files in $Root" }
+    $starts | ForEach-Object -ThrottleLimit $workers -Parallel {
+        Set-StrictMode -Version 3.0
+        $ErrorActionPreference = 'Stop'
+        $names = $using:Paths
+        $records = $using:files
+        $first = $_
+        $end = [math]::Min($first + $using:BatchSize, $names.Count)
+        $bytes = 0L
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try {
+            for ($i = $first; $i -lt $end; $i++) {
+                $relative = $names[$i]
+                $stream = [IO.File]::OpenRead([IO.Path]::Combine($using:Root, $relative))
+                try {
+                    $hash = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '').ToLowerInvariant()
+                    $records[$i] = [ordered]@{ path = $relative; size = $stream.Length; sha256 = $hash }
+                    $bytes += $stream.Length
+                } finally { $stream.Dispose() }
+            }
+        } finally { $sha.Dispose() }
+        [pscustomobject]@{ Files = $end - $first; Bytes = $bytes }
+    } | ForEach-Object {
+        $total += $_.Bytes
+        $checked += $_.Files
+        if ($checked -ge $nextReport) {
+            Write-Host "  Computed SHA-256 for $checked of $($Paths.Count) files"
+            $nextReport += 5000
+        }
+    }
+    if ($checked -ne $Paths.Count) { throw "Incomplete SHA-256 inventory in $Root." }
+    return @{ Files = $files; TotalBytes = $total }
 }
 
 function Move-StageDirectory([string]$From, [string]$To) {

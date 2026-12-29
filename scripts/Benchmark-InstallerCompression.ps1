@@ -1,7 +1,7 @@
 #requires -Version 7.0
 <#
 .SYNOPSIS
-Measure local NSIS compilation and extraction using the Windows installer test inputs.
+Measure local NSIS compilation, extraction, verification and cleanup with installer test inputs.
 Requires built Win32 helpers, staged compiler bundles and the cached 7-Zip reader.
 No downloads or live installation. Reports go to build/benchmarks/nsis/.
 .PARAMETER Variant
@@ -130,7 +130,11 @@ function Measure-InstallerKit($Layout, [string]$Stage, [string]$Reader) {
     $bytes = 0L
     $files = 0
     if ($kit.Toolchains.Count) {
+        $stageCheck = [Diagnostics.Stopwatch]::StartNew()
         $manifest = Invoke-ToolchainStaging -Release $release -Variant $kit.Id -CheckOnly -PassThru
+        $stageCheck.Stop()
+        $stageCheckSeconds[$kit.Id] = [math]::Round($stageCheck.Elapsed.TotalSeconds, 3)
+        Write-Host "  Initial stage verification took $($stageCheckSeconds[$kit.Id])s."
         $bytes = $manifest.totalBytes
         $files = $manifest.fileCount
     }
@@ -150,25 +154,30 @@ function Measure-InstallerKit($Layout, [string]$Stage, [string]$Reader) {
              else { Get-InstallerCompression $toolchainBytes ($bytes - $toolchainBytes) -FastPackaging:$FastPackaging }
     foreach ($mode in $modes) {
         for ($i = 1; $i -le $Iterations; $i++) {
+            $iteration = [Diagnostics.Stopwatch]::StartNew()
             # Recheck the files covered by NSIS wildcards before every compile.
             $plan = Get-InstallerCompilerPlan $Stage $Layout $manifest -FastPackaging:($FastPackaging -or $mode -eq 'store')
             if ($plan.Mode -ne $mode) {
                 if (!$Compare -or $mode -eq 'store') { throw "Unexpected fallback from $mode to $($plan.Mode)." }
                 $plan.Arguments[-1] = New-ComparisonScript $Stage $plan.Arguments[-1] $mode
             }
+            $planSeconds = [math]::Round($iteration.Elapsed.TotalSeconds, 3)
             Write-Host "[$i/$Iterations] $($kit.Id) with $mode, $files input files."
             $compilation = Measure-Compiler $Stage $plan.Arguments
+            $binaryCheck = [Diagnostics.Stopwatch]::StartNew()
             $size = (Get-Item -LiteralPath $setup).Length
             if (!$size) { throw "Empty installer $setup." }
             Assert-ReleaseBinary $setup $release.Name $release.FileVersion $release.Version
+            $binaryCheck.Stop()
             Write-Host "  NSIS finished in $([math]::Round($compilation.Seconds, 3))s. Extracting $size bytes."
 
-            $timer = [Diagnostics.Stopwatch]::StartNew()
+            $extraction = [Diagnostics.Stopwatch]::StartNew()
             & $Reader x -tNsis -y -bso0 "-o$extracted" -- $setup | Out-Host
-            $timer.Stop()
+            $extraction.Stop()
             if ($LASTEXITCODE) { throw "7-Zip extraction failed with exit code $LASTEXITCODE." }
-            Write-Host "  Extraction finished in $([math]::Round($timer.Elapsed.TotalSeconds, 3))s. Verifying SHA-256 hashes."
+            Write-Host "  Extraction finished in $([math]::Round($extraction.Elapsed.TotalSeconds, 3))s. Verifying SHA-256 hashes."
 
+            $verification = [Diagnostics.Stopwatch]::StartNew()
             foreach ($path in $hashes.Keys) {
                 if ((Get-FileHash -LiteralPath (Join-Path $extracted $path) -Algorithm SHA256).Hash -cne $hashes[$path]) {
                     throw "Extracted file differs from its input: $path."
@@ -178,10 +187,16 @@ function Measure-InstallerKit($Layout, [string]$Stage, [string]$Reader) {
             if (!$kit.Fonts -and (Test-Path -LiteralPath "$extracted/BundledFonts")) { throw 'Unexpected private fonts.' }
             if ($manifest) { Assert-PackagedToolchains $release $kit.Id $extracted }
             elseif (Test-Path -LiteralPath "$extracted/toolchains") { throw 'Unexpected compiler payload.' }
+            $verification.Stop()
 
+            $cleanup = [Diagnostics.Stopwatch]::StartNew()
             Remove-BuildStage $extracted $Stage
             [IO.File]::Delete($setup)
-            Write-Host "[OK] Verified $files files and the uninstaller."
+            $cleanup.Stop()
+            $iteration.Stop()
+            $verifySeconds = [math]::Round($verification.Elapsed.TotalSeconds, 3)
+            $cleanupSeconds = [math]::Round($cleanup.Elapsed.TotalSeconds, 3)
+            Write-Host "[OK] Verified $files files and the uninstaller in ${verifySeconds}s. Cleanup took ${cleanupSeconds}s."
             [pscustomobject]@{
                 Variant = $kit.Id
                 Mode = $mode
@@ -190,8 +205,13 @@ function Measure-InstallerKit($Layout, [string]$Stage, [string]$Reader) {
                 InputBytes = $bytes
                 InstallerBytes = $size
                 SizePercent = [math]::Round(100.0 * $size / $bytes, 3)
+                PlanSeconds = $planSeconds
                 CompileSeconds = [math]::Round($compilation.Seconds, 3)
-                ExtractSeconds = [math]::Round($timer.Elapsed.TotalSeconds, 3)
+                BinaryCheckSeconds = [math]::Round($binaryCheck.Elapsed.TotalSeconds, 3)
+                ExtractSeconds = [math]::Round($extraction.Elapsed.TotalSeconds, 3)
+                VerifySeconds = $verifySeconds
+                CleanupSeconds = $cleanupSeconds
+                IterationSeconds = [math]::Round($iteration.Elapsed.TotalSeconds, 3)
                 PeakWorkingSetBytes = $compilation.PeakBytes
             }
         }
@@ -211,8 +231,13 @@ function Write-BenchmarkReports([object[]]$Samples, [switch]$Partial) {
         [pscustomobject]@{
             Variant = $rows[0].Variant
             Mode = $rows[0].Mode
+            PlanSeconds = Get-Median $rows.PlanSeconds
             CompileSeconds = Get-Median $rows.CompileSeconds
+            BinaryCheckSeconds = Get-Median $rows.BinaryCheckSeconds
             ExtractSeconds = Get-Median $rows.ExtractSeconds
+            VerifySeconds = Get-Median $rows.VerifySeconds
+            CleanupSeconds = Get-Median $rows.CleanupSeconds
+            IterationSeconds = Get-Median $rows.IterationSeconds
             PeakWorkingSetBytes = Get-Median $rows.PeakWorkingSetBytes
             InstallerBytes = Get-Median $rows.InstallerBytes
             SizePercent = Get-Median $rows.SizePercent
@@ -227,6 +252,7 @@ function Write-BenchmarkReports([object[]]$Samples, [switch]$Partial) {
         OS = $PSVersionTable.OS
         FastPackaging = $FastPackaging.IsPresent
         Iterations = $Iterations
+        StageCheckSeconds = $stageCheckSeconds
         Samples = $Samples
         Medians = $medians
     }
@@ -255,6 +281,19 @@ function Write-BenchmarkReports([object[]]$Samples, [switch]$Partial) {
             $sizeMiB = [math]::Round($row.InstallerBytes / 1MB, 2)
             "| $($row.Variant) | $($row.Mode) | $($row.CompileSeconds) | $($row.ExtractSeconds) | $peakMiB | $sizeMiB | $($row.SizePercent) |"
         }
+        ''
+        '## Local timings in seconds'
+        ''
+        'Each iteration includes compilation and extraction. Initial stage checks and test input preparation run once per kit and are excluded.'
+        foreach ($kit in $stageCheckSeconds.Keys) {
+            "- Initial stage verification for $kit took $($stageCheckSeconds[$kit])s."
+        }
+        ''
+        '| Kit | Mode | Plan | Compile | Check installer | Extract | Verify files | Cleanup | Iteration |'
+        '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |'
+        foreach ($row in $medians) {
+            "| $($row.Variant) | $($row.Mode) | $($row.PlanSeconds) | $($row.CompileSeconds) | $($row.BinaryCheckSeconds) | $($row.ExtractSeconds) | $($row.VerifySeconds) | $($row.CleanupSeconds) | $($row.IterationSeconds) |"
+        }
         if ($Compare) {
             ''
             '## Changes from release compression'
@@ -279,7 +318,7 @@ function Write-BenchmarkReports([object[]]$Samples, [switch]$Partial) {
     $Samples | Export-Csv -LiteralPath "$output/results.csv" -NoTypeInformation -Encoding utf8
     $summary | Set-Content -LiteralPath "$output/summary.md" -Encoding utf8
     if ($Partial) { return }
-    $medians | Format-Table -AutoSize
+    $medians | Format-Table Variant, Mode, CompileSeconds, ExtractSeconds, VerifySeconds, CleanupSeconds, IterationSeconds -AutoSize
     Write-Host "[OK] Benchmark reports in $output"
 }
 
@@ -294,6 +333,7 @@ $profiles = [ordered]@{
     'solid-lzma-4m' = "SetCompressor /SOLID /FINAL lzma`r`nSetCompressorDictSize 4"
 }
 $releaseModes = @{}
+$stageCheckSeconds = [ordered]@{}
 $skipped = [Collections.Generic.List[object]]::new()
 $samples = [Collections.Generic.List[object]]::new()
 $started = [DateTime]::UtcNow.ToString('o')

@@ -20,7 +20,12 @@ function Remove-BuildStage([string]$Path, [string]$Parent) {
     # Build tools and antivirus scanners can briefly hold the directory open.
     for ($attempt = 1; ; $attempt++) {
         try {
-            Remove-Item -LiteralPath $resolved -Recurse -Force -ErrorAction Stop
+            # Avoid PowerShell provider work for every file in large temporary kits.
+            try { [IO.Directory]::Delete($resolved, $true) }
+            catch [UnauthorizedAccessException] {
+                # Archive entries can retain their read-only attribute.
+                Remove-Item -LiteralPath $resolved -Recurse -Force -ErrorAction Stop
+            }
             return
         } catch [IO.IOException] {
             if ($attempt -ge 20) { throw }
