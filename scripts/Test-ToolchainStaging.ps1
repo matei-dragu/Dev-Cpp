@@ -79,6 +79,8 @@ try {
                 }
                 if ($groups[$runtime].packages.Count -gt 1) { $prefix += "/$($pkg.host)" }
                 if ($id -eq 'winlibs') {
+                    # Sort a subdirectory between two files with the same parent.
+                    $names += 'version_info.txt', 'include/a.h', 'include/nested/b.h'
                     $triple = if ($pkg.host -eq 'x86') { 'i686-w64-mingw32' } else { 'x86_64-w64-mingw32' }
                     $gcc = "lib/gcc/$triple/$($spec.compilerVersion)"
                     $names += "$triple/lib/default-manifest.o", "$gcc/crtend.o"
@@ -217,6 +219,37 @@ try {
     $options.Variant = 'winlibs-no-fonts'
     Invoke-ToolchainStaging @options -CheckOnly
     Assert-PackagedToolchains $release 'winlibs-fonts' "$test/staging/winlibs-no-fonts/payload" $test
+
+    # Exercise the real generator with a tiny stage, without running NSIS.
+    $root = "$test/staging/winlibs-no-fonts/payload"
+    $null = [IO.Directory]::CreateDirectory("$test/installer")
+    $kit = $release.Installers[$options.Variant]
+    $generate = {
+        & (Get-Module WindowsBuild) { Write-ToolchainInclude @args } $test $kit $shared $root
+    }
+    & $generate
+    $lines = Get-Content -LiteralPath "$test/installer/ToolchainFiles.nsh"
+    $parents = $shared.files.path | ForEach-Object { [IO.Path]::GetDirectoryName($_).Replace('/', '\') } | Sort-Object -Unique
+    $groups = $parents | ForEach-Object { '  File "${DEVCPP_PAYLOAD}\' + $_ + '\*"' }
+    $deletes = $shared.files.path | ForEach-Object { '  Delete "$INSTDIR\' + $_.Replace('/', '\') + '"' }
+    if ((Compare-Object $groups @($lines -cmatch '^  File ') -CaseSensitive) -or
+        (Compare-Object $deletes @($lines -cmatch '^  Delete ') -CaseSensitive) -or
+        $lines -match '^\s*RMDir\s+/r') {
+        throw 'Expected one nonrecursive File per directory and one literal Delete per manifest file.'
+    }
+    $extra = Join-Path $root "$($kit.Toolchains.winlibs.packages[0].installDirectory)/include/unlisted.h"
+    [IO.File]::WriteAllText($extra, 'extra')
+    Assert-Rejected $generate 'Compiler payload file list differs'
+    # Replacing a file leaves the count unchanged.
+    $missing = Join-Path $root 'toolchains/winlibs/default-runtime.txt'
+    $runtime = [IO.File]::ReadAllText($missing)
+    [IO.File]::Delete($missing)
+    Assert-Rejected $generate 'Compiler payload file list differs'
+    [IO.File]::Delete($extra)
+    Assert-Rejected $generate 'Compiler payload file list differs'
+    [IO.File]::WriteAllText($missing, $runtime)
+    Write-Host '[OK] NSIS groups verified directories, preserves literal removal paths and rejects changes to the file list.'
+
     $overrides = @($shared.files | Where-Object path -Like '*/specs')
     if ($overrides.Count -ne $shared.packages.Count) { throw 'Expected one GCC override per WinLibs package.' }
     $winlibs = $release.Installers[$options.Variant].Toolchains['winlibs']
@@ -248,7 +281,6 @@ try {
     $winlibs.version = '17.0.0-r1'
     Assert-Rejected { Invoke-ToolchainStaging @options -CheckOnly } 'Review the WinLibs GCC'
     $winlibs.version = $pinnedVersion
-    $root = "$test/staging/winlibs-no-fonts/payload"
     $override = Join-Path $root $overrides[0].path
     [IO.File]::WriteAllText($override, 'changed')
     Assert-Rejected { Assert-PackagedToolchains $release 'winlibs-fonts' $root $test } 'incorrect WinLibs specs'

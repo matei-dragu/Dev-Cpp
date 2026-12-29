@@ -130,7 +130,33 @@ function Get-InstallerPayload([string]$Stage, $Layout) {
     }
 }
 
-function Write-ToolchainInclude([string]$Stage, $Kit, $Manifest) {
+function Get-PayloadFiles([string]$Root) {
+    # Enumerate one level at a time so we can reject links before following them.
+    $pending = [Collections.Generic.Stack[IO.DirectoryInfo]]::new()
+    $directory = [IO.DirectoryInfo]::new($Root)
+    if ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Link in compiler payload: $Root" }
+    $pending.Push($directory)
+    $paths = [Collections.Generic.List[string]]::new()
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    while ($pending.Count) {
+        foreach ($entry in $pending.Pop().EnumerateFileSystemInfos()) {
+            if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw "Link in compiler payload: $($entry.FullName)"
+            }
+            $relative = $entry.FullName.Substring($Root.Length + 1).Replace('\','/')
+            if (!$seen.Add($relative)) { throw "Conflicting Windows payload path '$relative'." }
+            if ($entry -is [IO.DirectoryInfo]) {
+                $pending.Push($entry)
+            } else {
+                $paths.Add($relative)
+            }
+        }
+    }
+    $paths.Sort([StringComparer]::Ordinal)
+    return ,$paths
+}
+
+function Write-ToolchainInclude([string]$Stage, $Kit, $Manifest, [string]$Payload) {
     # Compile the verified list into the uninstaller. Never interpret a list
     # of paths from the installed machine or recursively delete toolchains.
     if (!$Manifest -or $Manifest.variant -cne $Kit.StageId -or $Kit.Toolchains.Count -ne 1 -or
@@ -182,7 +208,9 @@ function Write-ToolchainInclude([string]$Stage, $Kit, $Manifest) {
     $lines.Add('!define BUNDLE_SHA256 "' + $digest + '"')
     $lines.Add('!macro InstallBundledFiles')
     $remove = [Collections.Generic.List[string]]::new()
-    $previous = ''
+    # NSIS scans the source directory for every File command. Visit each
+    # directory once, even if a subdirectory splits its files in path order.
+    $sources = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     $dirs = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($file in $Manifest.files) {
         # Reject wildcard, traversal and NSIS expansion characters in directives.
@@ -190,15 +218,20 @@ function Write-ToolchainInclude([string]$Stage, $Kit, $Manifest) {
             $file.path -cnotmatch '\A[A-Za-z0-9._+@/ \[\]()-]+\z' -or $file.path -match '/(\.{0,2}/|[^/]*[. ](/|$))') {
             throw "Unsafe NSIS payload path '$($file.path)'."
         }
-        $path = $file.path.Replace('/', '\')
-        $parent = [IO.Path]::GetDirectoryName($path)
-        if ($previous -cne $parent) {
-            $lines.Add('  SetOutPath "$INSTDIR\' + $parent + '"')
-            $previous = $parent
+        $parent = [IO.Path]::GetDirectoryName($file.path)
+        if ($sources.Add($parent)) {
+            $dir = $parent.Replace('/', '\')
+            $lines.Add('  SetOutPath "$INSTDIR\' + $dir + '"')
+            $lines.Add('  File "${DEVCPP_PAYLOAD}\' + $dir + '\*"')
         }
-        $lines.Add('  File "${DEVCPP_PAYLOAD}\' + $path + '"')
-        $remove.Add('  Delete "$INSTDIR\' + $path + '"')
-        while ($parent -and $dirs.Add($parent)) { $parent = [IO.Path]::GetDirectoryName($parent) }
+        $remove.Add('  Delete "$INSTDIR\' + $file.path.Replace('/', '\') + '"')
+        while ($parent -and $dirs.Add($parent.Replace('/', '\'))) { $parent = [IO.Path]::GetDirectoryName($parent) }
+    }
+    # Only use nonrecursive wildcards on the exact verified inventory.
+    # Compare names in ordinal manifest order without hashing the files again.
+    $actual = Get-PayloadFiles $Payload
+    if (![Linq.Enumerable]::SequenceEqual([string[]]$paths, $actual, [StringComparer]::Ordinal)) {
+        throw "Compiler payload file list differs from the verified '$($Kit.Id)' manifest."
     }
     $lines.Add('!macroend')
     $lines.Add('!macro RemoveBundledFiles')
@@ -233,8 +266,9 @@ function Invoke-InstallerCompiler([string]$Stage, $Layout, [string]$Compiler, $M
     if ($Layout.Kit.Fonts) { $options += '/DDEVCPP_FONTS' }
     $toolchainBytes = 0L
     if ($Layout.Kit.Toolchains.Count) {
-        Write-ToolchainInclude $Stage $Layout.Kit $Manifest
-        $options += "/DDEVCPP_PAYLOAD=$repo\build\staging\$($Layout.Kit.StageId)\payload"
+        $payload = Join-Path $repo "build/staging/$($Layout.Kit.StageId)/payload"
+        Write-ToolchainInclude $Stage $Layout.Kit $Manifest $payload
+        $options += "/DDEVCPP_PAYLOAD=$payload"
         $toolchainBytes = $Manifest.totalBytes
     }
     $otherBytes = 0L
@@ -268,4 +302,4 @@ function Invoke-InstallerCompiler([string]$Stage, $Layout, [string]$Compiler, $M
     return $package.FullName
 }
 
-Export-ModuleMember -Function Remove-BuildStage, Set-InstallerRelease, Get-NsisScripts, Get-InstallerOptions, Get-InstallerLayout, Copy-InstallerInputs, Copy-InstallerFonts, Get-InstallerPayload, Get-InstallerCompression, Invoke-InstallerCompiler
+Export-ModuleMember -Function Remove-BuildStage, Set-InstallerRelease, Get-NsisScripts, Get-InstallerOptions, Get-InstallerLayout, Copy-InstallerInputs, Copy-InstallerFonts, Get-InstallerPayload, Get-PayloadFiles, Get-InstallerCompression, Invoke-InstallerCompiler
