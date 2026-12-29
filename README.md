@@ -680,10 +680,29 @@ the same test executables as the installer tests. It never launches setup.
 .\scripts\Benchmark-InstallerCompression.ps1 -Variant winlibs-fonts -Iterations 3
 # Quick check of the existing pull request packaging policy.
 .\scripts\Benchmark-InstallerCompression.ps1 -Variant no-compiler-no-fonts -Iterations 1 -FastPackaging
+# One build per eligible setting for each staged compiler bundle.
+.\scripts\Benchmark-InstallerCompression.ps1 -Compare -Iterations 1
 ```
 
-Each successful run replaces `results.json`, `results.csv` and `summary.md` in
-`build/benchmarks/nsis/`. JSON contains the environment, samples and medians.
+Use `-Compare` to measure each kit's release setting first, then test the other
+eligible settings on the same inputs. The comparison covers uncompressed
+storage, zlib with and without duplicate detection, solid zlib, non-solid LZMA
+and solid LZMA with the default, 4 MiB and 1 MiB dictionaries. The benchmark
+changes only disposable copies of the installer script. Run it separately
+from `-FastPackaging` and allow time for each build to finish in sequence.
+
+The existing NSIS size limits apply. WinLibs currently exceeds the solid
+compression budget, so the benchmark skips all four solid settings for that
+kit. It also skips uncompressed storage if the combined inputs exceed the
+fast packaging budget. Skipped settings and reasons appear in JSON and Markdown.
+
+Release and fast packaging runs write `results.json`, `results.csv` and
+`summary.md` in `build/benchmarks/nsis/`. Comparisons write the same files in
+`build/benchmarks/nsis/comparison/` after each verified sample. Check
+`Complete` in the comparison JSON before using the results. Changes in size
+and compile time are relative to the same kit's release median in that run.
+
+JSON contains the environment, samples and medians.
 CSV contains individual samples and Markdown shows the medians. The benchmark
 times NSIS compilation and 7-Zip extraction separately. It measures the
 compiler's peak working set and reports installer size as a percentage of
