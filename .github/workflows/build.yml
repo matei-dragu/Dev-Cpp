@@ -26,36 +26,54 @@ env:
   PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
   REQUESTED_BUILD_MODE: ${{ inputs.mode }}
   SEGMENT_DOWNLOAD_TIMEOUT_MINS: '1'
+  DEVCPP_BUILD_SHA: ${{ github.sha }}
+
+defaults:
+  run:
+    shell: pwsh
 
 jobs:
-  windows:
-    name: Windows x64
-    runs-on: windows-2022
-    timeout-minutes: 55
-    env:
-      DEVCPP_BUILD_SHA: ${{ github.sha }}
-    defaults:
-      run:
-        shell: pwsh
-
+  validation:
+    name: Select validation mode
+    runs-on: ubuntu-24.04
+    timeout-minutes: 6
+    outputs:
+      mode: ${{ steps.select.outputs.mode }}
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Checkout validation selector
+        uses: &checkout-action actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         timeout-minutes: 4
-        env:
+        env: &checkout-env
           GIT_HTTP_LOW_SPEED_LIMIT: '1024'
           GIT_HTTP_LOW_SPEED_TIME: '45'
         with:
           persist-credentials: false
-          # The PR merge commit and its parents cover the entire proposed change.
+          # The selector compares tree paths without reading the changed files.
+          sparse-checkout: scripts/Get-BuildMode.ps1
+          sparse-checkout-cone-mode: false
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
 
       - name: Select validation mode
-        id: validation
+        id: select
         run: |
           $mode = ./scripts/Get-BuildMode.ps1
+          if ($mode -cnotin 'quick', 'fast', 'full') { throw "Invalid validation mode '$mode'." }
           "mode=$mode" >> $env:GITHUB_OUTPUT
-          ./scripts/Test-BuildMode.ps1
+          "Validation mode — $mode" >> $env:GITHUB_STEP_SUMMARY
+
+  windows:
+    name: Windows build and helpers
+    needs: validation
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - &checkout
+        name: Checkout repository
+        uses: *checkout-action
+        timeout-minutes: 4
+        env: *checkout-env
+        with:
+          persist-credentials: false
 
       - name: Inspect runner environment
         run: |
@@ -66,7 +84,8 @@ jobs:
           }
 
       # Restore only input archives. The installers check each SHA-256 before extraction.
-      - name: Restore build tool downloads
+      - &restore-build-tools
+        name: Restore build tool downloads
         id: downloads
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
@@ -78,13 +97,15 @@ jobs:
             build/downloads/nsis
             build/downloads/w64devkit
 
-      - name: Install distribution dependencies
+      - &install-dependencies
+        name: Install distribution dependencies
         id: distribution
         run: ./scripts/Install-DistributionDependencies.ps1
 
       - name: Validate release and toolchain metadata
         id: release
         run: |
+          ./scripts/Test-BuildMode.ps1 -CheckWorkflow
           ./scripts/Test-ReleaseMetadata.ps1
           ./scripts/Test-ToolchainMetadata.ps1
           ./scripts/Build-Installer.ps1 -List | Format-Table -Wrap
@@ -92,7 +113,8 @@ jobs:
           $release = Get-ReleaseMetadata
           "version=$($release.Name) $($release.Version)" >> $env:GITHUB_OUTPUT
 
-      - name: Install w64devkit
+      - &install-w64devkit
+        name: Install w64devkit
         id: toolchain
         run: ./scripts/Install-Toolchains.ps1 -Toolchain w64devkit
 
@@ -113,7 +135,7 @@ jobs:
 
       - name: Stage and test the w64devkit payload
         id: staging
-        if: &all-compilers steps.validation.outputs.mode != 'quick'
+        if: &all-compilers needs.validation.outputs.mode != 'quick'
         run: |
           ./scripts/Test-ToolchainStaging.ps1
           ./scripts/Stage-Toolchains.ps1 -Variant w64devkit-no-fonts -Offline
@@ -126,7 +148,8 @@ jobs:
           $versions | Format-Table -AutoSize
           "versions=$($versions | ConvertTo-Json -Compress)" >> $env:GITHUB_OUTPUT
 
-      - name: Build Win32 C++ helpers
+      - &build-helpers
+        name: Build Win32 C++ helpers
         id: helpers
         run: ./scripts/Build-Helpers.ps1
 
@@ -138,14 +161,19 @@ jobs:
         id: smoke_helpers
         run: ./scripts/Test-Helpers.ps1 -RuntimeOnly
 
-      - name: Test compiler-free and w64devkit installers with and without fonts
+      # Test-Installer always exercises the default no-fonts kit as well.
+      - name: Test compiler-free installers with and without fonts
         id: installer
-        if: steps.validation.outputs.mode != 'quick' && steps.validation.outputs.mode != 'fast'
-        timeout-minutes: 40
-        run: |
-          # Every invocation also exercises the default compiler-free kit.
-          foreach ($kit in 'no-compiler-fonts', 'w64devkit-no-fonts', 'w64devkit-fonts') {
-            ./scripts/Test-Installer.ps1 -Variant $kit -RunInstaller
+        if: &full needs.validation.outputs.mode == 'full'
+        timeout-minutes: 10
+        env:
+          VARIANT: no-compiler-fonts
+        run: &test-installer |
+          $timer = [Diagnostics.Stopwatch]::StartNew()
+          try {
+            ./scripts/Test-Installer.ps1 -Variant $env:VARIANT -RunInstaller
+          } finally {
+            "duration=$($timer.Elapsed.ToString('hh\:mm\:ss'))" >> $env:GITHUB_OUTPUT
           }
 
       - name: Upload Win32 helpers
@@ -163,7 +191,7 @@ jobs:
         env:
           VERSIONS: ${{ steps.tools.outputs.versions }}
           RELEASE_VERSION: ${{ steps.release.outputs.version }}
-          VALIDATION_MODE: ${{ steps.validation.outputs.mode }}
+          VALIDATION_MODE: ${{ needs.validation.outputs.mode }}
           DOWNLOAD_CACHE: ${{ steps.downloads.outputs.cache-hit == 'true' && 'hit' || 'miss' }}
         run: |
           @(
@@ -190,7 +218,7 @@ jobs:
             '| Build Win32 C++ helpers | ${{ steps.helpers.outcome }} |'
             '| Validate Win32 executables | ${{ steps.validate_helpers.outcome }} |'
             '| Run Win32 helper smoke tests | ${{ steps.smoke_helpers.outcome }} |'
-            '| Test compiler-free and w64devkit installers, fonts, upgrade and removal | ${{ steps.installer.outcome }} |'
+            '| Test compiler-free installers, fonts, upgrade and removal | ${{ steps.installer.outcome }} ${{ steps.installer.outputs.duration }} |'
             '| Upload Win32 helpers | ${{ steps.upload.outcome }} |'
             if ($env:VERSIONS) {
               ''
@@ -205,41 +233,33 @@ jobs:
   # The Windows build already installs and tests w64devkit.
   toolchains:
     name: ${{ matrix.toolchain }} (x86 and x64)
+    needs: validation
     runs-on: windows-2022
-    timeout-minutes: ${{ matrix.toolchain == 'winlibs' && 90 || 20 }}
+    timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
         toolchain: [winlibs, mingw-builds, tdm-gcc]
     env:
-      DEVCPP_BUILD_SHA: ${{ github.sha }}
       TOOLCHAIN: ${{ matrix.toolchain }}
-    defaults:
-      run:
-        shell: pwsh
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        timeout-minutes: 4
+      # Keep all three required checks visible, even when only w64devkit is needed.
+      - name: Report validation mode
         env:
-          GIT_HTTP_LOW_SPEED_LIMIT: '1024'
-          GIT_HTTP_LOW_SPEED_TIME: '45'
+          MODE: ${{ needs.validation.outputs.mode }}
+        run: |
+          "$env:TOOLCHAIN validation mode — $env:MODE" >> $env:GITHUB_STEP_SUMMARY
+          if ($env:MODE -eq 'quick') {
+            'Quick mode only tests w64devkit. Skipped compiler downloads, installation, testing and staging.' >> $env:GITHUB_STEP_SUMMARY
+          }
+
+      - name: Checkout repository
+        if: *all-compilers
+        uses: *checkout-action
+        timeout-minutes: 4
+        env: *checkout-env
         with:
           persist-credentials: false
-          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
-
-      # Keep all three required checks visible, even when only w64devkit is needed.
-      - name: Select validation mode
-        id: validation
-        run: |
-          $mode = ./scripts/Get-BuildMode.ps1
-          "mode=$mode" >> $env:GITHUB_OUTPUT
-          "$env:TOOLCHAIN validation mode — $mode" >> $env:GITHUB_STEP_SUMMARY
-          if ($mode -eq 'quick') {
-            'Quick mode tests only w64devkit in Windows x64. This job skipped compiler downloads, installation, testing and staging.' >> $env:GITHUB_STEP_SUMMARY
-          } elseif ($mode -eq 'fast' -and $env:TOOLCHAIN -eq 'winlibs') {
-            'Fast mode skips the WinLibs installer tests.' >> $env:GITHUB_STEP_SUMMARY
-          }
 
       - name: Restore compiler downloads
         id: downloads
@@ -267,7 +287,7 @@ jobs:
         run: ./scripts/Install-Toolchains.ps1 -Toolchain $env:TOOLCHAIN -CheckOnly
 
       - name: Save verified compiler downloads
-        if: github.ref == 'refs/heads/master' && steps.validation.outputs.mode != 'quick' && steps.downloads.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/master' && needs.validation.outputs.mode != 'quick' && steps.downloads.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         timeout-minutes: 2
@@ -284,25 +304,88 @@ jobs:
           ./scripts/Stage-Toolchains.ps1 -Variant $variant -Offline
           ./scripts/Test-Toolchains.ps1 -StagedVariant $variant
 
-      - name: Restore build tool downloads for WinLibs installers
-        if: &test-winlibs matrix.toolchain == 'winlibs' && steps.validation.outputs.mode != 'quick' && steps.validation.outputs.mode != 'fast'
+  # Installer tests change Windows registration, file associations and shortcuts.
+  # Each combination gets a disposable runner with its own verified stage.
+  installers:
+    name: Installer (${{ matrix.toolchain }}-${{ matrix.fonts }})
+    needs: validation
+    if: *full
+    runs-on: windows-2022
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        toolchain: [w64devkit, winlibs]
+        fonts: [no-fonts, fonts]
+    env:
+      VARIANT: ${{ matrix.toolchain }}-${{ matrix.fonts }}
+    steps:
+      - *checkout
+      - *restore-build-tools
+
+      # w64devkit is already in the build tool cache. Only the original
+      # build and compiler jobs publish archives on master.
+      - name: Restore compiler downloads
+        id: compiler_downloads
+        if: matrix.toolchain != 'w64devkit'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         timeout-minutes: 2
-        with: *build-downloads
+        with: *compiler-downloads
 
-      - name: Test WinLibs installers with and without fonts
-        if: *test-winlibs
-        timeout-minutes: 70
+      - *install-dependencies
+      - *install-w64devkit
+      - *build-helpers
+
+      - name: Stage installer payload
+        id: staging
+        run: ./scripts/Stage-Toolchains.ps1 -Variant $env:VARIANT
+
+      - name: Test installation, upgrade, repair and removal
+        id: installer
+        run: *test-installer
+
+      - name: Report installer results
+        if: always()
+        env:
+          BUILD_CACHE: ${{ steps.downloads.outputs.cache-hit == 'true' && 'hit' || 'miss' }}
+          COMPILER_CACHE: ${{ steps.compiler_downloads.outputs.cache-hit == 'true' && 'hit' || 'miss' }}
         run: |
-          # The developer copy has passed its tests. Reclaim its space before
-          # installing the four packages from the independent verified stage.
-          Import-Module ./scripts/WindowsBuild.psm1
-          $parent = Join-Path $PWD 'build/toolchains'
-          Remove-BuildStage (Join-Path $parent 'winlibs') $parent
-          ./scripts/Install-DistributionDependencies.ps1
-          ./scripts/Install-Toolchains.ps1 -Toolchain w64devkit
-          ./scripts/Build-Helpers.ps1
-          foreach ($kit in 'winlibs-no-fonts', 'winlibs-fonts') {
-            ./scripts/Test-Installer.ps1 -Variant $kit -RunInstaller
+          @(
+            "## Full validation — $env:VARIANT"
+            "| Check | Result |"
+            "| --- | --- |"
+            "| Build tool download cache | $env:BUILD_CACHE |"
+            if ('${{ steps.compiler_downloads.outcome }}' -ne 'skipped') {
+              "| Compiler download cache | $env:COMPILER_CACHE |"
+            }
+            '| Staging | ${{ steps.staging.outcome }} |'
+            '| Installer tests | ${{ steps.installer.outcome }} |'
+            '| Installer test duration | ${{ steps.installer.outputs.duration }} |'
+          ) >> $env:GITHUB_STEP_SUMMARY
+
+  # Keep the protected check name. A failed dependency must not silently skip it.
+  required:
+    name: Windows x64
+    needs: [validation, windows, toolchains, installers]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Verify required results
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          $jobs = $env:RESULTS | ConvertFrom-Json
+          foreach ($name in 'validation', 'windows', 'toolchains') {
+            if ($jobs.$name.result -cne 'success') {
+              throw "Required job '$name' reported '$($jobs.$name.result)'."
+            }
           }
+          $mode = $jobs.validation.outputs.mode
+          if ($mode -cnotin 'quick', 'fast', 'full') { throw "Invalid validation mode '$mode'." }
+          $expected = if ($mode -ceq 'full') { 'success' } else { 'skipped' }
+          if ($jobs.installers.result -cne $expected) {
+            throw "Expected installers '$expected' for '$mode', received '$($jobs.installers.result)'."
+          }
+          "All required checks passed for $mode validation." >> $env:GITHUB_STEP_SUMMARY

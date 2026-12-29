@@ -2,9 +2,11 @@
 <#
 .SYNOPSIS
 Check the Windows workflow's validation modes offline with PowerShell 7.
+.PARAMETER CheckWorkflow
+Also check required jobs and NSIS coverage using the local distribution YAML parser.
 #>
 [CmdletBinding()]
-param()
+param([switch]$CheckWorkflow)
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
@@ -73,3 +75,41 @@ foreach ($base in '', 'invalid', ('0' * 40)) {
     Assert-BuildMode 'Unavailable base' full @{ EventName = 'pull_request'; BaseSha = $base }
 }
 Write-Host '[OK] Quick, fast and full validation, compiler and installer inputs, mixed PRs and missing Git history.'
+
+if (!$CheckWorkflow) { return }
+
+. "$PSScriptRoot/Import-BuildModules.ps1"
+$jobs = (Read-DistributionYaml -Path "$PSScriptRoot/../.github/workflows/build.yml" -Offline).jobs
+$gate = $jobs.required
+if ($gate.name -cne 'Windows x64' -or $gate.if -cne 'always()' -or
+    (Compare-Object @('validation', 'windows', 'toolchains', 'installers') $gate.needs -CaseSensitive) -or
+    $jobs.toolchains.name -cne '${{ matrix.toolchain }} (x86 and x64)' -or
+    (Compare-Object @('winlibs', 'mingw-builds', 'tdm-gcc') $jobs.toolchains.strategy.matrix.toolchain -CaseSensitive)) {
+    throw 'The protected Windows and compiler checks must cover all required jobs.'
+}
+
+$installers = $jobs.installers
+$core = $jobs.windows.steps | Where-Object { $_['id'] -eq 'installer' }
+$bundled = $installers.steps | Where-Object { $_['id'] -eq 'installer' }
+$full = "needs.validation.outputs.mode == 'full'"
+if ($installers.needs -cne 'validation' -or $installers.if -cne $full -or $core.if -cne $full -or
+    $installers.strategy.'fail-fast' -ne $false -or $core.run -cne $bundled.run -or
+    !$bundled.run.Contains('Test-Installer.ps1 -Variant $env:VARIANT -RunInstaller')) {
+    throw 'Full mode must run independent compiler installers and the compiler-free installer tests.'
+}
+
+# Each Test-Installer invocation includes the default kit. Count it only once.
+$release = Get-ReleaseMetadata
+$available = Get-InstallerOptions $release | Where-Object { $_.Format -eq 'nsis' -and $_.Status -eq 'Available' }
+$matrix = $installers.strategy.matrix
+$kits = @($release.DefaultInstaller.Id, $core.env.VARIANT)
+foreach ($toolchain in $matrix.toolchain) {
+    foreach ($fonts in $matrix.fonts) {
+        $kits += $installers.env.VARIANT.Replace('${{ matrix.toolchain }}', $toolchain).Replace('${{ matrix.fonts }}', $fonts)
+    }
+}
+if ($matrix.Contains('exclude') -or $matrix.Contains('include') -or
+    (Compare-Object $available.Variant $kits -CaseSensitive)) {
+    throw "Full validation must cover the available NSIS kits. Workflow lists $($kits -join ', ')."
+}
+Write-Host "[OK] Four protected checks and $($kits.Count) NSIS kits in Full validation."
