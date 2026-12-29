@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: Validation mode (full includes all six NSIS installer tests)
+        description: Validation mode (quick tests w64devkit, fast tests all compilers, full adds all six NSIS kits)
         type: choice
-        options: [full, fast]
+        options: [full, fast, quick]
         default: full
         required: true
 
@@ -113,6 +113,7 @@ jobs:
 
       - name: Stage and test the w64devkit payload
         id: staging
+        if: &all-compilers steps.validation.outputs.mode != 'quick'
         run: |
           ./scripts/Test-ToolchainStaging.ps1
           ./scripts/Stage-Toolchains.ps1 -Variant w64devkit-no-fonts -Offline
@@ -139,7 +140,7 @@ jobs:
 
       - name: Test compiler-free and w64devkit installers with and without fonts
         id: installer
-        if: steps.validation.outputs.mode != 'fast'
+        if: steps.validation.outputs.mode != 'quick' && steps.validation.outputs.mode != 'fast'
         timeout-minutes: 40
         run: |
           # Every invocation also exercises the default compiler-free kit.
@@ -162,11 +163,17 @@ jobs:
         env:
           VERSIONS: ${{ steps.tools.outputs.versions }}
           RELEASE_VERSION: ${{ steps.release.outputs.version }}
+          VALIDATION_MODE: ${{ steps.validation.outputs.mode }}
           DOWNLOAD_CACHE: ${{ steps.downloads.outputs.cache-hit == 'true' && 'hit' || 'miss' }}
         run: |
           @(
             '## Windows build'
-            'Validation mode — ${{ steps.validation.outputs.mode }}'
+            "Validation mode — $env:VALIDATION_MODE"
+            if ($env:VALIDATION_MODE -eq 'quick') {
+              'Quick mode tests w64devkit and the helpers without staging or installer tests.'
+            } elseif ($env:VALIDATION_MODE -eq 'fast') {
+              'Fast mode tests all compilers and staged payloads without installer tests.'
+            }
             if ($env:RELEASE_VERSION) { $env:RELEASE_VERSION }
             "$($PSVersionTable.OS) ($env:RUNNER_ARCH), PowerShell $($PSVersionTable.PSVersion)"
             ''
@@ -219,18 +226,24 @@ jobs:
           GIT_HTTP_LOW_SPEED_TIME: '45'
         with:
           persist-credentials: false
-          fetch-depth: ${{ matrix.toolchain == 'winlibs' && github.event_name == 'pull_request' && 2 || 1 }}
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
 
+      # Keep all three required checks visible, even when only w64devkit is needed.
       - name: Select validation mode
         id: validation
-        if: matrix.toolchain == 'winlibs'
         run: |
           $mode = ./scripts/Get-BuildMode.ps1
           "mode=$mode" >> $env:GITHUB_OUTPUT
-          "WinLibs validation mode — $mode" >> $env:GITHUB_STEP_SUMMARY
+          "$env:TOOLCHAIN validation mode — $mode" >> $env:GITHUB_STEP_SUMMARY
+          if ($mode -eq 'quick') {
+            'Quick mode tests only w64devkit in Windows x64. This job skipped compiler downloads, installation, testing and staging.' >> $env:GITHUB_STEP_SUMMARY
+          } elseif ($mode -eq 'fast' -and $env:TOOLCHAIN -eq 'winlibs') {
+            'Fast mode skips the WinLibs installer tests.' >> $env:GITHUB_STEP_SUMMARY
+          }
 
       - name: Restore compiler downloads
         id: downloads
+        if: *all-compilers
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         timeout-minutes: 2
@@ -241,6 +254,7 @@ jobs:
             build/downloads/${{ matrix.toolchain }}
 
       - name: Install all pinned runtimes for the distribution
+        if: *all-compilers
         env:
           DOWNLOAD_CACHE: ${{ steps.downloads.outputs.cache-hit == 'true' && 'hit' || 'miss' }}
         run: |
@@ -248,27 +262,30 @@ jobs:
           ./scripts/Install-Toolchains.ps1 -Toolchain $env:TOOLCHAIN
 
       - name: Check installed runtimes with Windows PowerShell 5.1
+        if: *all-compilers
         shell: powershell
         run: ./scripts/Install-Toolchains.ps1 -Toolchain $env:TOOLCHAIN -CheckOnly
 
       - name: Save verified compiler downloads
-        if: github.ref == 'refs/heads/master' && steps.downloads.outputs.cache-hit != 'true'
+        if: github.ref == 'refs/heads/master' && steps.validation.outputs.mode != 'quick' && steps.downloads.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         timeout-minutes: 2
         with: *compiler-downloads
 
       - name: Verify linked runtimes and test x86 and x64 targets
+        if: *all-compilers
         run: ./scripts/Test-Toolchains.ps1 -Toolchain $env:TOOLCHAIN
 
       - name: Stage and test the compiler payload
+        if: *all-compilers
         run: |
           $variant = "$env:TOOLCHAIN-no-fonts"
           ./scripts/Stage-Toolchains.ps1 -Variant $variant -Offline
           ./scripts/Test-Toolchains.ps1 -StagedVariant $variant
 
       - name: Restore build tool downloads for WinLibs installers
-        if: &test-winlibs matrix.toolchain == 'winlibs' && steps.validation.outputs.mode != 'fast'
+        if: &test-winlibs matrix.toolchain == 'winlibs' && steps.validation.outputs.mode != 'quick' && steps.validation.outputs.mode != 'fast'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         timeout-minutes: 2
