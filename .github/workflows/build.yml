@@ -6,6 +6,13 @@ on:
   pull_request:
     branches: [master]
   workflow_dispatch:
+    inputs:
+      mode:
+        description: Validation mode (full includes all six NSIS installer tests)
+        type: choice
+        options: [full, fast]
+        default: full
+        required: true
 
 # A newer run supersedes earlier runs for the same pull request only.
 concurrency:
@@ -14,6 +21,11 @@ concurrency:
 
 permissions:
   contents: read
+
+env:
+  PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+  REQUESTED_BUILD_MODE: ${{ inputs.mode }}
+  SEGMENT_DOWNLOAD_TIMEOUT_MINS: '1'
 
 jobs:
   windows:
@@ -35,6 +47,15 @@ jobs:
           GIT_HTTP_LOW_SPEED_TIME: '45'
         with:
           persist-credentials: false
+          # The PR merge commit and its parents cover the entire proposed change.
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+
+      - name: Select validation mode
+        id: validation
+        run: |
+          $mode = ./scripts/Get-BuildMode.ps1
+          "mode=$mode" >> $env:GITHUB_OUTPUT
+          ./scripts/Test-BuildMode.ps1
 
       - name: Inspect runner environment
         run: |
@@ -43,6 +64,19 @@ jobs:
           if (!$IsWindows -or $env:RUNNER_ARCH -ne 'X64' -or $PSVersionTable.PSVersion.Major -lt 7) {
             throw 'Expected a Windows x64 runner with PowerShell 7.'
           }
+
+      # Restore only input archives. The installers check each SHA-256 before extraction.
+      - name: Restore build tool downloads
+        id: downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        timeout-minutes: 2
+        with: &build-downloads
+          key: downloads-v1-${{ runner.os }}-${{ runner.arch }}-build-tools-${{ hashFiles('installer/dependencies.yaml', 'installer/toolchains.yaml') }}
+          path: |
+            build/downloads/7zip
+            build/downloads/nsis
+            build/downloads/w64devkit
 
       - name: Install distribution dependencies
         id: distribution
@@ -65,6 +99,13 @@ jobs:
       - name: Verify distribution dependencies
         id: check_distribution
         run: ./scripts/Install-DistributionDependencies.ps1 -CheckOnly
+
+      - name: Save verified build tool downloads
+        if: github.ref == 'refs/heads/master' && steps.downloads.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        timeout-minutes: 2
+        with: *build-downloads
 
       - name: Verify w64devkit and test x86 and x64 targets
         id: check_toolchain
@@ -98,6 +139,7 @@ jobs:
 
       - name: Test compiler-free and w64devkit installers with and without fonts
         id: installer
+        if: steps.validation.outputs.mode != 'fast'
         timeout-minutes: 40
         run: |
           # Every invocation also exercises the default compiler-free kit.
@@ -120,14 +162,17 @@ jobs:
         env:
           VERSIONS: ${{ steps.tools.outputs.versions }}
           RELEASE_VERSION: ${{ steps.release.outputs.version }}
+          DOWNLOAD_CACHE: ${{ steps.downloads.outputs.cache-hit == 'true' && 'hit' || 'miss' }}
         run: |
           @(
             '## Windows build'
+            'Validation mode — ${{ steps.validation.outputs.mode }}'
             if ($env:RELEASE_VERSION) { $env:RELEASE_VERSION }
             "$($PSVersionTable.OS) ($env:RUNNER_ARCH), PowerShell $($PSVersionTable.PSVersion)"
             ''
             '| Check | Result |'
             '| --- | --- |'
+            "| Build tool download cache | $env:DOWNLOAD_CACHE |"
             '| Install distribution dependencies | ${{ steps.distribution.outcome }} |'
             '| Validate release and toolchain metadata | ${{ steps.release.outcome }} |'
             '| Install w64devkit | ${{ steps.toolchain.outcome }} |'
@@ -174,13 +219,44 @@ jobs:
           GIT_HTTP_LOW_SPEED_TIME: '45'
         with:
           persist-credentials: false
+          fetch-depth: ${{ matrix.toolchain == 'winlibs' && github.event_name == 'pull_request' && 2 || 1 }}
+
+      - name: Select validation mode
+        id: validation
+        if: matrix.toolchain == 'winlibs'
+        run: |
+          $mode = ./scripts/Get-BuildMode.ps1
+          "mode=$mode" >> $env:GITHUB_OUTPUT
+          "WinLibs validation mode — $mode" >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Restore compiler downloads
+        id: downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        timeout-minutes: 2
+        with: &compiler-downloads
+          key: downloads-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.toolchain }}-${{ hashFiles('installer/toolchains.yaml') }}
+          path: |
+            build/downloads/7zip
+            build/downloads/${{ matrix.toolchain }}
 
       - name: Install all pinned runtimes for the distribution
-        run: ./scripts/Install-Toolchains.ps1 -Toolchain $env:TOOLCHAIN
+        env:
+          DOWNLOAD_CACHE: ${{ steps.downloads.outputs.cache-hit == 'true' && 'hit' || 'miss' }}
+        run: |
+          "$env:TOOLCHAIN download cache — $env:DOWNLOAD_CACHE" >> $env:GITHUB_STEP_SUMMARY
+          ./scripts/Install-Toolchains.ps1 -Toolchain $env:TOOLCHAIN
 
       - name: Check installed runtimes with Windows PowerShell 5.1
         shell: powershell
         run: ./scripts/Install-Toolchains.ps1 -Toolchain $env:TOOLCHAIN -CheckOnly
+
+      - name: Save verified compiler downloads
+        if: github.ref == 'refs/heads/master' && steps.downloads.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        timeout-minutes: 2
+        with: *compiler-downloads
 
       - name: Verify linked runtimes and test x86 and x64 targets
         run: ./scripts/Test-Toolchains.ps1 -Toolchain $env:TOOLCHAIN
@@ -191,8 +267,15 @@ jobs:
           ./scripts/Stage-Toolchains.ps1 -Variant $variant -Offline
           ./scripts/Test-Toolchains.ps1 -StagedVariant $variant
 
+      - name: Restore build tool downloads for WinLibs installers
+        if: &test-winlibs matrix.toolchain == 'winlibs' && steps.validation.outputs.mode != 'fast'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        timeout-minutes: 2
+        with: *build-downloads
+
       - name: Test WinLibs installers with and without fonts
-        if: matrix.toolchain == 'winlibs'
+        if: *test-winlibs
         timeout-minutes: 70
         run: |
           # The developer copy has passed its tests. Reclaim its space before
