@@ -133,6 +133,25 @@ try {
     }
     Write-Host '[OK] Repeatable combined stage, split hosts, licenses, runtime files and Clang fixture.'
 
+    # Use small batches to cover concurrent workers and a partial last batch.
+    $hashBatches = {
+        & (Get-Module ToolchainStaging) {
+            param($root)
+            Get-PayloadInventory $root (Get-PayloadFiles $root) -BatchSize 5
+        } "$stage/payload"
+    }
+    $locked = [IO.File]::Open("$stage/payload/toolchains/test-clang/COPYING", 'Open', 'Read', 'None')
+    try {
+        Assert-Rejected $hashBatches 'COPYING|Incomplete SHA-256'
+    } finally { $locked.Dispose() }
+    $batched = & $hashBatches
+    if ($batched.TotalBytes -ne $created.totalBytes -or
+        (ConvertTo-Json -InputObject $batched.Files -Depth 8 -Compress) -cne
+        (ConvertTo-Json -InputObject $created.files -Depth 8 -Compress)) {
+        throw 'Hash batches changed the verified inventory or file order.'
+    }
+    Write-Host '[OK] Hash batches reject unreadable files and reproduce the complete ordered inventory on retry.'
+
     $installed = Join-Path $test 'installed kit'
     Copy-Item -LiteralPath "$stage/payload" -Destination $installed -Recurse
     [IO.File]::WriteAllText("$installed/devcpp.exe", 'application')
@@ -168,6 +187,16 @@ try {
         Assert-Rejected { Invoke-ToolchainStaging @options -CheckOnly } 'Link in compiler payload'
         Assert-Rejected { Invoke-ToolchainStaging @options -Force } 'Link in compiler payload'
     } finally { $link.Delete() }
+    $temporary = Join-Path $test 'temporary'
+    $null = [IO.Directory]::CreateDirectory($temporary)
+    $readonly = Join-Path $temporary 'readonly.txt'
+    [IO.File]::WriteAllText($readonly, 'temporary')
+    [IO.File]::SetAttributes($readonly, [IO.FileAttributes]::ReadOnly)
+    $null = New-Item -ItemType $kind -Path "$temporary/linked" -Target $cache
+    Remove-BuildStage $temporary $test
+    if ((Test-Path -LiteralPath $temporary) -or !(Test-Path -LiteralPath "$cache/7zip")) {
+        throw 'Cleanup must remove read-only entries and leave link targets intact.'
+    }
     $spec = $release.Installers[$combined].Toolchains['test-clang']
     $spec.version = '2.0'
     Assert-Rejected { Invoke-ToolchainStaging @options -CheckOnly } 'Stale metadata'

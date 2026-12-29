@@ -381,8 +381,10 @@ To replace older stages after installing all toolchains, run
 
 The adjacent `manifest.json` records the product version, package versions, runtimes,
 hosts, targets, source URLs and archive hashes, plus the relative path, size and SHA-256
-of each payload file. Rerunning the command verifies an existing stage against
-that inventory and the current metadata. `-CheckOnly` requires an existing stage
+of each payload file. Staging and installer verification use up to four workers
+to hash every compiler file, preserving the sorted order of the manifest.
+Rerunning the command verifies an existing stage against that inventory and
+the current metadata. `-CheckOnly` requires an existing stage
 and never downloads or writes files. Use `-Force` to rebuild a managed stage
 from the pinned archives after changing versions or modifying its contents.
 A failed extraction leaves the previous stage available.
@@ -680,6 +682,8 @@ the same test executables as the installer tests. It never launches setup.
 .\scripts\Benchmark-InstallerCompression.ps1 -Variant winlibs-fonts -Iterations 3
 # Quick check of the existing pull request packaging policy.
 .\scripts\Benchmark-InstallerCompression.ps1 -Variant no-compiler-no-fonts -Iterations 1 -FastPackaging
+# Profile both staged bundles with pull request packaging, three times each.
+.\scripts\Benchmark-InstallerCompression.ps1 -FastPackaging
 # One build per eligible setting for each staged compiler bundle.
 .\scripts\Benchmark-InstallerCompression.ps1 -Compare -Iterations 1
 ```
@@ -702,12 +706,19 @@ Release and fast packaging runs write `results.json`, `results.csv` and
 `Complete` in the comparison JSON before using the results. Changes in size
 and compile time are relative to the same kit's release median in that run.
 
-JSON contains the environment, samples and medians.
-CSV contains individual samples and Markdown shows the medians. The benchmark
-times NSIS compilation and 7-Zip extraction separately. It measures the
-compiler's peak working set and reports installer size as a percentage of
-uncompressed input bytes. Staging, SHA-256 verification and cleanup are outside
-both timers. All iterations, including the first, count toward the median.
+JSON contains the environment, samples and medians. CSV contains individual
+samples and Markdown shows the medians. The benchmark separately times NSIS
+command preparation, compilation, installer size and version checks, 7-Zip
+extraction, verification of the extracted files and cleanup.
+It also reports the compiler's peak working set and installer size as a
+percentage of uncompressed input bytes.
+
+Each iteration runs from preparation of the NSIS commands through deletion
+of the extracted kit and installer. The total is the median of whole
+iterations, including the first. JSON and Markdown report the
+initial verification of each staged bundle separately because it runs once
+per kit. These local timings exclude setup of the test inputs and the live
+install, upgrade and removal tests on GitHub-hosted runners.
 
 ### Before distributing a compiler kit
 
