@@ -113,8 +113,7 @@ jobs:
           $release = Get-ReleaseMetadata
           "version=$($release.Name) $($release.Version)" >> $env:GITHUB_OUTPUT
 
-      - &install-w64devkit
-        name: Install w64devkit
+      - name: Install w64devkit
         id: toolchain
         run: ./scripts/Install-Toolchains.ps1 -Toolchain w64devkit
 
@@ -148,8 +147,7 @@ jobs:
           $versions | Format-Table -AutoSize
           "versions=$($versions | ConvertTo-Json -Compress)" >> $env:GITHUB_OUTPUT
 
-      - &build-helpers
-        name: Build Win32 C++ helpers
+      - name: Build Win32 C++ helpers
         id: helpers
         run: ./scripts/Build-Helpers.ps1
 
@@ -342,12 +340,18 @@ jobs:
         with: *compiler-downloads
 
       - *install-dependencies
-      - *install-w64devkit
-      - *build-helpers
 
-      - name: Stage installer payload
-        id: staging
-        run: ./scripts/Stage-Toolchains.ps1 -Variant $env:VARIANT
+      - name: Build helpers and stage installer payload in parallel
+        id: prepare
+        run: |
+          $metrics = @{}
+          try {
+            ./scripts/Prepare-InstallerTests.ps1 -Variant $env:VARIANT -Metrics $metrics
+          } finally {
+            foreach ($key in 'helpers', 'staging', 'duration') {
+              "$key=$($metrics[$key])" >> $env:GITHUB_OUTPUT
+            }
+          }
 
       - name: Test installation, upgrade, repair and removal
         id: installer
@@ -367,7 +371,10 @@ jobs:
             if ('${{ steps.compiler_downloads.outcome }}' -ne 'skipped') {
               "| Compiler download cache | $env:COMPILER_CACHE |"
             }
-            '| Staging | ${{ steps.staging.outcome }} |'
+            '| Preparation | ${{ steps.prepare.outcome }} |'
+            '| Preparation wall time | ${{ steps.prepare.outputs.duration }} |'
+            '| w64devkit and helpers | ${{ steps.prepare.outputs.helpers }} |'
+            '| Payload staging | ${{ steps.prepare.outputs.staging }} |'
             '| Installer tests | ${{ steps.installer.outcome }} |'
             '| NSIS (selected kit) | ${{ steps.installer.outputs.packaging }} |'
             '| Installer test duration | ${{ steps.installer.outputs.duration }} |'

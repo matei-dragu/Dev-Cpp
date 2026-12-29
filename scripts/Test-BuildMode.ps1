@@ -49,8 +49,8 @@ Assert-BuildMode 'Compiler change after docs' fast @{
     EventName = 'pull_request'; ChangedFiles = $routine + 'Source/Debugger.pas'
 }
 foreach ($path in @(
-    '.github/workflows/build.yml', 'scripts/Test-Installer.ps1', 'installer/toolchains.yaml',
-    'installer/Release.nsh', 'devcppnocompilerNoFonts.nsi', 'Fonts/test.ttf', 'Lang/English.lng',
+    '.github/workflows/build.yml', 'scripts/Test-Installer.ps1', 'scripts/Prepare-InstallerTests.ps1',
+    'installer/toolchains.yaml', 'installer/Release.nsh', 'devcppnocompilerNoFonts.nsi', 'Fonts/test.ttf', 'Lang/English.lng',
     'Templates/test.txt', 'Help/test.txt', 'Icons/test.ico', 'AStyle/test.exe', 'devcpp.exe.manifest',
     'devcpp.ico', 'COPYING.txt', 'NEWS.txt', 'Source/Tools/ConsolePauser/main.cpp',
     'Source\Tools\DevCppPortable\resource.rc', 'Source/Tools/ConsolePauser/test.inc',
@@ -96,6 +96,16 @@ if ($installers.needs -cne 'validation' -or $installers.if -cne $full -or $core.
     $installers.strategy.'fail-fast' -ne $false -or $core.run -cne $bundled.run -or
     !$bundled.run.Contains('Test-Installer.ps1 -Variant $env:VARIANT -RunInstaller')) {
     throw 'Full mode must run independent compiler installers and the compiler-free installer tests.'
+}
+
+$prepare = $installers.steps | Where-Object { $_['id'] -eq 'prepare' }
+$ids = @($installers.steps | ForEach-Object { $_['id'] })
+$index = [array]::IndexOf($ids, 'prepare')
+if ($index -lt 1 -or $ids[$index - 1] -cne 'distribution' -or $ids[$index + 1] -cne 'installer' -or
+    $prepare.Contains('if') -or $prepare['continue-on-error'] -or $bundled.Contains('if') -or $bundled['continue-on-error'] -or
+    !$prepare.run.Contains('Prepare-InstallerTests.ps1 -Variant $env:VARIANT -Metrics $metrics') -or
+    ($installers.steps | Where-Object { $_['run'] -match '(Install-Toolchains|Build-Helpers|Stage-Toolchains)\.ps1' })) {
+    throw 'Bundled installer tests must follow successful parallel preparation after distribution setup.'
 }
 
 if (!$bundled.run.Contains('$fastPackaging = $env:GITHUB_EVENT_NAME -eq ''pull_request''') -or

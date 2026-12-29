@@ -527,9 +527,11 @@ to `master` and PRs with an empty or unavailable diff always use Full.
 Full validation runs up to eight Windows jobs in parallel. The core job tests
 both compiler-free kits. Three jobs test the additional compiler distributions.
 Four separate runners test the w64devkit and WinLibs installers, each with and
-without fonts. Each runner stages its own payload and reports the time spent
-building and testing its installer. Isolation keeps the tests from overwriting
-each other's registry entries, settings and shortcuts.
+without fonts. Each runner verifies shared downloads, then builds the Win32
+helpers in one PowerShell process while another stages the compiler payload.
+Both must succeed before NSIS runs. The job summary reports elapsed preparation
+time and the duration of each parallel task. Separate runners keep installer
+tests from overwriting each other's registry entries, settings and shortcuts.
 
 In Full validation, pull requests use `-FastPackaging` for disposable installers.
 Pushes to `master` and manual Full runs use release compression. The same six
@@ -586,11 +588,11 @@ temporary test installer without running it. From the repository root, run
 ```powershell
 .\scripts\Install-DistributionDependencies.ps1
 .\scripts\Test-Installer.ps1
-# Also compile the w64devkit kit with test applications.
-.\scripts\Stage-Toolchains.ps1 -Variant w64devkit-no-fonts
+# Prepare the helpers and compiler payload together, as in Full validation.
+.\scripts\Prepare-InstallerTests.ps1 -Variant w64devkit-no-fonts
 .\scripts\Test-Installer.ps1 -Variant w64devkit-no-fonts
-# Compile WinLibs with private fonts, using the shared WinLibs stage.
-.\scripts\Stage-Toolchains.ps1 -Variant winlibs-fonts
+# Compile WinLibs with private fonts. Add -Offline to use cached downloads only.
+.\scripts\Prepare-InstallerTests.ps1 -Variant winlibs-fonts
 .\scripts\Test-Installer.ps1 -Variant winlibs-fonts
 # Repeat with the packaging settings used on pull requests.
 .\scripts\Test-Installer.ps1 -Variant winlibs-fonts -FastPackaging
