@@ -1,7 +1,7 @@
 #requires -Version 7.0
 <#
 .SYNOPSIS
-Select fast or full validation. Fast validation skips the NSIS installer steps.
+Select quick (w64devkit), fast (all compilers and staging) or full (also NSIS) validation.
 .PARAMETER BaseSha
 Base commit for the checked-out pull request merge. Both commits must be available locally.
 .PARAMETER ChangedFiles
@@ -18,7 +18,7 @@ param(
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 
-if ($EventName -ceq 'workflow_dispatch' -and $RequestedMode -ceq 'fast') { return 'fast' }
+if ($EventName -ceq 'workflow_dispatch' -and $RequestedMode -cin 'quick', 'fast') { return $RequestedMode }
 if ($EventName -cne 'pull_request') { return 'full' }
 
 if (!$PSBoundParameters.ContainsKey('ChangedFiles')) {
@@ -51,9 +51,15 @@ if (!$PSBoundParameters.ContainsKey('ChangedFiles')) {
     }
 }
 
-# Allow only known non-packaging inputs through the fast path. Scripts,
-# workflows, NSIS sources, assets and any unrecognized paths default to full.
+# Only recognized documentation and IDE files can skip installer tests.
+# A compiler-related unit raises the minimum to fast. Keep checking for full.
 if (!$ChangedFiles) { return 'full' }
+$mode = 'quick'
+$compilerUnits = @(
+    'Compiler', 'CompilerDiscovery', 'CompOptionsFrame', 'CompOptionsFrm', 'devCFG', 'devExec', 'devRun',
+    'Project', 'ProjectOptionsFrm', 'ProjectTypes', 'Macros', 'Templates', 'NewTemplateFrm',
+    'CPUFrm', 'Debugger', 'DebugReader', 'ProfileAnalysisFrm', 'Tests'
+)
 foreach ($file in $ChangedFiles) {
     if ([string]::IsNullOrWhiteSpace($file)) { return 'full' }
     $path = $file.Replace('\', '/')
@@ -63,5 +69,8 @@ foreach ($file in $ChangedFiles) {
         return 'full'
     }
     if ($path -notmatch '\ASource/.+\.(pas|dfm|dpr|dproj|inc|md|txt)\z') { return 'full' }
+    if ($path -match '\ASource/([^/]+)\.(pas|dfm|inc)\z' -and $Matches[1] -in $compilerUnits) {
+        $mode = 'fast'
+    }
 }
-return 'fast'
+return $mode

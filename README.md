@@ -393,7 +393,7 @@ On 64-bit Windows, test a staged variant directly with the following command.
 ```
 
 The test verifies the manifest before and after running the compiler probes.
-Each Windows CI job also stages and tests its individual distribution offline.
+In Fast and Full modes, each Windows CI job stages and tests its distribution offline.
 [Staging regression tests](scripts/Test-ToolchainStaging.ps1) use small local
 archives and the cached 7-Zip reader to exercise combined and compiler-free
 variants, Clang metadata and error recovery.
@@ -458,8 +458,8 @@ with `-pg` must produce profiling data that gprof can read.
 
 The script removes its temporary projects under `build/` and returns a
 nonzero exit code if any check fails. The [Windows workflow](.github/workflows/build.yml)
-tests w64devkit before building the helpers. WinLibs, MinGW-Builds and TDM-GCC
-run in separate parallel jobs so each reports its own result.
+tests w64devkit before building the helpers. In Fast and Full modes, WinLibs,
+MinGW-Builds and TDM-GCC run in separate parallel jobs.
 
 To test the IDE's discovery and settings code locally, install all four
 toolchains and run the following command with the Windows Delphi build
@@ -521,35 +521,41 @@ The tests remove the temporary directory afterward.
 
 ### GitHub Actions validation modes
 
-The [Windows build](.github/workflows/build.yml) runs all four required jobs
-in both modes. They check release metadata, test the 12 compiler targets
-before and after staging, and build and test the Win32 helpers.
+The [Windows build](.github/workflows/build.yml) reports all four required
+checks in every mode. Windows x64 always validates metadata, tests w64devkit
+on x86 and x64, and builds, tests and uploads the Win32 helpers.
 
-- **Fast** skips the two NSIS installer steps. Pull requests to `master` use
-  this mode when every changed file is ordinary IDE source or documentation
-  under `Source/`, the root `README.md`, `SECURITY.md` or `.gitignore`.
-- **Full** also builds and tests all six installer kits. It runs on every
-  push to `master` and on PRs that change workflows, scripts, helpers,
-  installer inputs, fonts, version information or unrecognized paths.
-  An empty or unavailable PR diff also selects full validation.
+| Mode | Pull request changes | Compiler and installer coverage |
+|---|---|---|
+| Quick | Ordinary IDE source and documentation under `Source/`, root `README.md`, `SECURITY.md` or `.gitignore` | Two w64devkit targets. The other jobs report the selection and skip compiler downloads and tests. No staging or installer tests. |
+| Fast | Compiler discovery, compiler and project settings, execution, debugging or profiling units | All 12 targets before and after staging. No installer tests. |
+| Full | Workflows, scripts, helpers, installer inputs, fonts, version files or unrecognized paths | All Fast checks plus all six NSIS installer kits. |
+
+The [selection rules](scripts/Get-BuildMode.ps1) use the most comprehensive
+mode required by any changed path, including both sides of a rename. Pushes
+to `master` and PRs with an empty or unavailable diff always use Full.
 
 For a manual run, choose **Actions → Windows build → Run workflow** and
-select `full` (default) or `fast`. The Windows and WinLibs job summaries show
-the selected mode. To test the [selection rules](scripts/Get-BuildMode.ps1)
-or preview a list of changed files locally, use PowerShell 7.
+select `full` (default), `fast` or `quick`. Each job summary shows the selected
+mode. Selection is path-based, so use a manual Fast run for compiler changes
+inside a general-purpose file such as `Source/main.pas`.
+
+Use PowerShell 7 to test the rules or preview changes locally.
 
 ```powershell
 .\scripts\Test-BuildMode.ps1
 .\scripts\Get-BuildMode.ps1 -EventName pull_request -ChangedFiles README.md,Source/main.pas
+.\scripts\Get-BuildMode.ps1 -EventName pull_request -ChangedFiles Source/CompilerDiscovery.pas
+.\scripts\Get-BuildMode.ps1 -EventName pull_request -ChangedFiles installer/toolchains.yaml
 ```
 
 ### GitHub Actions download cache
 
-Both modes reuse verified archives under `build/downloads/`. The Windows job
-caches 7-Zip, NSIS and w64devkit together. Each compiler matrix job caches
-7-Zip and its own compiler archives. Full WinLibs runs also restore the Windows
-downloads for the installer tests. Job summaries report the primary cache hit
-or miss.
+All modes reuse verified archives under `build/downloads/`. The Windows job
+caches 7-Zip, NSIS and w64devkit together. In Fast and Full modes, each
+compiler matrix job caches 7-Zip and its own compiler archives. Full WinLibs
+runs also restore the Windows downloads for the installer tests. Jobs that
+restore downloads report the primary cache hit or miss.
 
 Only runs on `master` save new entries. A pull request can reuse those entries
 as soon as a run on `master` has populated them. The keys include the runner OS,
@@ -559,7 +565,7 @@ The Windows key also includes [dependencies.yaml](installer/dependencies.yaml).
 Every run checks the pinned SHA-256 values before extraction. A missing or
 corrupt archive triggers a fresh download and another checksum check. Extracted
 tools, the PowerShell YAML module, staged files and build outputs stay out of
-the cache. All compiler and staging checks still run on a cache hit.
+the cache. A cache hit preserves all checks selected for the run.
 
 ### Testing the Windows installer
 
