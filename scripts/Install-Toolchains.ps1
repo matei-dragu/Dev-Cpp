@@ -99,16 +99,12 @@ function Install-Distribution([string]$Id, $Spec, [string]$Destination) {
     $cache = Join-Path $downloads $Id
     $archives = @{}
     [IO.Directory]::CreateDirectory($candidate) | Out-Null
-    foreach ($pkg in $Spec.packages) {
-        $archive = Get-ReleaseArchive $pkg $cache -Offline:$Offline
-        $stage = Join-Path $work "$Id-$($pkg.runtime)-$($pkg.host)"
-        Write-Host "  Extracting $Id $($pkg.localDirectory) for $($pkg.targets -join ', ')"
-        $timer = [Diagnostics.Stopwatch]::StartNew()
-        $payload = Expand-ToolchainArchive $reader $archive $pkg $stage
+    $expanded = Expand-ToolchainPackages $reader $Id $Spec.packages $cache $work -Offline:$Offline
+    foreach ($item in $expanded) {
+        $pkg = $item.Package
         $target = Join-Path $candidate $pkg.localDirectory
         $null = [IO.Directory]::CreateDirectory((Split-Path -Parent $target))
-        Move-ToolchainDirectory $payload $target
-        Write-Host ('  [OK] Extracted {0} in {1:N1}s' -f (Split-Path -Leaf $archive), $timer.Elapsed.TotalSeconds)
+        Move-ToolchainDirectory $item.Source $target
         $archives[$pkg.localDirectory] = $pkg.sha256
     }
     if ($Spec.Contains('runtimes')) {
