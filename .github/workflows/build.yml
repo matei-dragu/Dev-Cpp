@@ -13,6 +13,10 @@ on:
         options: [full, fast, quick]
         default: full
         required: true
+      split_winlibs:
+        description: Benchmark separate WinLibs clean install and upgrade/repair tests (Full only, adds two Windows jobs)
+        type: boolean
+        default: false
 
 # A newer run supersedes earlier runs for the same pull request only.
 concurrency:
@@ -39,6 +43,7 @@ jobs:
     timeout-minutes: 6
     outputs:
       mode: ${{ steps.select.outputs.mode }}
+      installer_matrix: ${{ steps.select.outputs.installer_matrix }}
     steps:
       - name: Checkout validation selector
         uses: &checkout-action actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -49,16 +54,22 @@ jobs:
         with:
           persist-credentials: false
           # The selector compares tree paths without reading the changed files.
-          sparse-checkout: scripts/Get-BuildMode.ps1
+          sparse-checkout: |
+            scripts/Get-BuildMode.ps1
+            scripts/Get-InstallerMatrix.ps1
           sparse-checkout-cone-mode: false
           fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
 
       - name: Select validation mode
         id: select
+        env:
+          SPLIT_WINLIBS: ${{ inputs.split_winlibs }}
         run: |
           $mode = ./scripts/Get-BuildMode.ps1
           if ($mode -cnotin 'quick', 'fast', 'full') { throw "Invalid validation mode '$mode'." }
+          $matrix = ./scripts/Get-InstallerMatrix.ps1 -Mode $mode -SplitWinLibs:($env:SPLIT_WINLIBS -eq 'true')
           "mode=$mode" >> $env:GITHUB_OUTPUT
+          "installer_matrix=$matrix" >> $env:GITHUB_OUTPUT
           "Validation mode — $mode" >> $env:GITHUB_STEP_SUMMARY
 
   windows:
@@ -166,6 +177,7 @@ jobs:
         env:
           VARIANT: no-compiler-fonts
           BUNDLE_ONLY: 'false'
+          BUNDLE_SCENARIO: Full
         run: &test-installer |
           $bundleOnly = $env:BUNDLE_ONLY -eq 'true'
           $fastPackaging = $env:GITHUB_EVENT_NAME -eq 'pull_request'
@@ -175,6 +187,7 @@ jobs:
           $timer = [Diagnostics.Stopwatch]::StartNew()
           try {
             ./scripts/Test-Installer.ps1 -Variant $env:VARIANT -RunInstaller -BundleOnly:$bundleOnly `
+              -BundleScenario $env:BUNDLE_SCENARIO `
               -PrepareBundle -PreparationMetrics $preparation -LifecycleMetrics $lifecycle `
               -FastPackaging:$fastPackaging -PackagingMetrics $metrics
           } finally {
@@ -338,18 +351,17 @@ jobs:
   # Installer tests change Windows registration, file associations and shortcuts.
   # Each combination gets a disposable runner with its own verified stage.
   installers:
-    name: Installer (${{ matrix.toolchain }}-${{ matrix.fonts }})
+    name: Installer (${{ matrix.variant }})${{ matrix.scenario != 'Full' && format(' - {0}', matrix.scenario) || '' }}
     needs: validation
     if: *full
     runs-on: windows-2022
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      matrix:
-        toolchain: [w64devkit, winlibs]
-        fonts: [no-fonts, fonts]
+      matrix: ${{ fromJSON(needs.validation.outputs.installer_matrix) }}
     env:
-      VARIANT: ${{ matrix.toolchain }}-${{ matrix.fonts }}
+      VARIANT: ${{ matrix.variant }}
+      BUNDLE_SCENARIO: ${{ matrix.scenario }}
     steps:
       - *checkout
       - *restore-build-tools
@@ -366,7 +378,7 @@ jobs:
 
       - *install-dependencies
 
-      - name: Prepare bundle and test installation, upgrade, repair and removal
+      - name: Prepare bundle and test installer lifecycle
         id: installer
         env:
           BUNDLE_ONLY: 'true'
@@ -382,6 +394,7 @@ jobs:
             "## Full validation — $env:VARIANT"
             "| Check | Result |"
             "| --- | --- |"
+            "| Bundle scenario | $env:BUNDLE_SCENARIO |"
             "| Build tool download cache | $env:BUILD_CACHE |"
             if ('${{ steps.compiler_downloads.outcome }}' -ne 'skipped') {
               "| Compiler download cache | $env:COMPILER_CACHE |"

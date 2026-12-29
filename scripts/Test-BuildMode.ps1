@@ -49,7 +49,7 @@ Assert-BuildMode 'Compiler change after docs' fast @{
     EventName = 'pull_request'; ChangedFiles = $routine + 'Source/Debugger.pas'
 }
 foreach ($path in @(
-    '.github/workflows/build.yml', 'scripts/Test-Installer.ps1', 'scripts/Prepare-InstallerTests.ps1',
+    '.github/workflows/build.yml', 'scripts/Get-InstallerMatrix.ps1', 'scripts/Test-Installer.ps1', 'scripts/Prepare-InstallerTests.ps1',
     'installer/toolchains.yaml', 'installer/Release.nsh', 'devcppnocompilerNoFonts.nsi', 'Fonts/test.ttf', 'Lang/English.lng',
     'Templates/test.txt', 'Help/test.txt', 'Icons/test.ico', 'AStyle/test.exe', 'devcpp.exe.manifest',
     'devcpp.ico', 'COPYING.txt', 'NEWS.txt', 'Source/Tools/ConsolePauser/main.cpp',
@@ -79,7 +79,8 @@ Write-Host '[OK] Quick, fast and full validation, compiler and installer inputs,
 if (!$CheckWorkflow) { return }
 
 . "$PSScriptRoot/Import-BuildModules.ps1"
-$jobs = (Read-DistributionYaml -Path "$PSScriptRoot/../.github/workflows/build.yml" -Offline).jobs
+$workflow = Read-DistributionYaml -Path "$PSScriptRoot/../.github/workflows/build.yml" -Offline
+$jobs = $workflow.jobs
 $gate = $jobs.required
 if ($gate.name -cne 'Windows x64' -or $gate.if -cne 'always()' -or
     (Compare-Object @('validation', 'windows', 'toolchains', 'installers') $gate.needs -CaseSensitive) -or
@@ -102,6 +103,21 @@ if ($core['continue-on-error'] -or $core.env.BUNDLE_ONLY -cne 'false' -or $bundl
     !$core.run.Contains('$bundleOnly = $env:BUNDLE_ONLY -eq ''true''') -or
     !$core.run.Contains('-RunInstaller -BundleOnly:$bundleOnly')) {
     throw 'Shared installer scenarios must run in the core job and only bundle-specific scenarios in the matrix.'
+}
+
+$benchmark = $workflow.on.workflow_dispatch.inputs.split_winlibs
+$selector = $jobs.validation.steps | Where-Object { $_['id'] -eq 'select' }
+$paths = $jobs.validation.steps[0].with.'sparse-checkout' -split '\s+'
+if ($benchmark.type -cne 'boolean' -or $benchmark.default -isnot [bool] -or $benchmark.default -or
+    $paths -cnotcontains 'scripts/Get-InstallerMatrix.ps1' -or
+    $selector.env.SPLIT_WINLIBS -cne '${{ inputs.split_winlibs }}' -or
+    !$selector.run.Contains('./scripts/Get-InstallerMatrix.ps1 -Mode $mode -SplitWinLibs:($env:SPLIT_WINLIBS -eq ''true'')') -or
+    !$selector.run.Contains('"installer_matrix=$matrix" >> $env:GITHUB_OUTPUT') -or
+    $jobs.validation.outputs.installer_matrix -cne '${{ steps.select.outputs.installer_matrix }}' -or
+    $installers.strategy.matrix -cne '${{ fromJSON(needs.validation.outputs.installer_matrix) }}' -or
+    $installers.env.VARIANT -cne '${{ matrix.variant }}' -or $installers.env.BUNDLE_SCENARIO -cne '${{ matrix.scenario }}' -or
+    $core.env.BUNDLE_SCENARIO -cne 'Full' -or !$bundled.run.Contains('-BundleScenario $env:BUNDLE_SCENARIO')) {
+    throw 'The manual WinLibs benchmark must be opt-in and pass each selected scenario to its own installer runner.'
 }
 
 # Keep staging and its first consumer in one invocation. Separate commands
@@ -147,18 +163,39 @@ if (!$invocation.Contains('-LifecycleMetrics $lifecycle') -or
 # default kit to test upgrades and rejection of incompatible downgrades.
 $release = Get-ReleaseMetadata
 $available = Get-InstallerOptions $release | Where-Object { $_.Format -eq 'nsis' -and $_.Status -eq 'Available' }
-$matrix = $installers.strategy.matrix
-if ($release.Installers[$core.env.VARIANT].Toolchains.Count -or !$release.Installers[$core.env.VARIANT].Fonts) {
-    throw 'The core installer step must exercise the compiler-free font lifecycle.'
+$shared = @($release.DefaultInstaller.Id, $core.env.VARIANT)
+$compilerFree = $available.Variant | Where-Object { !$release.Installers[$_].Toolchains.Count }
+if ((Compare-Object $compilerFree $shared -CaseSensitive) -or !$release.Installers[$core.env.VARIANT].Fonts) {
+    throw 'The core installer step must exercise both compiler-free kits including the font lifecycle.'
 }
-$kits = @($release.DefaultInstaller.Id, $core.env.VARIANT)
-foreach ($toolchain in $matrix.toolchain) {
-    foreach ($fonts in $matrix.fonts) {
-        $kits += $installers.env.VARIANT.Replace('${{ matrix.toolchain }}', $toolchain).Replace('${{ matrix.fonts }}', $fonts)
+$bundles = $available.Variant | Where-Object { $_ -cnotin $compilerFree }
+$standard = foreach ($kit in $bundles) { "$kit/Full" }
+$split = foreach ($kit in $bundles) {
+    if ($kit -clike 'winlibs-*') { "$kit/CleanInstall", "$kit/UpgradeRepair" }
+    else { "$kit/Full" }
+}
+
+function Assert-InstallerMatrix {
+    param([string]$EventName, [string]$Mode, [switch]$SplitWinLibs, [string[]]$Expected = $standard)
+    $json = & "$PSScriptRoot/Get-InstallerMatrix.ps1" -EventName $EventName -Mode $Mode -SplitWinLibs:$SplitWinLibs
+    if ($json -isnot [string] -or $json -match '[\r\n]') { throw 'Expected one JSON line for GITHUB_OUTPUT.' }
+    $matrix = $json | ConvertFrom-Json -AsHashtable
+    $actual = foreach ($entry in $matrix.include) {
+        if (!$release.Installers[$entry.variant].Toolchains.Contains($entry.toolchain)) {
+            throw "Invalid compiler cache selection for $($entry.variant)."
+        }
+        "$($entry.variant)/$($entry.scenario)"
+    }
+    if ($matrix.Count -ne 1 -or (Compare-Object $Expected $actual -CaseSensitive)) {
+        throw "Unexpected installer scenarios for $EventName $Mode (split=$SplitWinLibs): $actual"
     }
 }
-if ($matrix.Contains('exclude') -or $matrix.Contains('include') -or
-    (Compare-Object $available.Variant $kits -CaseSensitive)) {
-    throw "Full validation must cover the available NSIS kits. Workflow lists $($kits -join ', ')."
+Assert-InstallerMatrix workflow_dispatch full
+Assert-InstallerMatrix workflow_dispatch full -SplitWinLibs -Expected $split
+foreach ($eventName in 'push', 'pull_request') {
+    Assert-InstallerMatrix $eventName full
+    Assert-InstallerMatrix $eventName full -SplitWinLibs
 }
-Write-Host "[OK] Four protected checks, $($kits.Count) NSIS kits and one shared installer suite in Full validation."
+foreach ($mode in 'quick', 'fast') { Assert-InstallerMatrix workflow_dispatch $mode -SplitWinLibs }
+Write-Host "[OK] Four protected checks, $($available.Count) NSIS kits and one shared installer suite in Full validation."
+Write-Host "[OK] $($standard.Count) bundle jobs by default and $($split.Count) for the manual Full WinLibs benchmark."

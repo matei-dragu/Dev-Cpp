@@ -535,7 +535,7 @@ The [selection rules](scripts/Get-BuildMode.ps1) use the most comprehensive
 mode required by any changed path, including both sides of a rename. Pushes
 to `master` and PRs with an empty or unavailable diff always use Full.
 
-Full validation runs up to eight Windows jobs in parallel. The core job tests
+By default, Full validation runs up to eight Windows jobs in parallel. The core job tests
 both compiler-free kits and runs the shared header, branding and upgrade checks
 once. Three jobs test the additional compiler distributions. Four separate
 runners test the w64devkit and WinLibs installers, each with and without fonts.
@@ -566,6 +566,17 @@ For a manual run, choose **Actions → Windows build → Run workflow** and
 select `full` (default), `fast` or `quick`. Each job summary shows the selected
 mode. Selection is path-based, so use a manual Fast run for compiler changes
 inside a general-purpose file such as `Source/main.pas`.
+
+To benchmark WinLibs, run `full` twice on the same commit. Leave the
+**Benchmark separate WinLibs clean install and upgrade/repair tests** checkbox
+off for the first run and enable it for the second. For each WinLibs kit,
+`CleanInstall` tests the installed compiler, downgrade rejection and removal.
+`UpgradeRepair` starts from the compiler-free kit and tests upgrade, repair,
+file ownership and removal. The split adds two Windows jobs, each with its own
+preparation and packaging, so it can cost more runner minutes. Compare elapsed
+workflow time and the slowest WinLibs job with similar cache hits. Use the job
+summaries to compare preparation, packaging and lifecycle timings. Pull requests,
+pushes, Quick and Fast ignore this option.
 
 Use PowerShell 7 to test the rules or preview changes locally.
 
