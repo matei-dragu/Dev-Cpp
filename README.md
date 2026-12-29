@@ -521,9 +521,9 @@ The tests remove the temporary directory afterward.
 
 ### GitHub Actions validation modes
 
-The [Windows build](.github/workflows/build.yml) reports all four required
-checks in every mode. Windows x64 always validates metadata, tests w64devkit
-on x86 and x64, and builds, tests and uploads the Win32 helpers.
+The [Windows build](.github/workflows/build.yml) selects a validation mode once
+for the entire run. The core Windows job always validates metadata, tests
+w64devkit on x86 and x64, and builds, tests and uploads the Win32 helpers.
 
 | Mode | Pull request changes | Compiler and installer coverage |
 |---|---|---|
@@ -534,6 +534,19 @@ on x86 and x64, and builds, tests and uploads the Win32 helpers.
 The [selection rules](scripts/Get-BuildMode.ps1) use the most comprehensive
 mode required by any changed path, including both sides of a rename. Pushes
 to `master` and PRs with an empty or unavailable diff always use Full.
+
+Full validation runs up to eight Windows jobs in parallel. The core job tests
+both compiler-free kits. Three jobs test the additional compiler distributions.
+Four separate runners test the w64devkit and WinLibs installers, each with and
+without fonts. Each runner stages its own payload and reports the time spent
+building and testing its installer. Isolation keeps the tests from overwriting
+each other's registry entries, settings and shortcuts.
+
+The four required check names stay the same. The three compiler checks report
+their results individually. `Windows x64` is the final check for mode selection,
+the core build, the compiler jobs and the installer matrix. Only Quick and Fast
+expect the installer matrix to be skipped. A failed or cancelled job blocks
+the check from passing.
 
 For a manual run, choose **Actions → Windows build → Run workflow** and
 select `full` (default), `fast` or `quick`. Each job summary shows the selected
@@ -547,15 +560,18 @@ Use PowerShell 7 to test the rules or preview changes locally.
 .\scripts\Get-BuildMode.ps1 -EventName pull_request -ChangedFiles README.md,Source/main.pas
 .\scripts\Get-BuildMode.ps1 -EventName pull_request -ChangedFiles Source/CompilerDiscovery.pas
 .\scripts\Get-BuildMode.ps1 -EventName pull_request -ChangedFiles installer/toolchains.yaml
+# Also compare the workflow with the available NSIS kits and required checks.
+# Requires the project-local YAML parser from Install-DistributionDependencies.ps1.
+.\scripts\Test-BuildMode.ps1 -CheckWorkflow
 ```
 
 ### GitHub Actions download cache
 
-All modes reuse verified archives under `build/downloads/`. The Windows job
+All modes reuse verified archives under `build/downloads/`. The core Windows job
 caches 7-Zip, NSIS and w64devkit together. In Fast and Full modes, each
-compiler matrix job caches 7-Zip and its own compiler archives. Full WinLibs
-runs also restore the Windows downloads for the installer tests. Jobs that
-restore downloads report the primary cache hit or miss.
+compiler matrix job caches 7-Zip and its own compiler archives. Installer jobs
+restore the core downloads and, for WinLibs kits, the WinLibs archives. They
+report cache hits and misses and never publish cache entries.
 
 Only runs on `master` save new entries. A pull request can reuse those entries
 as soon as a run on `master` has populated them. The keys include the runner OS,
@@ -602,8 +618,9 @@ upgrades a compiler-free installation, repairs missing fonts and GCC executables
 in every package and checks that removal preserves unrelated files.
 Silent uninstallation also deletes IDE settings, so keep live tests on CI.
 
-In both modes the Windows x64 job uploads only the two helpers as
-`devcpp-helpers-win32` after its checks pass.
+In all three modes the core Windows job uploads only the two helpers as
+`devcpp-helpers-win32` after its own checks pass. The separate installer
+jobs may still be running when the artifact becomes available.
 
 ### Before distributing a compiler kit
 
