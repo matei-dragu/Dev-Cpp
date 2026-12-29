@@ -6,19 +6,34 @@ Compiler-free variants run an unprivileged version probe with no installation ac
 Only GitHub-hosted Windows runners may run the lifecycle tests with -RunInstaller.
 .PARAMETER Variant
 Also test a font or compiler variant using its verified local inputs.
+.PARAMETER PrepareBundle
+For kits with a compiler, build the helpers and stage the payload in parallel before packaging.
+.PARAMETER Offline
+Use cached downloads only during bundle preparation.
+.PARAMETER PreparationMetrics
+Optional hashtable for preparation status and timings.
 .PARAMETER FastPackaging
 Store disposable test payloads without compression when they fit safely in NSIS.
 .PARAMETER PackagingMetrics
 Optional hashtable for the selected kit's compression mode, bytes and NSIS seconds.
 #>
 [CmdletBinding()]
-param([switch]$RunInstaller, [string]$Variant, [switch]$FastPackaging, [hashtable]$PackagingMetrics)
+param(
+    [switch]$RunInstaller,
+    [string]$Variant,
+    [switch]$PrepareBundle,
+    [switch]$Offline,
+    [hashtable]$PreparationMetrics = @{},
+    [switch]$FastPackaging,
+    [hashtable]$PackagingMetrics
+)
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 if (!$IsWindows -or ![Environment]::Is64BitProcess) {
     throw 'Use 64-bit PowerShell 7 on Windows.'
 }
+if ($Offline -and !$PrepareBundle) { throw '-Offline requires -PrepareBundle.' }
 if ($RunInstaller) {
     # Silent removal also deletes user configuration. Never run it on a developer PC.
     if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
@@ -395,6 +410,18 @@ function Test-InstallerLifecycle {
     Uninstall-AndVerify -ExpectedC 'NewEditor.c' -Preserve @{ $userFile = 'int main() {}' }
 }
 
+$manifest = $null
+if ($selected.Kit.Toolchains.Count) {
+    if ($PrepareBundle) {
+        $PreparationMetrics.status = 'failure'
+        $manifest = & "$PSScriptRoot/Prepare-InstallerTests.ps1" -Variant $selected.Kit.Id -Offline:$Offline -Metrics $PreparationMetrics -PassThru
+        $PreparationMetrics.status = 'success'
+    } else {
+        # A separate invocation must independently verify the stage on disk.
+        $manifest = Invoke-ToolchainStaging -Release $metadata -Variant $selected.Kit.Id -CheckOnly -PassThru
+    }
+}
+
 $tools = Read-DistributionYaml -Path (Join-Path $repo 'installer/toolchains.yaml') -Offline
 $dependencies = Read-DistributionYaml -Path (Join-Path $repo 'installer/dependencies.yaml') -Offline
 $bin = Join-Path $build "toolchains/w64devkit/$($tools.toolchains.w64devkit.version)/x64/bin"
@@ -410,11 +437,7 @@ try {
     if (!$selected.Kit.Toolchains.Count) { Test-WindowsRequirement }
     $bundled = $null
     if ($selected.Kit.Id -ne $layout.Kit.Id) {
-        $manifest = $null
         if ($selected.Kit.Fonts) { Copy-InstallerFonts $stage }
-        if ($selected.Kit.Toolchains.Count) {
-            $manifest = Invoke-ToolchainStaging -Release $metadata -Variant $selected.Kit.Id -CheckOnly -PassThru
-        }
         $setup = Invoke-InstallerCompiler $stage $selected $makeNsis -Manifest $manifest -FastPackaging:$FastPackaging -Metrics $PackagingMetrics
         $bundled = [pscustomobject]@{ Identity = $metadata; Setup = $setup }
     }

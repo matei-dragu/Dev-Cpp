@@ -394,7 +394,18 @@ On 64-bit Windows, test a staged variant directly with the following command.
 ```
 
 The test verifies the manifest before and after running the compiler probes.
-In Fast and Full modes, each Windows CI job stages and tests its distribution offline.
+Fast and Full CI use a single command to stage from cached downloads and test
+each distribution. For example, run
+
+```powershell
+.\scripts\Test-Toolchains.ps1 -StagedVariant winlibs-no-fonts -StageOffline
+```
+
+Staging creates a verified inventory or checks an existing one. That first
+scan covers the preflight. The test still checks every file after the probes.
+Omit `-StageOffline` to require an existing stage. Installed and extracted kits
+always get independent checks before and after the probes.
+
 [Staging regression tests](scripts/Test-ToolchainStaging.ps1) use small local
 archives and the cached 7-Zip reader to exercise combined and compiler-free
 variants, Clang metadata and error recovery.
@@ -528,10 +539,12 @@ Full validation runs up to eight Windows jobs in parallel. The core job tests
 both compiler-free kits. Three jobs test the additional compiler distributions.
 Four separate runners test the w64devkit and WinLibs installers, each with and
 without fonts. Each runner verifies shared downloads, then builds the Win32
-helpers in one PowerShell process while another stages the compiler payload.
-Both must succeed before NSIS runs. The job summary reports elapsed preparation
-time and the duration of each parallel task. Separate runners keep installer
-tests from overwriting each other's registry entries, settings and shortcuts.
+helpers in a background process while the installer test stages the compiler.
+After both tasks succeed, the test uses the verified manifest in memory to
+compile the installer. This avoids scanning the stage twice. The job summary
+reports preparation, both parallel tasks and installer test time separately.
+Separate runners keep tests from overwriting each other's registry entries,
+settings and shortcuts.
 
 In Full validation, pull requests use `-FastPackaging` for disposable installers.
 Pushes to `master` and manual Full runs use release compression. The same six
@@ -582,20 +595,20 @@ the cache. A cache hit preserves all checks selected for the run.
 
 ### Testing the Windows installer
 
-After building the helpers, use 64-bit PowerShell 7 on Windows to compile a
-temporary test installer without running it. From the repository root, run
+Use 64-bit PowerShell 7 on Windows to compile temporary installers without
+running them. For compiler bundles, `-PrepareBundle` builds the helpers and
+stages the compiler in one invocation. Add `-Offline` if all the required
+archives are already cached. From the repository root, run
 
 ```powershell
 .\scripts\Install-DistributionDependencies.ps1
+.\scripts\Test-Installer.ps1 -Variant w64devkit-no-fonts -PrepareBundle
+# The compiler-free test can now use the built helpers.
 .\scripts\Test-Installer.ps1
-# Prepare the helpers and compiler payload together, as in Full validation.
-.\scripts\Prepare-InstallerTests.ps1 -Variant w64devkit-no-fonts
-.\scripts\Test-Installer.ps1 -Variant w64devkit-no-fonts
-# Compile WinLibs with private fonts. Add -Offline to use cached downloads only.
-.\scripts\Prepare-InstallerTests.ps1 -Variant winlibs-fonts
+# Compile WinLibs with fonts using the packaging settings used on pull requests.
+.\scripts\Test-Installer.ps1 -Variant winlibs-fonts -PrepareBundle -FastPackaging
+# A separate invocation verifies the existing stage again before packaging.
 .\scripts\Test-Installer.ps1 -Variant winlibs-fonts
-# Repeat with the packaging settings used on pull requests.
-.\scripts\Test-Installer.ps1 -Variant winlibs-fonts -FastPackaging
 ```
 
 `-FastPackaging` skips compression and duplicate block detection to save CPU

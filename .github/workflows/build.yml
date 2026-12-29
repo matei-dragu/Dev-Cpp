@@ -137,8 +137,7 @@ jobs:
         if: &all-compilers needs.validation.outputs.mode != 'quick'
         run: |
           ./scripts/Test-ToolchainStaging.ps1
-          ./scripts/Stage-Toolchains.ps1 -Variant w64devkit-no-fonts -Offline
-          ./scripts/Test-Toolchains.ps1 -StagedVariant w64devkit-no-fonts
+          ./scripts/Test-Toolchains.ps1 -StagedVariant w64devkit-no-fonts -StageOffline
 
       - name: Verify executable versions
         id: tools
@@ -169,11 +168,21 @@ jobs:
         run: &test-installer |
           $fastPackaging = $env:GITHUB_EVENT_NAME -eq 'pull_request'
           $metrics = @{}
+          $preparation = @{}
           $timer = [Diagnostics.Stopwatch]::StartNew()
           try {
-            ./scripts/Test-Installer.ps1 -Variant $env:VARIANT -RunInstaller -FastPackaging:$fastPackaging -PackagingMetrics $metrics
+            ./scripts/Test-Installer.ps1 -Variant $env:VARIANT -RunInstaller -PrepareBundle -PreparationMetrics $preparation -FastPackaging:$fastPackaging -PackagingMetrics $metrics
           } finally {
-            "duration=$($timer.Elapsed.ToString('hh\:mm\:ss'))" >> $env:GITHUB_OUTPUT
+            $elapsed = $timer.Elapsed
+            if ($preparation.status) {
+              foreach ($key in 'status', 'helpers', 'staging', 'duration') {
+                "prepare_$key=$($preparation[$key])" >> $env:GITHUB_OUTPUT
+              }
+              $elapsed -= [timespan]$preparation.duration
+            }
+            if ($preparation.status -ne 'failure') {
+              "duration=$($elapsed.ToString('hh\:mm\:ss'))" >> $env:GITHUB_OUTPUT
+            }
             if ($metrics.Mode) {
               "packaging=$($metrics.Mode), $($metrics.Bytes) bytes, $($metrics.Seconds)s" >> $env:GITHUB_OUTPUT
             }
@@ -307,8 +316,7 @@ jobs:
         if: *all-compilers
         run: |
           $variant = "$env:TOOLCHAIN-no-fonts"
-          ./scripts/Stage-Toolchains.ps1 -Variant $variant -Offline
-          ./scripts/Test-Toolchains.ps1 -StagedVariant $variant
+          ./scripts/Test-Toolchains.ps1 -StagedVariant $variant -StageOffline
 
   # Installer tests change Windows registration, file associations and shortcuts.
   # Each combination gets a disposable runner with its own verified stage.
@@ -341,19 +349,7 @@ jobs:
 
       - *install-dependencies
 
-      - name: Build helpers and stage installer payload in parallel
-        id: prepare
-        run: |
-          $metrics = @{}
-          try {
-            ./scripts/Prepare-InstallerTests.ps1 -Variant $env:VARIANT -Metrics $metrics
-          } finally {
-            foreach ($key in 'helpers', 'staging', 'duration') {
-              "$key=$($metrics[$key])" >> $env:GITHUB_OUTPUT
-            }
-          }
-
-      - name: Test installation, upgrade, repair and removal
+      - name: Prepare bundle and test installation, upgrade, repair and removal
         id: installer
         run: *test-installer
 
@@ -371,11 +367,11 @@ jobs:
             if ('${{ steps.compiler_downloads.outcome }}' -ne 'skipped') {
               "| Compiler download cache | $env:COMPILER_CACHE |"
             }
-            '| Preparation | ${{ steps.prepare.outcome }} |'
-            '| Preparation wall time | ${{ steps.prepare.outputs.duration }} |'
-            '| w64devkit and helpers | ${{ steps.prepare.outputs.helpers }} |'
-            '| Payload staging | ${{ steps.prepare.outputs.staging }} |'
-            '| Installer tests | ${{ steps.installer.outcome }} |'
+            '| Preparation | ${{ steps.installer.outputs.prepare_status }} |'
+            '| Preparation wall time | ${{ steps.installer.outputs.prepare_duration }} |'
+            '| w64devkit and helpers | ${{ steps.installer.outputs.prepare_helpers }} |'
+            '| Payload staging | ${{ steps.installer.outputs.prepare_staging }} |'
+            '| Preparation and installer tests | ${{ steps.installer.outcome }} |'
             '| NSIS (selected kit) | ${{ steps.installer.outputs.packaging }} |'
             '| Installer test duration | ${{ steps.installer.outputs.duration }} |'
           ) >> $env:GITHUB_STEP_SUMMARY
