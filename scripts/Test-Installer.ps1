@@ -6,9 +6,13 @@ Compiler-free variants run an unprivileged version probe with no installation ac
 Only GitHub-hosted Windows runners may run the lifecycle tests with -RunInstaller.
 .PARAMETER Variant
 Also test a font or compiler variant using its verified local inputs.
+.PARAMETER FastPackaging
+Store disposable test payloads without compression when they fit safely in NSIS.
+.PARAMETER PackagingMetrics
+Optional hashtable for the selected kit's compression mode, bytes and NSIS seconds.
 #>
 [CmdletBinding()]
-param([switch]$RunInstaller, [string]$Variant)
+param([switch]$RunInstaller, [string]$Variant, [switch]$FastPackaging, [hashtable]$PackagingMetrics)
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
@@ -55,7 +59,8 @@ function New-TestInstaller {
         [IO.File]::WriteAllText((Join-Path $stage "$name.map"), "Test fixture for $name")
     }
 
-    $package = Invoke-InstallerCompiler $stage $layout $makeNsis
+    $metrics = if ($selected.Kit.Id -eq $layout.Kit.Id) { $PackagingMetrics }
+    $package = Invoke-InstallerCompiler $stage $layout $makeNsis -FastPackaging:$FastPackaging -Metrics $metrics
     Write-Host "[OK] Compiled $scriptName with the Win32 helpers and test fixtures."
     return $package
 }
@@ -132,7 +137,7 @@ function New-IdentityFixture([string]$Name, [string]$Slug) {
     $identity = Get-ReleaseMetadata -Path $sample -Commit ''
     $testLayout = Get-InstallerLayout $identity
     Set-InstallerRelease $stage $identity
-    $path = Invoke-InstallerCompiler $stage $testLayout $makeNsis
+    $path = Invoke-InstallerCompiler $stage $testLayout $makeNsis -FastPackaging:$FastPackaging
     [pscustomobject]@{ Identity = $identity; Setup = $path }
 }
 
@@ -410,7 +415,7 @@ try {
         if ($selected.Kit.Toolchains.Count) {
             $manifest = Invoke-ToolchainStaging -Release $metadata -Variant $selected.Kit.Id -CheckOnly -PassThru
         }
-        $setup = Invoke-InstallerCompiler $stage $selected $makeNsis -Manifest $manifest
+        $setup = Invoke-InstallerCompiler $stage $selected $makeNsis -Manifest $manifest -FastPackaging:$FastPackaging -Metrics $PackagingMetrics
         $bundled = [pscustomobject]@{ Identity = $metadata; Setup = $setup }
     }
     $previous = New-IdentityFixture $previousName 'Dev-Cpp'

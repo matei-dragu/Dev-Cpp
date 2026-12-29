@@ -98,6 +98,12 @@ if ($installers.needs -cne 'validation' -or $installers.if -cne $full -or $core.
     throw 'Full mode must run independent compiler installers and the compiler-free installer tests.'
 }
 
+if (!$bundled.run.Contains('$fastPackaging = $env:GITHUB_EVENT_NAME -eq ''pull_request''') -or
+    !$bundled.run.Contains('-FastPackaging:$fastPackaging -PackagingMetrics $metrics') -or
+    !$bundled.run.Contains('packaging=$($metrics.Mode), $($metrics.Bytes) bytes, $($metrics.Seconds)s')) {
+    throw 'Only pull requests should use fast test packaging. Report the actual NSIS mode, size and duration.'
+}
+
 # Each Test-Installer invocation includes the default kit. Count it only once.
 $release = Get-ReleaseMetadata
 $available = Get-InstallerOptions $release | Where-Object { $_.Format -eq 'nsis' -and $_.Status -eq 'Available' }

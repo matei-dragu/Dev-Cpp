@@ -26,6 +26,12 @@ ShowInstDetails show
 AutoCloseWindow false
 SilentInstall normal
 CRCCheck on
+!ifdef DEVCPP_FAST_PACKAGING
+; Disposable tests only. Solid compression would ignore SetCompress off.
+SetCompressor /FINAL zlib
+SetCompress off
+SetDatablockOptimize off
+!else
 !ifdef DEVCPP_LARGE_PAYLOAD
 ; Avoid offsets into a multi-gigabyte uncompressed solid stream.
 SetCompressor /FINAL zlib
@@ -33,6 +39,7 @@ SetCompressor /FINAL zlib
 SetCompressor /SOLID /FINAL lzma
 !endif
 SetDatablockOptimize on
+!endif
 SetOverwrite try
 XPStyle on
 !include "installer\Toolchains.nsh"

@@ -10,6 +10,17 @@ Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/Import-BuildModules.ps1"
 $repo = Split-Path -Parent $PSScriptRoot
+# Check both size boundaries without allocating multi-gigabyte fixtures.
+if ((Get-InstallerCompression 0 0) -ne 'solid-lzma' -or
+    (Get-InstallerCompression (2GB - 256MB) 0) -ne 'solid-lzma' -or
+    (Get-InstallerCompression (2GB - 256MB + 1) 0) -ne 'zlib' -or
+    (Get-InstallerCompression 0 0 -FastPackaging) -ne 'store' -or
+    (Get-InstallerCompression (2GB - 132MB) 4MB -FastPackaging) -ne 'store' -or
+    (Get-InstallerCompression (2GB - 132MB) (4MB + 1) -FastPackaging) -ne 'zlib') {
+    throw 'Incorrect NSIS release compression or fast packaging size limit.'
+}
+Write-Host '[OK] NSIS compression defaults and fast packaging size fallback.'
+
 $catalog = Get-ToolchainMetadata -Offline
 $release = Get-ReleaseMetadata
 $matrix = @($catalog.toolchains.Keys | Where-Object { $catalog.toolchains[$_].enabled -and

@@ -526,6 +526,12 @@ without fonts. Each runner stages its own payload and reports the time spent
 building and testing its installer. Isolation keeps the tests from overwriting
 each other's registry entries, settings and shortcuts.
 
+In Full validation, pull requests use `-FastPackaging` for disposable installers.
+Pushes to `master` and manual Full runs use release compression. The same six
+kits and installation checks run in both cases. Each installer job reports the
+selected kit's compression mode, size in bytes and NSIS compile time separately
+from the total test duration.
+
 The four required check names stay the same. The three compiler checks report
 their results individually. `Windows x64` is the final check for mode selection,
 the core build, the compiler jobs and the installer matrix. Only Quick and Fast
@@ -581,7 +587,16 @@ temporary test installer without running it. From the repository root, run
 # Compile WinLibs with private fonts, using the shared WinLibs stage.
 .\scripts\Stage-Toolchains.ps1 -Variant winlibs-fonts
 .\scripts\Test-Installer.ps1 -Variant winlibs-fonts
+# Repeat with the packaging settings used on pull requests.
+.\scripts\Test-Installer.ps1 -Variant winlibs-fonts -FastPackaging
 ```
+
+`-FastPackaging` skips compression and duplicate block detection to save CPU
+time. Allow extra temporary disk space, about 2 GB for a WinLibs test installer.
+If the staged files leave less than 128 MiB below the NSIS 2 GiB limit, the
+test uses non-solid zlib instead. File checks and installer CRCs stay enabled.
+The default test command, `Build-Installer.ps1` and `Build-All.ps1` use release
+compression (solid LZMA for smaller kits and non-solid zlib for WinLibs).
 
 [Test-Installer.ps1](scripts/Test-Installer.ps1) compiles
 [`devcppnocompilerNoFonts.nsi`](devcppnocompilerNoFonts.nsi) with the real helpers
