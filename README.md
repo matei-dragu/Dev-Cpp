@@ -542,8 +542,10 @@ runners test the w64devkit and WinLibs installers, each with and without fonts.
 
 Each installer runner verifies shared downloads, then builds the Win32
 helpers in a background process while the installer test stages the compiler.
-After both tasks succeed, the test uses the verified manifest in memory to
-compile the installer. This avoids scanning the stage twice. The job summary
+Before NSIS runs, the test compares the staged file names with the verified
+manifest in memory without hashing the files again. NSIS packages each
+compiler directory in one nonrecursive step. The uninstaller still removes
+only the individual files listed in the manifest. The job summary
 reports preparation, both parallel tasks and installer test time separately.
 Separate runners keep tests from overwriting each other's registry entries,
 settings and shortcuts.
