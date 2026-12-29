@@ -171,22 +171,37 @@ jobs:
           $fastPackaging = $env:GITHUB_EVENT_NAME -eq 'pull_request'
           $metrics = @{}
           $preparation = @{}
+          $lifecycle = [Collections.Generic.List[object]]::new()
           $timer = [Diagnostics.Stopwatch]::StartNew()
           try {
-            ./scripts/Test-Installer.ps1 -Variant $env:VARIANT -RunInstaller -BundleOnly:$bundleOnly -PrepareBundle -PreparationMetrics $preparation -FastPackaging:$fastPackaging -PackagingMetrics $metrics
+            ./scripts/Test-Installer.ps1 -Variant $env:VARIANT -RunInstaller -BundleOnly:$bundleOnly `
+              -PrepareBundle -PreparationMetrics $preparation -LifecycleMetrics $lifecycle `
+              -FastPackaging:$fastPackaging -PackagingMetrics $metrics
           } finally {
             $elapsed = $timer.Elapsed
-            if ($preparation.status) {
+            if ($preparation['status']) {
               foreach ($key in 'status', 'helpers', 'staging', 'duration') {
                 "prepare_$key=$($preparation[$key])" >> $env:GITHUB_OUTPUT
               }
-              $elapsed -= [timespan]$preparation.duration
             }
-            if ($preparation.status -ne 'failure') {
+            if ($preparation['status'] -ne 'failure') {
+              if ($preparation['duration']) { $elapsed -= [timespan]$preparation.duration }
               "duration=$($elapsed.ToString('hh\:mm\:ss'))" >> $env:GITHUB_OUTPUT
             }
-            if ($metrics.Mode) {
+            if ($metrics['Mode']) {
               "packaging=$($metrics.Mode), $($metrics.Bytes) bytes, $($metrics.Seconds)s" >> $env:GITHUB_OUTPUT
+            }
+            if ($lifecycle.Count) {
+              @(
+                '### Installer lifecycle'
+                'Run and verification times are separate. The total includes both and excludes packaging.'
+                ''
+                '| Operation | Result | Run time | Verification |'
+                '| --- | --- | ---: | ---: |'
+                foreach ($step in $lifecycle) {
+                  "| $($step.Operation) | $($step.Result) | $($step.Duration) | $($step.Verification) |"
+                }
+              ) >> $env:GITHUB_STEP_SUMMARY
             }
           }
 

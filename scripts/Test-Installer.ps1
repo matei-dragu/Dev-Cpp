@@ -19,6 +19,9 @@ Optional hashtable for preparation status and timings.
 Store disposable test payloads without compression when they fit safely in NSIS.
 .PARAMETER PackagingMetrics
 Optional hashtable for the selected kit's compression mode, bytes and NSIS seconds.
+.PARAMETER LifecycleMetrics
+Optional list of live installer operations, results and timings in execution order.
+Compile-only runs leave this list empty.
 #>
 [CmdletBinding()]
 param(
@@ -29,7 +32,8 @@ param(
     [switch]$Offline,
     [hashtable]$PreparationMetrics = @{},
     [switch]$FastPackaging,
-    [hashtable]$PackagingMetrics
+    [hashtable]$PackagingMetrics,
+    [Collections.Generic.List[object]]$LifecycleMetrics = [Collections.Generic.List[object]]::new()
 )
 
 Set-StrictMode -Version 3.0
@@ -205,9 +209,41 @@ function Assert-Association([string]$Extension, [string]$Expected) {
     if ([string]$actual -ne $Expected) { throw "Expected $Extension default '$Expected', found '$actual'." }
 }
 
-function Install-AndVerify($Package) {
+function Measure-LifecycleStep([string]$Operation, [scriptblock]$Action, [scriptblock]$Verify) {
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    $result = 'failure'
+    $runTime = $null
+    try {
+        & $Action
+        if ($Verify) {
+            $runTime = $timer.Elapsed
+            $timer.Restart()
+            $result = 'verification failed'
+            & $Verify
+        }
+        $result = 'success'
+    } finally {
+        # Preserve partial timings on failure and let the original error propagate.
+        $timer.Stop()
+        $format = 'hh\:mm\:ss\.ff'
+        $verification = if ($null -ne $runTime) { $timer.Elapsed.ToString($format) } else { '-' }
+        $LifecycleMetrics.Add([pscustomobject]@{
+            Operation = $Operation
+            Result = $result
+            Duration = ($runTime ?? $timer.Elapsed).ToString($format)
+            Verification = $verification
+        })
+    }
+}
+
+function Install-AndVerify($Package, [string]$Operation) {
+    Measure-LifecycleStep $Operation {
+        Invoke-Setup $Package.Setup "/S /D=$install"
+    } -Verify { Assert-Installation $Package }
+}
+
+function Assert-Installation($Package) {
     $identity = $Package.Identity
-    Invoke-Setup $Package.Setup "/S /D=$install"
     Assert-Registration 1
     $registration = Get-ItemProperty -LiteralPath $key
     $expected = @{
@@ -261,12 +297,17 @@ function Install-AndVerify($Package) {
     Write-Host "[OK] Verified $($expectedFiles.Count) files, registration, shortcuts and association backups."
 }
 
-function Uninstall-AndVerify([string]$ExpectedC = 'Original.c', [hashtable]$Preserve = @{}) {
+function Uninstall-AndVerify([string]$Operation, [string]$ExpectedC = 'Original.c', [hashtable]$Preserve = @{}) {
     # Run the installed uninstaller from outside its directory. _?= avoids the
     # usual detached temporary process so its exit code and cleanup are observable.
-    $copy = Join-Path $stage 'uninstall.exe'
-    Copy-Item -LiteralPath "$install\uninstall.exe" -Destination $copy -Force
-    Invoke-Setup $copy "/S _?=$install"
+    Measure-LifecycleStep $Operation {
+        $copy = Join-Path $stage 'uninstall.exe'
+        Copy-Item -LiteralPath "$install\uninstall.exe" -Destination $copy -Force
+        Invoke-Setup $copy "/S _?=$install"
+    } -Verify { Assert-Removal $ExpectedC $Preserve }
+}
+
+function Assert-Removal([string]$ExpectedC, [hashtable]$Preserve) {
     Assert-Registration 0
     foreach ($path in $shortcutPaths) {
         if (Test-Path -LiteralPath $path) { throw "Uninstall left $path." }
@@ -296,41 +337,51 @@ function Uninstall-AndVerify([string]$ExpectedC = 'Original.c', [hashtable]$Pres
 
 function Test-FontLifecycle {
     Write-Host 'Private font installation, repair, removal and unmanaged directory protection'
-    Install-AndVerify $current
-    Install-AndVerify $bundled
+    Install-AndVerify $current 'Install without fonts'
+    Install-AndVerify $bundled 'Add private fonts'
     [IO.File]::Delete("$install\BundledFonts\Heebo-Regular.ttf")
-    Install-AndVerify $bundled
-    Install-AndVerify $current
-    Uninstall-AndVerify
+    Install-AndVerify $bundled 'Repair private fonts'
+    Install-AndVerify $current 'Switch to the font-free kit'
+    Uninstall-AndVerify 'Remove the font-free kit'
 
-    Install-AndVerify $bundled
+    Install-AndVerify $bundled 'Clean install with fonts'
     $keep = "$install\BundledFonts\user.txt"
     [IO.File]::WriteAllText($keep, 'user data')
-    Uninstall-AndVerify -Preserve @{ $keep = 'user data' }
-    Invoke-Setup $bundled.Setup "/S /D=$install" -ExpectRejection
-    Assert-Registration 0
-    if ([IO.File]::ReadAllText($keep) -cne 'user data') { throw 'Setup modified unmanaged fonts.' }
+    Uninstall-AndVerify 'Remove kit and preserve user fonts' -Preserve @{ $keep = 'user data' }
+    Measure-LifecycleStep 'Reject unmanaged font directory' {
+        Invoke-Setup $bundled.Setup "/S /D=$install" -ExpectRejection
+    } -Verify {
+        Assert-Registration 0
+        if ([IO.File]::ReadAllText($keep) -cne 'user data') { throw 'Setup modified unmanaged fonts.' }
+    }
 }
 
 function Test-BundledLifecycle {
     Write-Host 'Clean compiler bundle installation and removal'
-    Install-AndVerify $bundled
-    & "$PSScriptRoot\Test-Toolchains.ps1" -StagedVariant $selected.Kit.Id -InstalledRoot $install
+    Install-AndVerify $bundled 'Clean compiler bundle installation'
+    Measure-LifecycleStep 'Compiler tests including pre- and post-test integrity checks' {
+        & "$PSScriptRoot\Test-Toolchains.ps1" -StagedVariant $selected.Kit.Id -InstalledRoot $install
+    }
     # A compiler-free upgrade must not replace the registered bundle uninstaller.
     $before = (Get-FileHash -LiteralPath "$install\uninstall.exe").Hash
-    Invoke-Setup $current.Setup "/S /D=$install" -ExpectRejection
-    if ((Get-FileHash -LiteralPath "$install\uninstall.exe").Hash -ne $before) {
-        throw 'Compiler-free setup replaced the bundle uninstaller.'
+    Measure-LifecycleStep 'Reject compiler-free downgrade' {
+        Invoke-Setup $current.Setup "/S /D=$install" -ExpectRejection
+    } -Verify {
+        if ((Get-FileHash -LiteralPath "$install\uninstall.exe").Hash -ne $before) {
+            throw 'Compiler-free setup replaced the bundle uninstaller.'
+        }
     }
-    Uninstall-AndVerify
+    Uninstall-AndVerify 'Remove clean compiler bundle'
 
     Write-Host 'Upgrade a compiler-free installation and repair the compiler'
-    Install-AndVerify $current
+    Install-AndVerify $current 'Install compiler-free baseline'
     if (Test-Path -LiteralPath "$install\toolchains") { throw 'Compiler-free kit installed a toolchain.' }
     $preserve = @{ $userFile = 'int main() {}' }
     [IO.File]::WriteAllText($userFile, $preserve[$userFile])
-    Install-AndVerify $bundled
-    Assert-PackagedToolchains $metadata $selected.Kit.Id $install
+    Install-AndVerify $bundled 'Upgrade to compiler bundle'
+    Measure-LifecycleStep 'Check compiler integrity after upgrade' {
+        Assert-PackagedToolchains $metadata $selected.Kit.Id $install
+    }
     foreach ($package in $manifest.packages) {
         $tools = Join-Path $install $package.installDirectory
         [IO.File]::Delete("$tools\bin\gcc.exe")
@@ -340,21 +391,26 @@ function Test-BundledLifecycle {
         [IO.File]::Delete("$install\BundledFonts\SourceCodePro-Regular.ttf")
         $preserve["$install\BundledFonts\user.txt"] = 'user data'
     }
-    Install-AndVerify $bundled
-    Assert-PackagedToolchains $metadata $selected.Kit.Id $install
+    Install-AndVerify $bundled 'Repair compiler bundle'
+    Measure-LifecycleStep 'Check compiler integrity after repair' {
+        Assert-PackagedToolchains $metadata $selected.Kit.Id $install
+    }
     $preserve["$install\toolchains\other\user.txt"] = 'other toolchain'
     $null = [IO.Directory]::CreateDirectory("$install\toolchains\other")
     foreach ($path in $preserve.Keys) {
         if ($path -ne $userFile) { [IO.File]::WriteAllText($path, $preserve[$path]) }
     }
-    Uninstall-AndVerify -Preserve $preserve
+    Uninstall-AndVerify 'Remove repaired bundle and preserve user files' -Preserve $preserve
 
     # The remaining user-owned folder is no longer managed by setup.
-    Invoke-Setup $bundled.Setup "/S /D=$install" -ExpectRejection
-    Assert-Registration 0
-    if ((Test-Path -LiteralPath "$install\devcpp.exe") -or (Test-Path -LiteralPath "$tools\bin\gcc.exe") -or
-        [IO.File]::ReadAllText("$tools\bin\user.txt") -cne 'user data') {
-        throw 'Setup modified an unmanaged compiler directory.'
+    Measure-LifecycleStep 'Reject unmanaged compiler directory' {
+        Invoke-Setup $bundled.Setup "/S /D=$install" -ExpectRejection
+    } -Verify {
+        Assert-Registration 0
+        if ((Test-Path -LiteralPath "$install\devcpp.exe") -or (Test-Path -LiteralPath "$tools\bin\gcc.exe") -or
+            [IO.File]::ReadAllText("$tools\bin\user.txt") -cne 'user data') {
+            throw 'Setup modified an unmanaged compiler directory.'
+        }
     }
     Write-Host '[OK] Bundled compiler upgrade, repair, ownership checks and cleanup.'
 }
@@ -391,12 +447,12 @@ function Test-InstallerLifecycle {
     }
 
     Write-Host 'Alternative product installation and removal'
-    Install-AndVerify $example
-    Uninstall-AndVerify
+    Install-AndVerify $example 'Install alternative product'
+    Uninstall-AndVerify 'Remove alternative product'
 
     Write-Host 'Clean installation and removal'
-    Install-AndVerify $current
-    Uninstall-AndVerify
+    Install-AndVerify $current 'Clean compiler-free installation'
+    Uninstall-AndVerify 'Remove compiler-free installation'
 
     if ($bundled) {
         if ($selected.Kit.Toolchains.Count) { Test-BundledLifecycle }
@@ -406,23 +462,23 @@ function Test-InstallerLifecycle {
     }
 
     Write-Host 'Upgrade from the previous branding, reinstall and removal'
-    Install-AndVerify $previous
+    Install-AndVerify $previous 'Install previous branding'
     $oldMenu = Join-Path $programs $previousName
     $null = New-Item -ItemType Directory -Path $settingsDir
     $settings = "$settingsDir\devcpp.cfg", "$settingsDir\devcpp.ini", "$install\devcpp.ini"
     foreach ($path in $settings) { [IO.File]::WriteAllText($path, 'preserve settings') }
     [IO.File]::WriteAllText($userFile, 'int main() {}')
-    Install-AndVerify $current
+    Install-AndVerify $current 'Upgrade previous branding'
     if ((Test-Path -LiteralPath $oldMenu) -or (Test-Path -LiteralPath "$desktopRoot\$previousName.lnk")) {
         throw 'Upgrade left old shortcuts.'
     }
-    Install-AndVerify $current
+    Install-AndVerify $current 'Reinstall after branding upgrade'
     foreach ($path in $settings) {
         if ([IO.File]::ReadAllText($path) -cne 'preserve settings') { throw "Upgrade changed $path." }
     }
     Write-Host '[OK] Upgraded shortcuts, settings and registration.'
     [Microsoft.Win32.Registry]::SetValue('HKEY_CLASSES_ROOT\.c', '', 'NewEditor.c')
-    Uninstall-AndVerify -ExpectedC 'NewEditor.c' -Preserve @{ $userFile = 'int main() {}' }
+    Uninstall-AndVerify 'Remove upgraded installation' -ExpectedC 'NewEditor.c' -Preserve @{ $userFile = 'int main() {}' }
 }
 
 $manifest = $null
@@ -462,7 +518,7 @@ try {
         $example = New-IdentityFixture $exampleName 'Example-Studio'
     }
     $payload = @(Get-InstallerPayload $stage $layout)
-    if ($RunInstaller) { Test-InstallerLifecycle }
+    if ($RunInstaller) { Measure-LifecycleStep 'Total lifecycle' { Test-InstallerLifecycle } }
     else { Write-Host '[OK] Compile-only check completed without running the installer.' }
 } finally {
     Remove-BuildStage $stage $parent

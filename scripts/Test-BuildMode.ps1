@@ -132,6 +132,17 @@ if (!$bundled.run.Contains('$fastPackaging = $env:GITHUB_EVENT_NAME -eq ''pull_r
     throw 'Only pull requests should use fast test packaging. Report the actual NSIS mode, size and duration.'
 }
 
+# Both installer jobs share this step. A failing setup must still publish the
+# operations that ran, without reporting timings for skipped work.
+$invocation, $report = $bundled.run -split '\bfinally\s*\{', 2
+if (!$invocation.Contains('-LifecycleMetrics $lifecycle') -or
+    !$report -or !$report.Contains('if ($lifecycle.Count)') -or
+    !$report.Contains('foreach ($step in $lifecycle)') -or
+    !$report.Contains('| $($step.Operation) | $($step.Result) | $($step.Duration) | $($step.Verification) |') -or
+    !$report.Contains('>> $env:GITHUB_STEP_SUMMARY')) {
+    throw 'Report installer operations, outcomes, run times and verification times even on failure.'
+}
+
 # The core job covers both compiler-free kits. Bundle jobs still need the
 # default kit to test upgrades and rejection of incompatible downgrades.
 $release = Get-ReleaseMetadata
