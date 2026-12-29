@@ -158,20 +158,22 @@ jobs:
         id: smoke_helpers
         run: ./scripts/Test-Helpers.ps1 -RuntimeOnly
 
-      # Test-Installer always exercises the default no-fonts kit as well.
-      - name: Test compiler-free installers with and without fonts
+      # Run shared header and branding checks once alongside both compiler-free kits.
+      - name: Test shared installer scenarios and compiler-free kits
         id: installer
         if: &full needs.validation.outputs.mode == 'full'
         timeout-minutes: 10
         env:
           VARIANT: no-compiler-fonts
+          BUNDLE_ONLY: 'false'
         run: &test-installer |
+          $bundleOnly = $env:BUNDLE_ONLY -eq 'true'
           $fastPackaging = $env:GITHUB_EVENT_NAME -eq 'pull_request'
           $metrics = @{}
           $preparation = @{}
           $timer = [Diagnostics.Stopwatch]::StartNew()
           try {
-            ./scripts/Test-Installer.ps1 -Variant $env:VARIANT -RunInstaller -PrepareBundle -PreparationMetrics $preparation -FastPackaging:$fastPackaging -PackagingMetrics $metrics
+            ./scripts/Test-Installer.ps1 -Variant $env:VARIANT -RunInstaller -BundleOnly:$bundleOnly -PrepareBundle -PreparationMetrics $preparation -FastPackaging:$fastPackaging -PackagingMetrics $metrics
           } finally {
             $elapsed = $timer.Elapsed
             if ($preparation.status) {
@@ -230,7 +232,7 @@ jobs:
             '| Build Win32 C++ helpers | ${{ steps.helpers.outcome }} |'
             '| Validate Win32 executables | ${{ steps.validate_helpers.outcome }} |'
             '| Run Win32 helper smoke tests | ${{ steps.smoke_helpers.outcome }} |'
-            '| Test compiler-free installers, fonts, upgrade and removal | ${{ steps.installer.outcome }} ${{ steps.installer.outputs.duration }} |'
+            '| Shared scenarios and compiler-free kits | ${{ steps.installer.outcome }} ${{ steps.installer.outputs.duration }} |'
             if ('${{ steps.installer.outputs.packaging }}') {
               '| NSIS (no-compiler-fonts) | ${{ steps.installer.outputs.packaging }} |'
             }
@@ -351,6 +353,8 @@ jobs:
 
       - name: Prepare bundle and test installation, upgrade, repair and removal
         id: installer
+        env:
+          BUNDLE_ONLY: 'true'
         run: *test-installer
 
       - name: Report installer results

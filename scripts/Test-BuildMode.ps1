@@ -98,6 +98,12 @@ if ($installers.needs -cne 'validation' -or $installers.if -cne $full -or $core.
     throw 'Full mode must run independent compiler installers and the compiler-free installer tests.'
 }
 
+if ($core['continue-on-error'] -or $core.env.BUNDLE_ONLY -cne 'false' -or $bundled.env.BUNDLE_ONLY -cne 'true' -or
+    !$core.run.Contains('$bundleOnly = $env:BUNDLE_ONLY -eq ''true''') -or
+    !$core.run.Contains('-RunInstaller -BundleOnly:$bundleOnly')) {
+    throw 'Shared installer scenarios must run in the core job and only bundle-specific scenarios in the matrix.'
+}
+
 # Keep staging and its first consumer in one invocation. Separate commands
 # would each have to hash the entire payload before using it.
 foreach ($job in 'windows', 'toolchains') {
@@ -126,10 +132,14 @@ if (!$bundled.run.Contains('$fastPackaging = $env:GITHUB_EVENT_NAME -eq ''pull_r
     throw 'Only pull requests should use fast test packaging. Report the actual NSIS mode, size and duration.'
 }
 
-# Each Test-Installer invocation includes the default kit. Count it only once.
+# The core job covers both compiler-free kits. Bundle jobs still need the
+# default kit to test upgrades and rejection of incompatible downgrades.
 $release = Get-ReleaseMetadata
 $available = Get-InstallerOptions $release | Where-Object { $_.Format -eq 'nsis' -and $_.Status -eq 'Available' }
 $matrix = $installers.strategy.matrix
+if ($release.Installers[$core.env.VARIANT].Toolchains.Count -or !$release.Installers[$core.env.VARIANT].Fonts) {
+    throw 'The core installer step must exercise the compiler-free font lifecycle.'
+}
 $kits = @($release.DefaultInstaller.Id, $core.env.VARIANT)
 foreach ($toolchain in $matrix.toolchain) {
     foreach ($fonts in $matrix.fonts) {
@@ -140,4 +150,4 @@ if ($matrix.Contains('exclude') -or $matrix.Contains('include') -or
     (Compare-Object $available.Variant $kits -CaseSensitive)) {
     throw "Full validation must cover the available NSIS kits. Workflow lists $($kits -join ', ')."
 }
-Write-Host "[OK] Four protected checks and $($kits.Count) NSIS kits in Full validation."
+Write-Host "[OK] Four protected checks, $($kits.Count) NSIS kits and one shared installer suite in Full validation."

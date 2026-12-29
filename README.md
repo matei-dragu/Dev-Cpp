@@ -536,9 +536,11 @@ mode required by any changed path, including both sides of a rename. Pushes
 to `master` and PRs with an empty or unavailable diff always use Full.
 
 Full validation runs up to eight Windows jobs in parallel. The core job tests
-both compiler-free kits. Three jobs test the additional compiler distributions.
-Four separate runners test the w64devkit and WinLibs installers, each with and
-without fonts. Each runner verifies shared downloads, then builds the Win32
+both compiler-free kits and runs the shared header, branding and upgrade checks
+once. Three jobs test the additional compiler distributions. Four separate
+runners test the w64devkit and WinLibs installers, each with and without fonts.
+
+Each installer runner verifies shared downloads, then builds the Win32
 helpers in a background process while the installer test stages the compiler.
 After both tasks succeed, the test uses the verified manifest in memory to
 compile the installer. This avoids scanning the stage twice. The job summary
@@ -605,8 +607,8 @@ archives are already cached. From the repository root, run
 .\scripts\Test-Installer.ps1 -Variant w64devkit-no-fonts -PrepareBundle
 # The compiler-free test can now use the built helpers.
 .\scripts\Test-Installer.ps1
-# Compile WinLibs with fonts using the packaging settings used on pull requests.
-.\scripts\Test-Installer.ps1 -Variant winlibs-fonts -PrepareBundle -FastPackaging
+# Match the compiler installer checks and packaging settings used on pull requests.
+.\scripts\Test-Installer.ps1 -Variant winlibs-fonts -PrepareBundle -BundleOnly -FastPackaging
 # A separate invocation verifies the existing stage again before packaging.
 .\scripts\Test-Installer.ps1 -Variant winlibs-fonts
 ```
@@ -618,7 +620,13 @@ test uses non-solid zlib instead. File checks and installer CRCs stay enabled.
 The default test command, `Build-Installer.ps1` and `Build-All.ps1` use release
 compression (solid LZMA for smaller kits and non-solid zlib for WinLibs).
 
-[Test-Installer.ps1](scripts/Test-Installer.ps1) compiles
+Use `-BundleOnly` with a compiler variant to compile just the selected kit
+and the current compiler-free installer. Each matrix job needs both to test
+upgrading to a bundle and rejecting a compiler-free downgrade. It still checks
+the installed compiler, repair, removal and preservation of user files. Omit
+`-BundleOnly` to include shared checks in a standalone run.
+
+By default, [Test-Installer.ps1](scripts/Test-Installer.ps1) compiles
 [`devcppnocompilerNoFonts.nsi`](devcppnocompilerNoFonts.nsi) with the real helpers
 and assets. It uses copies of the Win32 test probe for `devcpp.exe` and
 `Packman.exe` and placeholder map files. It also compiles the shared version
