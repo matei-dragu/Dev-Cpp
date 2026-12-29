@@ -22,6 +22,9 @@ Optional hashtable for the selected kit's compression mode, bytes and NSIS secon
 .PARAMETER LifecycleMetrics
 Optional list of live installer operations, results and timings in execution order.
 Compile-only runs leave this list empty.
+.PARAMETER BundleScenario
+Full runs both bundle scenarios. CleanInstall and UpgradeRepair are for separate
+WinLibs benchmark runners with -RunInstaller and -BundleOnly.
 #>
 [CmdletBinding()]
 param(
@@ -33,7 +36,8 @@ param(
     [hashtable]$PreparationMetrics = @{},
     [switch]$FastPackaging,
     [hashtable]$PackagingMetrics,
-    [Collections.Generic.List[object]]$LifecycleMetrics = [Collections.Generic.List[object]]::new()
+    [Collections.Generic.List[object]]$LifecycleMetrics = [Collections.Generic.List[object]]::new(),
+    [ValidateSet('Full', 'CleanInstall', 'UpgradeRepair')][string]$BundleScenario = 'Full'
 )
 
 Set-StrictMode -Version 3.0
@@ -62,6 +66,9 @@ $layout = Get-InstallerLayout $metadata
 $selected = Get-InstallerLayout $metadata -Variant $Variant
 if ($BundleOnly -and !$selected.Kit.Toolchains.Count) {
     throw '-BundleOnly requires a compiler bundle. Select one with -Variant.'
+}
+if ($BundleScenario -ne 'Full' -and (!$RunInstaller -or !$BundleOnly -or !$selected.Kit.Toolchains.Contains('winlibs'))) {
+    throw 'Split scenarios require -RunInstaller, -BundleOnly and a WinLibs variant.'
 }
 $scriptName = $layout.Script
 $previousName = 'Embarcadero Dev-C++'
@@ -357,6 +364,11 @@ function Test-FontLifecycle {
 }
 
 function Test-BundledLifecycle {
+    if ($BundleScenario -in 'Full', 'CleanInstall') { Test-CleanBundleInstall }
+    if ($BundleScenario -in 'Full', 'UpgradeRepair') { Test-BundleUpgradeRepair }
+}
+
+function Test-CleanBundleInstall {
     Write-Host 'Clean compiler bundle installation and removal'
     Install-AndVerify $bundled 'Clean compiler bundle installation'
     Measure-LifecycleStep 'Compiler tests including pre- and post-test integrity checks' {
@@ -372,7 +384,9 @@ function Test-BundledLifecycle {
         }
     }
     Uninstall-AndVerify 'Remove clean compiler bundle'
+}
 
+function Test-BundleUpgradeRepair {
     Write-Host 'Upgrade a compiler-free installation and repair the compiler'
     Install-AndVerify $current 'Install compiler-free baseline'
     if (Test-Path -LiteralPath "$install\toolchains") { throw 'Compiler-free kit installed a toolchain.' }
