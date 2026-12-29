@@ -215,17 +215,41 @@ function Write-ToolchainInclude([string]$Stage, $Kit, $Manifest) {
     [IO.File]::WriteAllLines("$Stage\installer\ToolchainFiles.nsh", $lines, [Text.Encoding]::UTF8)
 }
 
-function Invoke-InstallerCompiler([string]$Stage, $Layout, [string]$Compiler, $Manifest) {
+function Get-InstallerCompression([long]$ToolchainBytes, [long]$OtherBytes, [switch]$FastPackaging) {
+    if ($FastPackaging) {
+        # Reserve 128 MiB below the NSIS 2 GiB limit for headers, file tables
+        # and the uninstaller. Count the actual test inputs before storing them.
+        if ($ToolchainBytes + $OtherBytes -le (2GB - 128MB)) { return 'store' }
+        return 'zlib'
+    }
+    # Release builds reserve 256 MiB for the IDE, assets and solid stream overhead.
+    if ($ToolchainBytes -gt (2GB - 256MB)) { return 'zlib' }
+    return 'solid-lzma'
+}
+
+function Invoke-InstallerCompiler([string]$Stage, $Layout, [string]$Compiler, $Manifest,
+    [switch]$FastPackaging, [hashtable]$Metrics) {
     $options = @('/V2', "/DDEVCPP_VARIANT=$($Layout.Kit.Tag)")
     if ($Layout.Kit.Fonts) { $options += '/DDEVCPP_FONTS' }
+    $toolchainBytes = 0L
     if ($Layout.Kit.Toolchains.Count) {
         Write-ToolchainInclude $Stage $Layout.Kit $Manifest
         $options += "/DDEVCPP_PAYLOAD=$repo\build\staging\$($Layout.Kit.StageId)\payload"
-        # Leave 256 MiB for the IDE, assets and NSIS data in the solid stream.
-        # Keep the 1.94 GB UCRT-only WinLibs kits on non-solid zlib.
-        if ($Manifest.totalBytes -gt (2GB - 256MB)) { $options += '/DDEVCPP_LARGE_PAYLOAD' }
+        $toolchainBytes = $Manifest.totalBytes
     }
-    Write-Host "Compiling $($Layout.FileName) with NSIS"
+    $otherBytes = 0L
+    if ($FastPackaging) {
+        foreach ($file in Get-InstallerPayload $Stage $Layout) {
+            $otherBytes += (Get-Item -LiteralPath (Join-Path $Stage $file)).Length
+        }
+    }
+    $mode = Get-InstallerCompression $toolchainBytes $otherBytes -FastPackaging:$FastPackaging
+    if ($mode -eq 'store') { $options += '/DDEVCPP_FAST_PACKAGING' }
+    if ($mode -eq 'zlib') {
+        if ($FastPackaging) { Write-Host 'Uncompressed test payload too close to the NSIS size limit. Using zlib.' }
+        $options += '/DDEVCPP_LARGE_PAYLOAD'
+    }
+    Write-Host "Compiling $($Layout.FileName) with NSIS ($mode)"
     $timer = [Diagnostics.Stopwatch]::StartNew()
     & $Compiler @options (Join-Path $Stage $Layout.Script) | Out-Host
     $timer.Stop()
@@ -234,8 +258,14 @@ function Invoke-InstallerCompiler([string]$Stage, $Layout, [string]$Compiler, $M
     $package = Get-Item -LiteralPath (Join-Path $Stage $Layout.FileName)
     if (!$package.Length) { throw "Empty installer $package." }
     Assert-ReleaseBinary $package.FullName $metadata.Name $metadata.FileVersion $metadata.Version
-    Write-Host "[OK] $($package.Name) version $($metadata.Version), $($package.Length) bytes, NSIS $([math]::Round($timer.Elapsed.TotalSeconds, 1))s"
+    $seconds = [math]::Round($timer.Elapsed.TotalSeconds, 1)
+    if ($null -ne $Metrics) {
+        $Metrics.Mode = $mode
+        $Metrics.Bytes = $package.Length
+        $Metrics.Seconds = $seconds
+    }
+    Write-Host "[OK] $($package.Name) version $($metadata.Version), $($package.Length) bytes, NSIS ${seconds}s ($mode)"
     return $package.FullName
 }
 
-Export-ModuleMember -Function Remove-BuildStage, Set-InstallerRelease, Get-NsisScripts, Get-InstallerOptions, Get-InstallerLayout, Copy-InstallerInputs, Copy-InstallerFonts, Get-InstallerPayload, Invoke-InstallerCompiler
+Export-ModuleMember -Function Remove-BuildStage, Set-InstallerRelease, Get-NsisScripts, Get-InstallerOptions, Get-InstallerLayout, Copy-InstallerInputs, Copy-InstallerFonts, Get-InstallerPayload, Get-InstallerCompression, Invoke-InstallerCompiler

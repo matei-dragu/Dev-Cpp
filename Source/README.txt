@@ -86,6 +86,15 @@ With verified Delphi outputs, package just the installer by running
     .\scripts\Build-Installer.ps1 -Variant w64devkit-no-fonts -Offline
     .\scripts\Build-Installer.ps1 -Variant winlibs-fonts -Offline
 
+For a disposable test with the helpers built and WinLibs staged, run
+
+    .\scripts\Test-Installer.ps1 -Variant winlibs-fonts -FastPackaging
+
+Full pull request checks use this switch. It stores files uncompressed
+when they fit safely below the NSIS size limit and uses zlib otherwise.
+Allow about 2 GB for the temporary WinLibs installer. Local tests without
+the switch, master builds and manual Full runs use release compression.
+
 The font variants install Heebo Regular, Source Code Pro Regular and both
 licenses under BundledFonts beside devcpp.exe. BundledFonts.pas loads them
 privately before the IDE reads settings. Windows fonts stay unchanged.

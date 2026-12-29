@@ -169,11 +169,16 @@ jobs:
         env:
           VARIANT: no-compiler-fonts
         run: &test-installer |
+          $fastPackaging = $env:GITHUB_EVENT_NAME -eq 'pull_request'
+          $metrics = @{}
           $timer = [Diagnostics.Stopwatch]::StartNew()
           try {
-            ./scripts/Test-Installer.ps1 -Variant $env:VARIANT -RunInstaller
+            ./scripts/Test-Installer.ps1 -Variant $env:VARIANT -RunInstaller -FastPackaging:$fastPackaging -PackagingMetrics $metrics
           } finally {
             "duration=$($timer.Elapsed.ToString('hh\:mm\:ss'))" >> $env:GITHUB_OUTPUT
+            if ($metrics.Mode) {
+              "packaging=$($metrics.Mode), $($metrics.Bytes) bytes, $($metrics.Seconds)s" >> $env:GITHUB_OUTPUT
+            }
           }
 
       - name: Upload Win32 helpers
@@ -219,6 +224,9 @@ jobs:
             '| Validate Win32 executables | ${{ steps.validate_helpers.outcome }} |'
             '| Run Win32 helper smoke tests | ${{ steps.smoke_helpers.outcome }} |'
             '| Test compiler-free installers, fonts, upgrade and removal | ${{ steps.installer.outcome }} ${{ steps.installer.outputs.duration }} |'
+            if ('${{ steps.installer.outputs.packaging }}') {
+              '| NSIS (no-compiler-fonts) | ${{ steps.installer.outputs.packaging }} |'
+            }
             '| Upload Win32 helpers | ${{ steps.upload.outcome }} |'
             if ($env:VERSIONS) {
               ''
@@ -361,6 +369,7 @@ jobs:
             }
             '| Staging | ${{ steps.staging.outcome }} |'
             '| Installer tests | ${{ steps.installer.outcome }} |'
+            '| NSIS (selected kit) | ${{ steps.installer.outputs.packaging }} |'
             '| Installer test duration | ${{ steps.installer.outputs.duration }} |'
           ) >> $env:GITHUB_STEP_SUMMARY
 
