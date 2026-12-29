@@ -1,11 +1,14 @@
 #requires -Version 7.0
 <#
 .SYNOPSIS
-Compile disposable installers for the current, previous and example products.
+Compile disposable installers and test shared or bundle-specific scenarios.
 Compiler-free variants run an unprivileged version probe with no installation actions.
 Only GitHub-hosted Windows runners may run the lifecycle tests with -RunInstaller.
 .PARAMETER Variant
 Also test a font or compiler variant using its verified local inputs.
+.PARAMETER BundleOnly
+Test one compiler bundle and its transitions to and from the compiler-free kit.
+Skip shared header, branding and standalone compiler-free scenarios.
 .PARAMETER PrepareBundle
 For kits with a compiler, build the helpers and stage the payload in parallel before packaging.
 .PARAMETER Offline
@@ -21,6 +24,7 @@ Optional hashtable for the selected kit's compression mode, bytes and NSIS secon
 param(
     [switch]$RunInstaller,
     [string]$Variant,
+    [switch]$BundleOnly,
     [switch]$PrepareBundle,
     [switch]$Offline,
     [hashtable]$PreparationMetrics = @{},
@@ -52,8 +56,14 @@ $build = Join-Path $repo 'build'
 $metadata = Get-ReleaseMetadata
 $layout = Get-InstallerLayout $metadata
 $selected = Get-InstallerLayout $metadata -Variant $Variant
+if ($BundleOnly -and !$selected.Kit.Toolchains.Count) {
+    throw '-BundleOnly requires a compiler bundle. Select one with -Variant.'
+}
 $scriptName = $layout.Script
 $previousName = 'Embarcadero Dev-C++'
+$exampleName = 'Example Studio'
+# Check for stale registrations and shortcuts even when the example kit is omitted.
+$productNames = $metadata.Name, $previousName, $exampleName
 
 function New-TestInstaller {
     Copy-InstallerInputs $stage $layout
@@ -182,7 +192,7 @@ function Assert-Registration([int]$ExpectedCount) {
     $roots = 'HKLM:\SOFTWARE', 'HKLM:\SOFTWARE\WOW6432Node', 'HKCU:\SOFTWARE', 'HKCU:\SOFTWARE\WOW6432Node'
     $entries = @(foreach ($root in $roots) {
         Get-ItemProperty -Path "$root\$uninstallRoot\*" -Name DisplayName -ErrorAction SilentlyContinue |
-            Where-Object { $_.DisplayName -in $metadata.Name, $previousName, $example.Identity.Name }
+            Where-Object { $_.DisplayName -in $productNames }
     })
     if ($entries.Count -ne $ExpectedCount) {
         throw "Expected $ExpectedCount Dev-C++ uninstall entries, found $($entries.Count)."
@@ -359,7 +369,7 @@ function Test-InstallerLifecycle {
     $settingsDir = Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'Embarcadero\Dev-Cpp'
     if (Test-Path -LiteralPath $settingsDir) { throw "Unexpected existing settings at $settingsDir." }
     $shell = New-Object -ComObject WScript.Shell
-    $shortcutPaths = foreach ($name in $metadata.Name, $previousName, $example.Identity.Name) {
+    $shortcutPaths = foreach ($name in $productNames) {
         Join-Path $programs $name
         Join-Path $desktopRoot "$name.lnk"
     }
@@ -373,6 +383,11 @@ function Test-InstallerLifecycle {
     Assert-Association '.devpak' ''
     foreach ($ext in '.c', '.cpp', '.devpak') {
         [Microsoft.Win32.Registry]::SetValue("HKEY_CLASSES_ROOT\$ext", 'OtherEditor', 'Keep')
+    }
+
+    if ($BundleOnly) {
+        Test-BundledLifecycle
+        return
     }
 
     Write-Host 'Alternative product installation and removal'
@@ -432,8 +447,9 @@ $parent = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($parent
 $stage = Join-Path $parent ('.installer-test-' + [IO.Path]::GetRandomFileName())
 $null = New-Item -ItemType Directory -Path $stage
 try {
+    # Bundle tests need the compiler-free kit for upgrade and downgrade checks.
     $current = [pscustomobject]@{ Identity = $metadata; Setup = New-TestInstaller }
-    Test-VariantHeaders
+    if (!$BundleOnly) { Test-VariantHeaders }
     if (!$selected.Kit.Toolchains.Count) { Test-WindowsRequirement }
     $bundled = $null
     if ($selected.Kit.Id -ne $layout.Kit.Id) {
@@ -441,8 +457,10 @@ try {
         $setup = Invoke-InstallerCompiler $stage $selected $makeNsis -Manifest $manifest -FastPackaging:$FastPackaging -Metrics $PackagingMetrics
         $bundled = [pscustomobject]@{ Identity = $metadata; Setup = $setup }
     }
-    $previous = New-IdentityFixture $previousName 'Dev-Cpp'
-    $example = New-IdentityFixture 'Example Studio' 'Example-Studio'
+    if (!$BundleOnly) {
+        $previous = New-IdentityFixture $previousName 'Dev-Cpp'
+        $example = New-IdentityFixture $exampleName 'Example-Studio'
+    }
     $payload = @(Get-InstallerPayload $stage $layout)
     if ($RunInstaller) { Test-InstallerLifecycle }
     else { Write-Host '[OK] Compile-only check completed without running the installer.' }
