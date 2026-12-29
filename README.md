@@ -553,10 +553,11 @@ Separate runners keep tests from overwriting each other's registry entries,
 settings and shortcuts.
 
 In Full validation, pull requests use `-FastPackaging` for disposable installers.
-Pushes to `master` and manual Full runs use release compression. The same six
-kits and installation checks run in both cases. Each installer job reports the
-selected kit's compression mode, size in bytes and NSIS compile time separately
-from the total test duration.
+Pushes to `master` use release compression, the default for manual Full runs.
+Select **Use pull request packaging** (`fast_packaging`) on a manual Full run
+to match PR builds across all six kits. Both policies run the same checks.
+Each installer job reports the selected kit's compression mode, size in bytes
+and NSIS compile time separately from the total test duration.
 
 The four required check names stay the same. The three compiler checks report
 their results individually. `Windows x64` is the final check for mode selection,
@@ -569,16 +570,27 @@ select `full` (default), `fast` or `quick`. Each job summary shows the selected
 mode. Selection is path-based, so use a manual Fast run for compiler changes
 inside a general-purpose file such as `Source/main.pas`.
 
-To benchmark WinLibs, run `full` twice on the same commit. Leave the
-**Benchmark separate WinLibs clean install and upgrade/repair tests** checkbox
-off for the first run and enable it for the second. For each WinLibs kit,
-`CleanInstall` tests the installed compiler, downgrade rejection and removal.
+#### Compare WinLibs installer times
+
+Run two manual Full builds on the same commit with **Use pull request
+packaging** enabled for both. Leave **Benchmark separate WinLibs clean install
+and upgrade/repair tests** (`split_winlibs`) off for the first run and enable
+it for the second. Wait for each run to finish before starting the next.
+The validation summary shows the packaging policy and WinLibs layout.
+Quick and Fast skip installer tests and ignore both options.
+
+For each WinLibs kit, `CleanInstall` tests the installed compiler, downgrade
+rejection and removal.
 `UpgradeRepair` starts from the compiler-free kit and tests upgrade, repair,
-file ownership and removal. The split adds two Windows jobs, each with its own
-preparation and packaging, so it can cost more runner minutes. Compare elapsed
-workflow time and the slowest WinLibs job with similar cache hits. Use the job
-summaries to compare preparation, packaging and lifecycle timings. Pull requests,
-pushes, Quick and Fast ignore this option.
+file ownership and removal. Splitting adds two Windows jobs that repeat
+preparation and packaging. PRs and pushes keep both scenarios together per kit.
+
+Collect three pairs of runs with matching cache hits and NSIS modes. For each
+run, record elapsed workflow time, the duration of the slowest WinLibs installer
+job and the sum of all Windows job durations. Compare the medians for each
+layout to weigh time saved against extra runner minutes.
+
+#### Check validation rules locally
 
 Use PowerShell 7 to test the rules or preview changes locally.
 

@@ -93,7 +93,8 @@ For a disposable test with the helpers built and WinLibs staged, run
 Full pull request checks use this switch. It stores files uncompressed
 when they fit safely below the NSIS size limit and uses zlib otherwise.
 Allow about 2 GB for the temporary WinLibs installer. Local tests without
-the switch, master builds and manual Full runs use release compression.
+the switch and pushes to master use release compression. Manual Full runs
+also use release compression unless you select "Use pull request packaging".
 
 The font variants install Heebo Regular, Source Code Pro Regular and both
 licenses under BundledFonts beside devcpp.exe. BundledFonts.pas loads them

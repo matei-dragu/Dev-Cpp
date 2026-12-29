@@ -17,6 +17,10 @@ on:
         description: Benchmark separate WinLibs clean install and upgrade/repair tests (Full only, adds two Windows jobs)
         type: boolean
         default: false
+      fast_packaging:
+        description: Use pull request packaging for disposable installer tests (Full only)
+        type: boolean
+        default: false
 
 # A newer run supersedes earlier runs for the same pull request only.
 concurrency:
@@ -44,6 +48,7 @@ jobs:
     outputs:
       mode: ${{ steps.select.outputs.mode }}
       installer_matrix: ${{ steps.select.outputs.installer_matrix }}
+      fast_packaging: ${{ steps.select.outputs.fast_packaging }}
     steps:
       - name: Checkout validation selector
         uses: &checkout-action actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -64,6 +69,7 @@ jobs:
         id: select
         env:
           SPLIT_WINLIBS: ${{ inputs.split_winlibs }}
+          FAST_PACKAGING: ${{ inputs.fast_packaging }}
         run: |
           $mode = ./scripts/Get-BuildMode.ps1
           if ($mode -cnotin 'quick', 'fast', 'full') { throw "Invalid validation mode '$mode'." }
@@ -71,6 +77,14 @@ jobs:
           "mode=$mode" >> $env:GITHUB_OUTPUT
           "installer_matrix=$matrix" >> $env:GITHUB_OUTPUT
           "Validation mode — $mode" >> $env:GITHUB_STEP_SUMMARY
+          if ($mode -eq 'full') {
+            $manual = $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch'
+            $fastPackaging = $env:GITHUB_EVENT_NAME -eq 'pull_request' -or ($manual -and $env:FAST_PACKAGING -eq 'true')
+            "fast_packaging=$fastPackaging" >> $env:GITHUB_OUTPUT
+            $policy = if ($fastPackaging) { 'pull request' } else { 'release' }
+            $layout = if ($manual -and $env:SPLIT_WINLIBS -eq 'true') { 'split' } else { 'combined' }
+            "Installer packaging policy — $policy. WinLibs scenarios — $layout." >> $env:GITHUB_STEP_SUMMARY
+          }
 
   windows:
     name: Windows build and helpers
@@ -180,7 +194,7 @@ jobs:
           BUNDLE_SCENARIO: Full
         run: &test-installer |
           $bundleOnly = $env:BUNDLE_ONLY -eq 'true'
-          $fastPackaging = $env:GITHUB_EVENT_NAME -eq 'pull_request'
+          $fastPackaging = '${{ needs.validation.outputs.fast_packaging }}' -eq 'true'
           $metrics = @{}
           $preparation = @{}
           $lifecycle = [Collections.Generic.List[object]]::new()
