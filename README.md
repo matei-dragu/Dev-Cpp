@@ -666,6 +666,30 @@ In all three modes the core Windows job uploads only the two helpers as
 `devcpp-helpers-win32` after its own checks pass. The separate installer
 jobs may still be running when the artifact becomes available.
 
+### Benchmarking NSIS compression locally
+
+Use 64-bit PowerShell 7 on Windows with the distribution dependencies, w64devkit,
+Win32 helpers and cached 7-Zip archive from the installer tests. Stage each
+compiler once with `Stage-Toolchains.ps1`. The benchmark works offline and uses
+the same test executables as the installer tests. It never launches setup.
+
+```powershell
+# Three release-compression builds each for w64devkit and WinLibs without fonts.
+.\scripts\Benchmark-InstallerCompression.ps1
+# Select a kit and the number of measured builds.
+.\scripts\Benchmark-InstallerCompression.ps1 -Variant winlibs-fonts -Iterations 3
+# Quick check of the existing pull request packaging policy.
+.\scripts\Benchmark-InstallerCompression.ps1 -Variant no-compiler-no-fonts -Iterations 1 -FastPackaging
+```
+
+Each successful run replaces `results.json`, `results.csv` and `summary.md` in
+`build/benchmarks/nsis/`. JSON contains the environment, samples and medians.
+CSV contains individual samples and Markdown shows the medians. The benchmark
+times NSIS compilation and 7-Zip extraction separately. It measures the
+compiler's peak working set and reports installer size as a percentage of
+uncompressed input bytes. Staging, SHA-256 verification and cleanup are outside
+both timers. All iterations, including the first, count toward the median.
+
 ### Before distributing a compiler kit
 
 The w64devkit kit preserves the [upstream notices](https://github.com/skeeto/w64devkit#licenses),

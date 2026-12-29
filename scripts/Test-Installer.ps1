@@ -77,23 +77,7 @@ $exampleName = 'Example Studio'
 $productNames = $metadata.Name, $previousName, $exampleName
 
 function New-TestInstaller {
-    Copy-InstallerInputs $stage $layout
-
-    # Never package local Delphi output or write stand-ins into the checkout.
-    $probe = Join-Path $stage 'HelperProbe.exe'
-    $savedPath = $env:Path
-    try {
-        $env:Path = "$bin;$savedPath"
-        $source = Join-Path $PSScriptRoot 'tests/HelperProbe.cpp'
-        & (Join-Path $bin 'g++.exe') -m32 -std=c++17 -mwindows -static $source -o $probe
-        if ($LASTEXITCODE -ne 0) { throw "Probe compilation failed with exit code $LASTEXITCODE." }
-    } finally {
-        $env:Path = $savedPath
-    }
-    foreach ($name in 'devcpp', 'Packman') {
-        Copy-Item -LiteralPath $probe -Destination (Join-Path $stage "$name.exe")
-        [IO.File]::WriteAllText((Join-Path $stage "$name.map"), "Test fixture for $name")
-    }
+    New-InstallerTestInputs $stage $layout $bin
 
     $metrics = if ($selected.Kit.Id -eq $layout.Kit.Id) { $PackagingMetrics }
     $package = Invoke-InstallerCompiler $stage $layout $makeNsis -FastPackaging:$FastPackaging -Metrics $metrics

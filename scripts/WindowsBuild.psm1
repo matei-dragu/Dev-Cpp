@@ -115,6 +115,26 @@ function Copy-InstallerInputs([string]$Stage, $Layout) {
     }
 }
 
+function New-InstallerTestInputs([string]$Stage, $Layout, [string]$Bin) {
+    Copy-InstallerInputs $Stage $Layout
+
+    # Never package local Delphi output or write stand-ins into the checkout.
+    $probe = Join-Path $Stage 'HelperProbe.exe'
+    $savedPath = $env:Path
+    try {
+        $env:Path = "$Bin;$savedPath"
+        $source = Join-Path $PSScriptRoot 'tests/HelperProbe.cpp'
+        & (Join-Path $Bin 'g++.exe') -m32 -std=c++17 -mwindows -static $source -o $probe
+        if ($LASTEXITCODE -ne 0) { throw "Probe compilation failed with exit code $LASTEXITCODE." }
+    } finally {
+        $env:Path = $savedPath
+    }
+    foreach ($name in 'devcpp', 'Packman') {
+        Copy-Item -LiteralPath $probe -Destination (Join-Path $Stage "$name.exe")
+        [IO.File]::WriteAllText((Join-Path $Stage "$name.map"), "Test fixture for $name")
+    }
+}
+
 function Get-InstallerPayload([string]$Stage, $Layout) {
     $Layout.Files + $Layout.Helpers + $Layout.Applications
     if ($Layout.Kit.Fonts) {
@@ -260,8 +280,7 @@ function Get-InstallerCompression([long]$ToolchainBytes, [long]$OtherBytes, [swi
     return 'solid-lzma'
 }
 
-function Invoke-InstallerCompiler([string]$Stage, $Layout, [string]$Compiler, $Manifest,
-    [switch]$FastPackaging, [hashtable]$Metrics) {
+function Get-InstallerCompilerPlan([string]$Stage, $Layout, $Manifest, [switch]$FastPackaging) {
     $options = @('/V2', "/DDEVCPP_VARIANT=$($Layout.Kit.Tag)")
     if ($Layout.Kit.Fonts) { $options += '/DDEVCPP_FONTS' }
     $toolchainBytes = 0L
@@ -283,9 +302,20 @@ function Invoke-InstallerCompiler([string]$Stage, $Layout, [string]$Compiler, $M
         if ($FastPackaging) { Write-Host 'Uncompressed test payload too close to the NSIS size limit. Using zlib.' }
         $options += '/DDEVCPP_LARGE_PAYLOAD'
     }
+    [pscustomobject]@{
+        Mode = $mode
+        Arguments = $options + (Join-Path $Stage $Layout.Script)
+    }
+}
+
+function Invoke-InstallerCompiler([string]$Stage, $Layout, [string]$Compiler, $Manifest,
+    [switch]$FastPackaging, [hashtable]$Metrics) {
+    $plan = Get-InstallerCompilerPlan $Stage $Layout $Manifest -FastPackaging:$FastPackaging
+    $options = $plan.Arguments
+    $mode = $plan.Mode
     Write-Host "Compiling $($Layout.FileName) with NSIS ($mode)"
     $timer = [Diagnostics.Stopwatch]::StartNew()
-    & $Compiler @options (Join-Path $Stage $Layout.Script) | Out-Host
+    & $Compiler @options | Out-Host
     $timer.Stop()
     if ($LASTEXITCODE -ne 0) { throw "NSIS compilation failed with exit code $LASTEXITCODE." }
     $metadata = $Layout.Metadata
@@ -302,4 +332,4 @@ function Invoke-InstallerCompiler([string]$Stage, $Layout, [string]$Compiler, $M
     return $package.FullName
 }
 
-Export-ModuleMember -Function Remove-BuildStage, Set-InstallerRelease, Get-NsisScripts, Get-InstallerOptions, Get-InstallerLayout, Copy-InstallerInputs, Copy-InstallerFonts, Get-InstallerPayload, Get-PayloadFiles, Get-InstallerCompression, Invoke-InstallerCompiler
+Export-ModuleMember -Function Remove-BuildStage, Set-InstallerRelease, Get-NsisScripts, Get-InstallerOptions, Get-InstallerLayout, Copy-InstallerInputs, Copy-InstallerFonts, New-InstallerTestInputs, Get-InstallerPayload, Get-PayloadFiles, Get-InstallerCompression, Get-InstallerCompilerPlan, Invoke-InstallerCompiler
