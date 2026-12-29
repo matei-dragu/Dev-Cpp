@@ -186,12 +186,12 @@ function Expand-CompilerPayload($Kit, [string]$Downloads, [string]$Work, [string
     $reader = Get-ArchiveReader $config.sevenZip $Downloads $Work -Offline:$Offline
     foreach ($id in $Kit.Toolchains.Keys) {
         $spec = $Kit.Toolchains[$id]
-        foreach ($pkg in $spec.packages) {
-            $archive = Get-ReleaseArchive $pkg (Join-Path $Downloads $id) -Offline:$Offline
+        $cache = Join-Path $Downloads $id
+        $expanded = Expand-ToolchainPackages $reader $id $spec.packages $cache $Work -Offline:$Offline
+        foreach ($item in $expanded) {
+            $pkg = $item.Package
             $target = Join-Path $Root $pkg.installDirectory
-            $scratch = Join-Path $Work "$id-$($pkg.runtime)-$($pkg.host)"
-            Write-Host "  Extracting $id ($($pkg.host)) to $($pkg.installDirectory)"
-            $source = Expand-ToolchainArchive $reader $archive $pkg $scratch
+            $source = $item.Source
             Assert-PlainPath $source
             if (!$IsWindows) { Merge-DirectoryAliases $source }
             $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))

@@ -220,6 +220,30 @@ try {
     $overrides = @($shared.files | Where-Object path -Like '*/specs')
     if ($overrides.Count -ne $shared.packages.Count) { throw 'Expected one GCC override per WinLibs package.' }
     $winlibs = $release.Installers[$options.Variant].Toolchains['winlibs']
+    # Pin a well-formed ZIP with an unsafe entry to exercise each worker's
+    # extraction error after both archive checksums have passed.
+    $winlibsRecord = "$test/staging/winlibs-no-fonts/manifest.json"
+    $before = [IO.File]::ReadAllText($winlibsRecord)
+    foreach ($pkg in $winlibs.packages) {
+        $url = $pkg.url
+        $pin = $pkg.sha256
+        $badName = "unsafe-$($pkg.host).zip"
+        try {
+            $pkg.url = "https://example.invalid/$badName"
+            $pkg.sha256 = New-Archive "$cache/winlibs/$badName" @('kit/../escape')
+            Assert-Rejected { Invoke-ToolchainStaging @options -Force } "winlibs \($($pkg.host)\).*Unsafe archive path"
+        } finally {
+            $pkg.url = $url
+            $pkg.sha256 = $pin
+        }
+        if ($before -cne [IO.File]::ReadAllText($winlibsRecord) -or
+            (Get-ChildItem -LiteralPath $test -Force -Filter '.stage-*')) {
+            throw "Failed $($pkg.host) extraction changed the previous stage or left temporary files."
+        }
+        Invoke-ToolchainStaging @options -CheckOnly
+    }
+    Write-Host '[OK] Both WinLibs workers report invalid archives and preserve the verified stage.'
+
     $pinnedVersion = $winlibs.version
     $winlibs.version = '17.0.0-r1'
     Assert-Rejected { Invoke-ToolchainStaging @options -CheckOnly } 'Review the WinLibs GCC'

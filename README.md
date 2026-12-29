@@ -331,6 +331,11 @@ exit code 1. Verification checks installation records and hashes of required fil
 running the compilers.
 
 The script uses the pinned 7-Zip reader for all four compiler distributions.
+On PowerShell 7, installation and staging verify both WinLibs archives before
+extracting x86 and x64 in parallel into separate temporary directories.
+Both extractions must succeed before the new files replace an existing
+installation or stage. Windows PowerShell 5.1 installs them sequentially.
+
 For TDM-GCC it processes the components in manifest order, decompresses each
 XZ or LZMA file once, checks the TAR entries, then extracts the files. The log
 shows component numbers, filenames and elapsed times. Each archive has a

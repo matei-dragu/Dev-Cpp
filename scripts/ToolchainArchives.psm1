@@ -253,11 +253,58 @@ function Expand-TdmArchive([string]$Reader, [string]$Archive, $Package, [string]
 }
 
 function Expand-ToolchainArchive([string]$Reader, [string]$Archive, $Package, [string]$Stage) {
-    if ($Package.format -eq 'nsis-tar') { return Expand-TdmArchive $Reader $Archive $Package $Stage }
-
-    $type = if ($Package.format -eq 'zip') { '-tzip' } else { '-t7z' }
-    Expand-CheckedArchive $Reader $type $Archive $Stage ([Diagnostics.Stopwatch]::StartNew())
-    return Join-Path $Stage $Package.root
+    $name = Split-Path -Leaf $Archive
+    Write-Host "  Extracting $name"
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    if ($Package.format -eq 'nsis-tar') {
+        $source = Expand-TdmArchive $Reader $Archive $Package $Stage
+    } else {
+        $type = if ($Package.format -eq 'zip') { '-tzip' } else { '-t7z' }
+        Expand-CheckedArchive $Reader $type $Archive $Stage $timer
+        $source = Join-Path $Stage $Package.root
+    }
+    Write-Host ('  [OK] Extracted {0} in {1:N1}s' -f $name, $timer.Elapsed.TotalSeconds)
+    return $source
 }
 
-Export-ModuleMember -Function Assert-ReleaseAsset, Get-ReleaseArchive, Get-ArchiveReader, Expand-ToolchainArchive
+function Expand-ToolchainPackages([string]$Reader, [string]$Id, $Packages, [string]$Cache,
+    [string]$Work, [switch]$Offline) {
+    # Downloads share a filename cache. Only defer extraction when the two
+    # verified archives cannot overwrite one another. PowerShell 5.1 stays serial.
+    $parallel = $Id -eq 'winlibs' -and $PSVersionTable.PSVersion.Major -ge 7 -and
+        $Packages.Count -eq 2 -and $Packages[0].url.Split('/')[-1] -ne $Packages[1].url.Split('/')[-1]
+    $items = for ($i = 0; $i -lt $Packages.Count; $i++) {
+        $pkg = $Packages[$i]
+        $archive = Get-ReleaseArchive $pkg $Cache -Offline:$Offline
+        $scratch = Join-Path $Work "$Id-$($pkg.runtime)-$($pkg.host)"
+        $item = [pscustomobject]@{
+            Index = $i; Package = $pkg; Archive = $archive; Scratch = $scratch
+            Source = $null; Failure = $null
+        }
+        if (!$parallel) { $item.Source = Expand-ToolchainArchive $Reader $archive $pkg $scratch }
+        $item
+    }
+    if (!$parallel) { return $items }
+
+    # Each worker owns one scratch directory. Wait for both, including on
+    # failure, before the caller moves any files or cleans up the workspace.
+    $modulePath = $PSCommandPath
+    $results = @($items | ForEach-Object -Parallel {
+        $ErrorActionPreference = 'Stop'
+        $item = $_
+        try {
+            Import-Module $using:modulePath -Scope Local
+            $item.Source = Expand-ToolchainArchive $using:Reader $item.Archive $item.Package $item.Scratch
+        } catch {
+            $item.Failure = $_.Exception.Message
+        }
+        $item
+    } -ThrottleLimit 2)
+    if ($results.Count -ne $items.Count) { throw "Incomplete extraction results for $Id." }
+    foreach ($item in $results) {
+        if ($item.Failure) { throw "$Id ($($item.Package.host)) extraction failed. $($item.Failure)" }
+    }
+    $results | Sort-Object Index
+}
+
+Export-ModuleMember -Function Assert-ReleaseAsset, Get-ReleaseArchive, Get-ArchiveReader, Expand-ToolchainArchive, Expand-ToolchainPackages
