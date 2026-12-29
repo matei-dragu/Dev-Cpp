@@ -8,6 +8,8 @@ Verify installed Windows compiler packages, then build, run, debug and profile e
 .\scripts\Test-Toolchains.ps1 -All
 .EXAMPLE
 .\scripts\Test-Toolchains.ps1 -StagedVariant all-compilers-no-fonts
+.PARAMETER StageOffline
+Create or verify the selected stage from cached archives before testing. Always recheck it after the probes.
 .PARAMETER InstalledRoot
 Test the extracted or installed kit against its staging manifest, using only the packaged tools.
 #>
@@ -15,7 +17,9 @@ Test the extracted or installed kit against its staging manifest, using only the
 param(
     [Parameter(ParameterSetName='Selected')][string[]]$Toolchain = @('w64devkit'),
     [Parameter(Mandatory, ParameterSetName='All')][switch]$All,
-    [Parameter(Mandatory, ParameterSetName='Staged')][string]$StagedVariant,
+    [Parameter(Mandatory, ParameterSetName='Staged')]
+    [Parameter(Mandatory, ParameterSetName='Prepare')][string]$StagedVariant,
+    [Parameter(Mandatory, ParameterSetName='Prepare')][switch]$StageOffline,
     [Parameter(ParameterSetName='Staged')][ValidateNotNullOrEmpty()][string]$InstalledRoot
 )
 
@@ -187,7 +191,13 @@ if ($StagedVariant) {
     $StagedVariant = $release.Installers[$StagedVariant].StageId
     $root = if ($InstalledRoot) { (Resolve-Path -LiteralPath $InstalledRoot).ProviderPath }
             else { Join-Path $build "staging/$StagedVariant/payload" }
-    Assert-TestPayload
+    # Staging verifies both freshly extracted and existing payloads. Keep the
+    # independent preflight for standalone tests and installed directories.
+    if ($StageOffline) {
+        Invoke-ToolchainStaging -Release $release -Variant $StagedVariant -Offline
+    } else {
+        Assert-TestPayload
+    }
     $catalog = $release.Installers[$StagedVariant].Toolchains
 } else {
     $catalog = (Get-ToolchainMetadata -Offline).toolchains

@@ -98,14 +98,26 @@ if ($installers.needs -cne 'validation' -or $installers.if -cne $full -or $core.
     throw 'Full mode must run independent compiler installers and the compiler-free installer tests.'
 }
 
-$prepare = $installers.steps | Where-Object { $_['id'] -eq 'prepare' }
+# Keep staging and its first consumer in one invocation. Separate commands
+# would each have to hash the entire payload before using it.
+foreach ($job in 'windows', 'toolchains') {
+    $steps = $jobs[$job].steps
+    $tests = @($steps | Where-Object { $_['run'] -match 'Test-Toolchains\.ps1 -StagedVariant' })
+    $variant = if ($job -eq 'windows') { 'w64devkit-no-fonts' } else { '$variant' }
+    if ($tests.Count -ne 1 -or $tests[0]['continue-on-error'] -or
+        $tests[0].if -cne "needs.validation.outputs.mode != 'quick'" -or
+        !$tests[0].run.Contains("Test-Toolchains.ps1 -StagedVariant $variant -StageOffline") -or
+        ($steps | Where-Object { $_['run'] -match 'Stage-Toolchains\.ps1' })) {
+        throw "Fast and Full must stage and test offline in one invocation in '$job'."
+    }
+}
 $ids = @($installers.steps | ForEach-Object { $_['id'] })
-$index = [array]::IndexOf($ids, 'prepare')
-if ($index -lt 1 -or $ids[$index - 1] -cne 'distribution' -or $ids[$index + 1] -cne 'installer' -or
-    $prepare.Contains('if') -or $prepare['continue-on-error'] -or $bundled.Contains('if') -or $bundled['continue-on-error'] -or
-    !$prepare.run.Contains('Prepare-InstallerTests.ps1 -Variant $env:VARIANT -Metrics $metrics') -or
-    ($installers.steps | Where-Object { $_['run'] -match '(Install-Toolchains|Build-Helpers|Stage-Toolchains)\.ps1' })) {
-    throw 'Bundled installer tests must follow successful parallel preparation after distribution setup.'
+$index = [array]::IndexOf($ids, 'installer')
+if ($index -lt 1 -or $ids[$index - 1] -cne 'distribution' -or
+    $bundled.Contains('if') -or $bundled['continue-on-error'] -or
+    !$bundled.run.Contains('-PrepareBundle -PreparationMetrics $preparation') -or
+    ($installers.steps | Where-Object { $_['run'] -match '(Prepare-InstallerTests|Install-Toolchains|Build-Helpers|Stage-Toolchains)\.ps1' })) {
+    throw 'Bundled installer tests must prepare their own payload in parallel after distribution setup.'
 }
 
 if (!$bundled.run.Contains('$fastPackaging = $env:GITHUB_EVENT_NAME -eq ''pull_request''') -or

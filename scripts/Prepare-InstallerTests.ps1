@@ -4,6 +4,8 @@
 Build the Win32 helpers and stage one bundled NSIS kit in parallel.
 .PARAMETER Offline
 Require cached archives and disable downloads in both processes.
+.PARAMETER PassThru
+Return the verified staging manifest to the calling test after both tasks succeed.
 .PARAMETER Metrics
 Record helper, staging and total preparation times for the workflow summary.
 .EXAMPLE
@@ -14,6 +16,7 @@ Record helper, staging and total preparation times for the workflow summary.
 param(
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Variant,
     [switch]$Offline,
+    [switch]$PassThru,
     [hashtable]$Metrics = @{}
 )
 
@@ -22,10 +25,11 @@ $ErrorActionPreference = 'Stop'
 if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw 'Use 64-bit PowerShell 7 on Windows.' }
 
 $timer = [Diagnostics.Stopwatch]::StartNew()
-$workers = @()
+$helpers = $null
 try {
     . "$PSScriptRoot/Import-BuildModules.ps1"
-    $layout = Get-InstallerLayout (Get-ReleaseMetadata) -Variant $Variant
+    $release = Get-ReleaseMetadata
+    $layout = Get-InstallerLayout $release -Variant $Variant
     if ($layout.Kit.Toolchains.Count -ne 1) { throw "Expected a single bundled compiler for '$Variant'." }
 
     # Resolve shared cache entries once before either process can write them.
@@ -44,7 +48,7 @@ try {
 
     # Start-Job isolates the helper build's PATH changes from archive extraction.
     Write-Host "Building helpers and staging $Variant in parallel."
-    $workers += Start-Job -Name helpers -ArgumentList $PSScriptRoot, $localOnly -ScriptBlock {
+    $helpers = Start-Job -Name helpers -ArgumentList $PSScriptRoot, $localOnly -ScriptBlock {
         param($scripts, $localOnly)
         $ErrorActionPreference = 'Stop'
         & "$scripts/Install-Toolchains.ps1" -Toolchain w64devkit -Offline:$localOnly
@@ -52,24 +56,23 @@ try {
         & "$scripts/Build-Helpers.ps1"
         if ($LASTEXITCODE) { throw "Helper build failed with exit code $LASTEXITCODE." }
     }
-    $workers += Start-Job -Name staging -ArgumentList $PSScriptRoot, $Variant, $localOnly -ScriptBlock {
-        param($scripts, $variant, $localOnly)
-        $ErrorActionPreference = 'Stop'
-        & "$scripts/Stage-Toolchains.ps1" -Variant $variant -Offline:$localOnly
-        if ($LASTEXITCODE) { throw "Staging failed with exit code $LASTEXITCODE." }
-    }
 
-    # Drain both logs and let both scripts finish their own cleanup before failing.
-    Receive-Job -Job $workers -Wait -ErrorAction Continue
-    foreach ($worker in $workers) {
-        $elapsed = ($worker.PSEndTime - $worker.PSBeginTime).ToString('hh\:mm\:ss\.f')
-        $Metrics[$worker.Name] = $elapsed
-        Write-Host "$($worker.Name) $($worker.State) in $elapsed"
+    # Keep the inventory in this process. Sending tens of thousands of file
+    # records through a PowerShell job would serialize the entire manifest.
+    $stageTimer = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        $manifest = Invoke-ToolchainStaging -Release $release -Variant $Variant -Offline:$localOnly -PassThru
+    } finally {
+        $Metrics.staging = $stageTimer.Elapsed.ToString('hh\:mm\:ss\.f')
+        # Wait for cleanup even when staging fails. Keep helper output out of the manifest.
+        Receive-Job -Job $helpers -Wait -ErrorAction Continue | Out-Host
+        $Metrics.helpers = ($helpers.PSEndTime - $helpers.PSBeginTime).ToString('hh\:mm\:ss\.f')
+        Write-Host "Helpers $($helpers.State) in $($Metrics.helpers). Staging time: $($Metrics.staging)"
     }
-    $failed = $workers | Where-Object State -ne 'Completed'
-    if ($failed) { throw "Installer preparation failed for $Variant ($($failed.Name -join ', '))." }
+    if ($helpers.State -ne 'Completed') { throw "Helper preparation failed for $Variant." }
+    if ($PassThru) { return $manifest }
 } finally {
-    $workers | Remove-Job -Force
+    if ($helpers) { Remove-Job -Job $helpers -Force }
     $Metrics.duration = $timer.Elapsed.ToString('hh\:mm\:ss\.f')
     Write-Host "Installer preparation time: $($Metrics.duration)"
 }
