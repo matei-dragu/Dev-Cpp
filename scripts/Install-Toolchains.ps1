@@ -48,6 +48,9 @@ function Get-InstallProblem($Spec, [string]$Directory) {
     if (!(Test-Path -LiteralPath $Directory -PathType Container)) { return 'Missing installation.' }
     try {
         $receipt = Get-Content -LiteralPath (Join-Path $Directory $receiptName) -Raw | ConvertFrom-Json
+        if (@($receipt.archives.PSObject.Properties).Count -ne $Spec.packages.Count) {
+            return 'Package set changed. Run Install-Toolchains.ps1 again without -CheckOnly.'
+        }
         if ($Spec.Contains('runtimes')) {
             $marker = Join-Path $Directory 'default-runtime.txt'
             if (![IO.File]::Exists($marker) -or [IO.File]::ReadAllText($marker) -cne $Spec.defaultRuntime) {

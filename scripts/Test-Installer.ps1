@@ -2,6 +2,7 @@
 <#
 .SYNOPSIS
 Compile disposable installers for the current, previous and example products.
+Compiler-free variants run an unprivileged version probe with no installation actions.
 Only GitHub-hosted Windows runners may run the lifecycle tests with -RunInstaller.
 .PARAMETER Variant
 Also test a font or compiler variant using its verified local inputs.
@@ -59,6 +60,49 @@ function New-TestInstaller {
     return $package
 }
 
+function Test-WindowsRequirement {
+    # This user-level probe has an empty section and no installation actions.
+    # Seed WinVer.nsh's cache only in the probe. No argument tests real detection.
+    $source = Join-Path $stage 'WindowsVersion.nsi'
+    @'
+!define DEVCPP_VARIANT "version-probe"
+!include "installer\Release.nsh"
+!include "FileFunc.nsh"
+RequestExecutionLevel user
+SilentInstall silent
+Function .onInit
+  !insertmacro __WinVer_DeclareVars
+  ${GetParameters} $__WINVERV
+  !insertmacro RequireSupportedWindows
+FunctionEnd
+Section
+SectionEnd
+'@ | Set-Content -LiteralPath $source -Encoding utf8
+    & $makeNsis /V2 $source | Out-Host
+    if ($LASTEXITCODE) { throw 'Cannot compile Windows version probe.' }
+    $exe = Join-Path $stage "$($metadata.Slug)-$($metadata.Version)-version-probe-Setup.exe"
+    # Windows 7, 8, 8.1 and 10 (also reported by 11), then the current host.
+    foreach ($version in '0x86010000', '0x86020000', '0x86030000', '0x8A000000', '') {
+        $expected = if ($version -like '0x86*') { 1150 } else { 0 }
+        $start = [Diagnostics.ProcessStartInfo]::new($exe, $version)
+        $start.UseShellExecute = $false
+        $start.WindowStyle = 'Hidden'
+        $process = [Diagnostics.Process]::Start($start)
+        try {
+            if (!$process.WaitForExit(15000)) {
+                $process.Kill($true)
+                throw 'Windows version probe timed out.'
+            }
+            if ($process.ExitCode -ne $expected) {
+                throw "Windows version '$version' returned $($process.ExitCode), expected $expected."
+            }
+        } finally {
+            $process.Dispose()
+        }
+    }
+    Write-Host '[OK] Setup rejects simulated Windows 7, 8 and 8.1 and accepts Windows 10 and the host.'
+}
+
 function Test-VariantHeaders {
     # Compile the shared header with each legacy script's actual variant ID.
     # These tiny probes need neither fonts nor a legacy compiler payload.
@@ -67,7 +111,8 @@ function Test-VariantHeaders {
         $header = Get-Content -LiteralPath (Join-Path $repo $variant.Script) |
             Where-Object { $_ -match '^!define DEVCPP_VARIANT |^!include "installer\\Release\.nsh"' }
         $scriptPath = Join-Path $stage $variant.Script
-        @($header; 'Section'; 'SectionEnd') | Set-Content -LiteralPath $scriptPath -Encoding utf8
+        @($header; 'Function .onInit'; '  !insertmacro RequireSupportedWindows'; 'FunctionEnd'; 'Section'; 'SectionEnd') |
+            Set-Content -LiteralPath $scriptPath -Encoding utf8
         & $makeNsis /V2 $scriptPath | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "Failed to compile release header for $($variant.Script)." }
         $file = Join-Path $stage $variant.FileName
@@ -99,7 +144,7 @@ function Invoke-Setup([string]$Path, [string]$Arguments, [switch]$ExpectRejectio
     $start.WindowStyle = 'Hidden'
     $process = [Diagnostics.Process]::Start($start)
     try {
-        # A complete WinLibs repair writes over 46,000 files on a hosted runner.
+        # A full compiler repair can write tens of thousands of files.
         if (!$process.WaitForExit(600000)) {
             $process.Kill($true)
             $null = $process.WaitForExit(5000)
@@ -357,6 +402,7 @@ $null = New-Item -ItemType Directory -Path $stage
 try {
     $current = [pscustomobject]@{ Identity = $metadata; Setup = New-TestInstaller }
     Test-VariantHeaders
+    if (!$selected.Kit.Toolchains.Count) { Test-WindowsRequirement }
     $bundled = $null
     if ($selected.Kit.Id -ne $layout.Kit.Id) {
         $manifest = $null

@@ -110,6 +110,7 @@
             <Form>PackmanIcons.res</Form>
         </RcCompile>
         <DCCReference Include="FastMM5.pas"/>
+        <DCCReference Include="..\..\WindowsRequirements.pas"/>
         <DCCReference Include="InstallWizards.pas">
             <Form>InstallWizard</Form>
         </DCCReference>

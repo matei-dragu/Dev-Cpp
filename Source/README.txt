@@ -3,6 +3,9 @@
 Prerequisites
 -------------
 
+Setup, devcpp.exe (including portable mode) and Packman.exe require
+Windows 10 or later. Desktop testing on Windows 10 is pending.
+
 The automated 7.x build has been tested on Windows 11 x64 with Delphi 13
 Community Edition, the Win32 VCL tools and 64-bit PowerShell 7. Both
 devcpp.exe and Packman.exe are 32-bit applications.
@@ -89,7 +92,7 @@ privately before the IDE reads settings. Windows fonts stay unchanged.
 
 The compiler kits require Windows x64 and install toolchains\w64devkit or
 toolchains\winlibs beside devcpp.exe. WinLibs includes x86 and x64 builds
-for both UCRT and MSVCRT. Staging adds a GCC specs file to each WinLibs
+for UCRT only. Staging adds a GCC specs file to each WinLibs
 16.2.0-r3 package so the linker finds default-manifest.o in paths with
 spaces. The build tests both targets from an extracted directory named
 Installed Dev-Cpp without running setup. The other compiler kits and all
@@ -111,18 +114,21 @@ verified release archives. Run these commands from the repository root.
     .\scripts\Stage-Toolchains.ps1 -Variant all-compilers-no-fonts
     .\scripts\Stage-Toolchains.ps1 -Variant all-compilers-no-fonts -CheckOnly
 
-WinLibs and MinGW-Builds include UCRT and MSVCRT by default. Each runtime
-has its own x86 and x64 directories under payload\toolchains\<id>. The
-default-runtime.txt file comes from defaultRuntime in toolchains.yaml.
-The IDE prefers MSVCRT on older Windows versions. Saved selections take
-priority. w64devkit and TDM-GCC each provide MSVCRT only.
+WinLibs and MinGW-Builds ship UCRT only. Both retain ucrt\x86 and ucrt\x64
+under payload\toolchains\<id> and the default-runtime.txt marker.
+w64devkit and TDM-GCC retain MSVCRT and both target architectures.
+
+Uninstall older dual-runtime WinLibs kits before upgrading. Keep settings
+when prompted. Existing profiles retain their indices. If a saved MSVCRT
+compiler is missing, rescan in Tools > Compiler Options, select UCRT for
+the IDE and affected projects, then clean and rebuild objects and libraries.
 
 Each pair of variants shares the payload and manifest.json under
 build\staging\<id>-no-fonts. The Stage column of -List identifies the
 directory. Use -Offline to require cached archives. To update
 from the old layout, run .\scripts\Install-Toolchains.ps1 -All followed by
 .\scripts\Stage-Toolchains.ps1 -All -Offline -Force. On 64-bit Windows,
-test all 12 compiler targets directly from the combined payload.
+test all 8 compiler targets directly from the combined payload.
 
     .\scripts\Test-Toolchains.ps1 -StagedVariant all-compilers-no-fonts
 
@@ -196,16 +202,17 @@ Building in Delphi
 	   get errors complaining about old versions of code or when you want to 
 	   diff the source folder.
 
-Testing older Windows versions
-------------------------------
+Testing the Windows version requirement
+---------------------------------------
 
-Use the same local Build-All.ps1 installer and all-compilers-no-fonts
-payload for each test. The CI installer uses test executables in place
-of the IDE and Packman.
+Run .\scripts\Build-Delphi.ps1 -TestDiscovery to exercise the version
+boundary, compiler profiles and private fonts without opening the IDE.
 
-Start with Windows 11 x64 as a baseline. Repeat on clean x64 virtual
-machines running Windows 10, 8.1, 8 and 7 SP1. Take a snapshot before
-installation and keep the older systems offline.
+For desktop tests, use the same local Build-All.ps1 installer and
+all-compilers-no-fonts payload. CI uses test programs in place of the
+IDE and Packman. Take a snapshot before each test.
+
+On Windows 11 x64 and Windows 10 x64, use the following checks.
 
 1) Verify the installer checksum, install the IDE and launch devcpp.exe
    and Packman.exe. Create a project, save it and reopen it after restart.
@@ -216,6 +223,13 @@ installation and keep the older systems offline.
 3) Uninstall and check that the shortcuts and uninstall entry are gone.
    Record the Windows build, installed updates, toolchain versions and
    results for each step. Restore the snapshot before repeating the test.
+
+On offline Windows 7, 8 and 8.1 VMs, confirm that interactive setup stops
+before installation and silent setup (/S) exits with code 1150. Check for
+unchanged files, shortcuts and uninstall registration. Copy the unpacked
+application separately and verify that the IDE, portable mode and Packman
+refuse to start before opening their UI or writing configuration.
+Leave the uninstaller usable for previous installations.
 
 2. Compiling associated tools
 

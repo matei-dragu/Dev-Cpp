@@ -108,7 +108,8 @@ try {
     }
     foreach ($id in 'winlibs', 'mingw-builds') {
         $packages = @($inventory.packages | Where-Object toolchain -EQ $id)
-        if ($packages.Count -ne 4 -or @($packages.runtime | Sort-Object -Unique).Count -ne 2) {
+        if ($packages.Count -ne 2 -or @($packages.runtime -cne 'ucrt').Count -or
+            (Compare-Object @('x86','x64') $packages.host)) {
             throw "Incorrect runtime inventory for $id."
         }
     }
@@ -217,7 +218,7 @@ try {
     Invoke-ToolchainStaging @options -CheckOnly
     Assert-PackagedToolchains $release 'winlibs-fonts' "$test/staging/winlibs-no-fonts/payload" $test
     $overrides = @($shared.files | Where-Object path -Like '*/specs')
-    if ($overrides.Count -ne 4) { throw 'Expected one GCC override per WinLibs package.' }
+    if ($overrides.Count -ne $shared.packages.Count) { throw 'Expected one GCC override per WinLibs package.' }
     $winlibs = $release.Installers[$options.Variant].Toolchains['winlibs']
     $pinnedVersion = $winlibs.version
     $winlibs.version = '17.0.0-r1'

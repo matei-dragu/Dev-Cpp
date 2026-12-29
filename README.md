@@ -38,20 +38,16 @@ Main Features include:
 
 ## Windows compatibility
 
-We build Matei Dev-Cpp 7.x on **Windows 11 x64**. The IDE and Packman are
-32-bit Windows applications. We test [x86 and x64 compiler targets](#testing-compiler-toolchains)
-on a 64-bit host.
+**Matei Dev-Cpp 7.x requires Windows 10 or later.** Setup, the IDE (including
+portable mode) and Packman reject earlier Windows versions. The IDE and
+Packman remain 32-bit applications. Compiler kits require 64-bit Windows
+and support [x86 and x64 targets](#testing-compiler-toolchains).
 
-| Desktop Windows version | 7.x verification |
-| --- | --- |
-| Windows 11 x64 | Local release build, installer package verification and compiler tests |
-| Windows 10 | Listed as a [Delphi 13 target](https://docwiki.embarcadero.com/RADStudio/Florence/en/Supported_Target_Platforms). Runtime testing is pending. |
-| Windows 7, 8 and 8.1 | Runtime compatibility is unverified. Some [debuggers require newer Windows APIs](#toolchains-on-older-windows-versions). |
-
-[GitHub Actions](.github/workflows/build.yml) tests the helpers, toolchains
-and installer on Windows Server 2022. The installer tests use a test program in
-place of both Delphi applications. See [Source/README.txt](Source/README.txt)
-for the steps to test the actual applications on older Windows versions.
+We build and verify release packages on Windows 11 x64. Windows 10 runtime
+testing is pending. [GitHub Actions](.github/workflows/build.yml) tests the
+helpers, toolchains and installers on Windows Server 2022 with test programs
+in place of the Delphi applications. See [Source/README.txt](Source/README.txt)
+for the desktop verification procedure.
 
 ## Building from source
 
@@ -183,10 +179,9 @@ extracts the kit into `Installed Dev-Cpp`, compares the compiler files with
 the stage manifest and runs the x86 and x64 tests from that path with spaces.
 
 Compiler kits require 64-bit Windows. Setup installs w64devkit in
-`toolchains\w64devkit` or all four WinLibs packages in
-`toolchains\winlibs\<runtime>\<host>` beside the IDE. WinLibs includes x86
-and x64 for both UCRT and MSVCRT. Allow about 3.89 GB for the installed
-WinLibs files alone. Setup leaves the system `PATH` unchanged. On a fresh
+`toolchains\w64devkit` or the x86 and x64 WinLibs packages in
+`toolchains\winlibs\ucrt\<host>` beside the IDE. Allow about 1.94 GB
+for the WinLibs files alone. Setup leaves the system `PATH` unchanged. On a fresh
 profile the IDE discovers the compilers automatically. With saved profiles, use
 **Tools > Compiler Options > Find and automatically configure compilers**.
 Setup can upgrade the compiler-free kit or repair the same bundle. It refuses
@@ -197,9 +192,13 @@ Removal deletes the listed compiler and font files and preserves user-added file
 
 WinLibs 16.2.0-r3 kits include a [GCC specs override](installer/winlibs-16.2.0-r3.specs)
 so executables keep their default Windows manifest when the compiler path
-contains spaces. Staging adds the override to all four WinLibs packages and
-leaves the archives and developer copies unchanged. If you installed a WinLibs
-kit built before this fix, uninstall it before installing the corrected kit.
+contains spaces. Staging adds the override to both WinLibs packages and
+leaves the archives and developer copies unchanged.
+
+**Uninstall older WinLibs kits first** if they included MSVCRT or predate
+the GCC specs fix. Keep your configuration when prompted.
+The new setup refuses to replace a different bundle, even at the same GCC
+version. See [saved compiler profiles](#finding-compilers-in-the-ide).
 
 All MSI packages are planned. No MSI tools are required. The legacy NSIS
 scripts remain separate from this list.
@@ -212,21 +211,20 @@ host and target architectures, archive hashes and tool names. Changing a
 distribution version updates the individual and combined filenames while
 keeping the variant IDs and installation directories stable.
 
-The combined payload includes all six runtime variants. The WinLibs and
-MinGW-Builds payloads each include both runtimes. The MinGW-Builds, TDM-GCC
-and combined installers remain planned.
+The combined payload includes all four distributions. The MinGW-Builds,
+TDM-GCC and combined installers remain planned.
 
 | Distribution | C runtimes | Targets per runtime |
 | --- | --- | --- |
 | w64devkit | MSVCRT | x86, x64 |
-| WinLibs | UCRT, MSVCRT | x86, x64 |
-| MinGW-Builds | UCRT, MSVCRT | x86, x64 |
+| WinLibs | UCRT | x86, x64 |
+| MinGW-Builds | UCRT | x86, x64 |
 | TDM-GCC | MSVCRT | x86, x64 |
 
 Each distribution has its own `toolchains/<id>/` directory. WinLibs and
 MinGW-Builds use `<runtime>/<host>/` subdirectories such as `ucrt/x64/`.
 The `defaultRuntime` field in [toolchains.yaml](installer/toolchains.yaml)
-sets the value of `default-runtime.txt` in each dual-runtime distribution.
+sets the value of `default-runtime.txt` for these two distributions.
 
 The compiler family supplies the default executable names, which a distribution
 can override under `tools`. A synthetic Clang test checks the format without
@@ -317,16 +315,14 @@ Run the following commands from the repository root.
 
 The installer checks each pinned archive's SHA-256 before extraction.
 Under `build/toolchains/<id>/<version>/`, w64devkit and TDM-GCC use one
-`<host>/` folder for both targets. WinLibs and MinGW-Builds install both
-runtimes by default, each with separate x86 and x64 hosts. For example,
-`winlibs/<version>/ucrt/x64/bin/` and `winlibs/<version>/msvcrt/x64/bin/`
-contain independent compilers. The host is the architecture of the compiler
-executable.
+`<host>/` folder for both targets. WinLibs and MinGW-Builds use separate
+`ucrt/x86/` and `ucrt/x64/` directories. The host is the architecture of
+the compiler executable.
 
 When upgrading from the previous layout, run `./scripts/Install-Toolchains.ps1 -All`
 once to refresh the managed installations and their verification records.
-External build scripts that use the old WinLibs or MinGW-Builds paths need
-the additional `ucrt/` directory before the host.
+For WinLibs and MinGW-Builds, update scripts that refer to the retired
+`msvcrt/` folders or lack a runtime folder to use `ucrt/<host>/`.
 
 Use `-Offline` to reuse the YAML parser and archives cached under `build/`. Add `-Force` to
 reinstall an existing version. The installer replaces a managed version only after checking
@@ -372,8 +368,8 @@ license files, into a temporary directory. The script publishes the complete
 `build/staging/<stage>/` directory only after checking every package. Both font
 choices share the same `-no-fonts` stage. See the Stage column in `-List`. Its
 `payload/` directory mirrors the installation layout. The compiler-free payload
-is empty. With the current pins, allow about 8.32 GB for the combined payload or
-16.65 GB for all variants, plus room for downloads and temporary files.
+is empty. With the current pins, allow about 4.81 GB for the combined payload or
+9.61 GB for all variants, plus room for downloads and temporary files.
 
 To replace older stages after installing all toolchains, run
 `./scripts/Stage-Toolchains.ps1 -All -Offline -Force` once.
@@ -416,17 +412,18 @@ C, C++, resources and linking for each advertised target.
 The IDE adds Release profiles for working targets, Debug profiles when GDB
 is available and Profiling profiles when gprof and the `-pg` link work.
 On a fresh 64-bit Windows installation the IDE prefers w64devkit 64-bit Release.
-For WinLibs and MinGW-Builds, the profile name includes UCRT or MSVCRT.
-The IDE prefers UCRT on Windows 10 and later and MSVCRT on older Windows
-versions when both are available. This preference applies only when choosing
-a new default.
+For WinLibs and MinGW-Builds the IDE uses the distribution's runtime
+preference when choosing a new default. Both ship UCRT only.
 
-Saved profiles from the previous managed layout reconnect to UCRT when the
-old binary folder is gone. Rescans preserve profile positions, custom names,
-settings and the selected default. This keeps numeric compiler references in
-existing `.dev` projects intact. Click **OK** to save or **Cancel** to discard
-the changes. When switching runtimes, rebuild project objects and static
-libraries with the selected runtime.
+Rescans preserve profile positions, custom names, settings and the selected
+default because existing `.dev` projects refer to profiles by number. Older
+UCRT profiles without a runtime directory reconnect to the new path when
+the original folder is gone. Separately installed MSVCRT compilers still work.
+
+If a saved MSVCRT compiler is missing, its profile stays in place and builds
+stop. Rescan in **Tools > Compiler Options**, select the matching UCRT profile
+for the IDE and any affected projects, then clean and rebuild all objects
+and static libraries. Click **OK** to save or **Cancel** to discard changes.
 
 ### Testing compiler toolchains
 
@@ -445,7 +442,7 @@ require no Delphi installation.
 
 The test defaults to w64devkit. Use `-Toolchain w64devkit,winlibs` to select
 multiple distributions. Each must pass `-CheckOnly` before its tools run.
-`-All` tests 12 combinations of distribution, runtime and target architecture.
+`-All` tests 8 combinations of distribution, runtime and target architecture.
 For each combination, `objdump` checks the C and C++ executables' imported
 DLLs against the expected runtime.
 For each target in [toolchains.yaml](installer/toolchains.yaml), the script
@@ -472,22 +469,9 @@ prerequisites available.
 The test uses a temporary Delphi build, an isolated INI file and local
 directory junctions. It checks the generated profiles against the manifest,
 including installation paths with spaces, saved defaults and repeat scans.
-It also checks private font loading and IDE font enumeration.
+It also verifies the Windows version boundary, missing MSVCRT profiles,
+private font loading and IDE font enumeration.
 It leaves the release executables and your IDE configuration alone.
-
-### Toolchains on older Windows versions
-
-Test compilation and debugging separately. The [pinned toolchains](installer/toolchains.yaml)
-have different runtime dependencies.
-
-- [w64devkit x64](https://github.com/skeeto/w64devkit/blob/v2.12.1/README.md)
-  lists Windows 7 as its minimum. Some tools need Windows 10 or later for Unicode paths.
-- The UCRT variants of WinLibs and MinGW-Builds require the [Universal C Runtime](https://learn.microsoft.com/en-us/cpp/windows/universal-crt-deployment).
-  On older systems, check that the runtime is installed or try the MSVCRT profiles.
-- TDM-GCC's debugger loads a Python library that imports [`PathCchCombineEx`](https://learn.microsoft.com/en-us/windows/win32/api/pathcch/nf-pathcch-pathcchcombineex),
-  available since Windows 8.
-- Both MinGW-Builds variants load a Python library in GDB that imports [`PssCaptureSnapshot`](https://learn.microsoft.com/en-us/windows/win32/api/processsnapshot/nf-processsnapshot-psscapturesnapshot),
-  available since Windows 8.1.
 
 ### Building the Windows helpers
 
@@ -528,8 +512,8 @@ w64devkit on x86 and x64, and builds, tests and uploads the Win32 helpers.
 | Mode | Pull request changes | Compiler and installer coverage |
 |---|---|---|
 | Quick | Ordinary IDE source and documentation under `Source/`, root `README.md`, `SECURITY.md` or `.gitignore` | Two w64devkit targets. The other jobs report the selection and skip compiler downloads and tests. No staging or installer tests. |
-| Fast | Compiler discovery, compiler and project settings, execution, debugging or profiling units | All 12 targets before and after staging. No installer tests. |
-| Full | Workflows, scripts, helpers, installer inputs, fonts, version files or unrecognized paths | All Fast checks plus all six NSIS installer kits. |
+| Fast | Compiler discovery, compiler and project settings, execution, debugging or profiling units | All 8 targets before and after staging. No installer tests. |
+| Full | Workflows, scripts, helpers, installer inputs, fonts, Windows requirements, version files or unrecognized paths | All Fast checks plus all six NSIS installer kits. |
 
 The [selection rules](scripts/Get-BuildMode.ps1) use the most comprehensive
 mode required by any changed path, including both sides of a rename. Pushes
@@ -607,6 +591,10 @@ header for the other four variants to verify filenames and Windows version
 fields without bundling legacy toolchains or fonts. It removes the temporary
 packages afterward. This check does not build or launch the Delphi applications.
 
+The compiler-free tests run the shared Windows check in a separate
+unprivileged program with no installation actions. It checks simulated
+Windows 7, 8, 8.1 and 10 versions and detects the host version.
+
 The test also compiles packages with the previous name and a separate example
 identity. On a disposable GitHub-hosted Windows runner, `-RunInstaller` tests
 fresh installs, an upgrade from the old shortcut layout, reinstall and removal.
@@ -647,6 +635,8 @@ This build does not publish installers or assemble source archives.
 
 ### Changed
 
+- Windows 10 is the minimum version for setup, the IDE and Packman.
+- WinLibs and MinGW-Builds now ship UCRT only for both x86 and x64.
 - The IDE, package manager, shortcuts and Windows installer now use the Matei Dev-Cpp name.
 - **Light** replaces **Material Patterns Blue**. Existing users who selected the old style automatically get Light. All other saved style selections keep their original indexes.
 - The first-run wizard and the Appearance tab both show the new Light preview.

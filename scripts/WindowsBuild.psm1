@@ -221,16 +221,20 @@ function Invoke-InstallerCompiler([string]$Stage, $Layout, [string]$Compiler, $M
     if ($Layout.Kit.Toolchains.Count) {
         Write-ToolchainInclude $Stage $Layout.Kit $Manifest
         $options += "/DDEVCPP_PAYLOAD=$repo\build\staging\$($Layout.Kit.StageId)\payload"
-        if ($Manifest.totalBytes -gt 2GB) { $options += '/DDEVCPP_LARGE_PAYLOAD' }
+        # Leave 256 MiB for the IDE, assets and NSIS data in the solid stream.
+        # Keep the 1.94 GB UCRT-only WinLibs kits on non-solid zlib.
+        if ($Manifest.totalBytes -gt (2GB - 256MB)) { $options += '/DDEVCPP_LARGE_PAYLOAD' }
     }
     Write-Host "Compiling $($Layout.FileName) with NSIS"
+    $timer = [Diagnostics.Stopwatch]::StartNew()
     & $Compiler @options (Join-Path $Stage $Layout.Script) | Out-Host
+    $timer.Stop()
     if ($LASTEXITCODE -ne 0) { throw "NSIS compilation failed with exit code $LASTEXITCODE." }
     $metadata = $Layout.Metadata
     $package = Get-Item -LiteralPath (Join-Path $Stage $Layout.FileName)
     if (!$package.Length) { throw "Empty installer $package." }
     Assert-ReleaseBinary $package.FullName $metadata.Name $metadata.FileVersion $metadata.Version
-    Write-Host "[OK] $($package.Name) version $($metadata.Version)"
+    Write-Host "[OK] $($package.Name) version $($metadata.Version), $($package.Length) bytes, NSIS $([math]::Round($timer.Elapsed.TotalSeconds, 1))s"
     return $package.FullName
 }
 

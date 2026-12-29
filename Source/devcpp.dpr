@@ -29,6 +29,7 @@ uses
   SHFolder,
   Messages,
   System.IOUtils,
+  WindowsRequirements in 'WindowsRequirements.pas',
   BundledFonts in 'BundledFonts.pas',
   main in 'main.pas' {MainForm},
   MultiLangSupport in 'MultiLangSupport.pas',
@@ -102,6 +103,8 @@ var
   AppData, INIFileName, ExeFolder: String;
 //  PrevInstance: THandle;
 begin
+  RequireSupportedWindows(Version.DEVCPP);
+
    if (ParamCount > 1) and ParamStr(1).Equals('INTERNAL_DEL') then
    begin
 //     {$I-}

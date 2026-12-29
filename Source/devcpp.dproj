@@ -120,6 +120,7 @@
             <Form>DefaultFiles.res</Form>
         </RcCompile>
         <DCCReference Include="FastMM5.pas"/>
+        <DCCReference Include="WindowsRequirements.pas"/>
         <DCCReference Include="main.pas">
             <Form>MainForm</Form>
         </DCCReference>
