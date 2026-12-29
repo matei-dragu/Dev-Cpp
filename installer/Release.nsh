@@ -1,4 +1,15 @@
 !include "installer\ReleaseVersion.nsh"
+!include "WinVer.nsh"
+
+; WinVer needs a Windows 10-aware manifest for accurate version reporting.
+ManifestSupportedOS Win10
+!macro RequireSupportedWindows
+  ${IfNot} ${AtLeastWin10}
+    MessageBox MB_ICONSTOP|MB_OK "${DEVCPP_NAME} requires Windows 10 or later." /SD IDOK
+    SetErrorLevel 1150 ; ERROR_OLD_WIN_VERSION
+    Abort
+  ${EndIf}
+!macroend
 
 Name "${DEVCPP_NAME} ${DEVCPP_VERSION}"
 Caption "${DEVCPP_NAME} ${DEVCPP_VERSION}"

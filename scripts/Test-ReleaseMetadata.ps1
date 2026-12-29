@@ -20,6 +20,9 @@ foreach ($stem in 'devcpp', 'Tools/Packman/Packman') {
     $base = Join-Path $root "Source/$stem"
     [xml]$project = Get-Content -LiteralPath "$base.dproj" -Raw
     $program = Get-Content -LiteralPath "$base.dpr" -Raw
+    if ($program -notmatch '(?m)^begin\s+RequireSupportedWindows\(') {
+        throw "Expected the Windows version check at the start of $stem."
+    }
     $resource = (Split-Path $stem -Leaf) + 'Version'
     $versions = $project.SelectNodes("//*[local-name()='VerInfo_IncludeVerInfo']")
     $inputs = $project.SelectNodes("//*[local-name()='RcCompile']/@Include").Value
@@ -41,6 +44,7 @@ foreach ($variant in $scripts) {
     $lines = Get-Content -LiteralPath (Join-Path $root $variant.Script)
     if (('!define DEVCPP_VARIANT "' + $variant.Id + '"') -cnotin $lines -or
         '!include "installer\Release.nsh"' -cnotin $lines -or
+        ($lines -join "`n") -notmatch '(?m)^Function \.onInit\s+!insertmacro RequireSupportedWindows\s*$' -or
         '!include "installer\Shortcuts.nsh"' -cnotin $lines -or
         !($lines -match '^\s*!insertmacro UninstallShortcuts$') -or
         $lines -match 'Embarcadero Dev-C\+\+|SectionSetFlags\s+\$\{SectionConfig\}' -or

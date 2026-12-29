@@ -899,8 +899,6 @@ begin
 end;
 
 procedure TdevData.SettoDefaults;
-var
-  osinfo: TOSVersionInfo;
 
   function getAssociation(I: integer): Boolean;
   begin
@@ -961,10 +959,7 @@ begin
   fToolbarCompilersX := 686;
   fToolbarCompilersY := 2;
 
-  // Office 2007 / Vista support
-  osinfo.dwOSVersionInfoSize := SizeOf(TOSVersionInfo);
-  GetVersionEx(osinfo);
-  if (Screen.Fonts.IndexOf('Heebo') <> -1) and (osinfo.dwMajorVersion >= 6) then begin
+  if Screen.Fonts.IndexOf('Heebo') <> -1 then begin
     fInterfaceFontSize := 10;
     fInterfaceFont := 'Heebo';
   end else begin
@@ -2103,7 +2098,7 @@ var
     end;
     if PickDefault and (Mode = 'Release') then begin
       Score := 4 * Ord(Info.Bits = PreferredBits) + 2 * Ord(Info.Distribution = 'w64devkit') +
-        Ord(Info.PrefersRuntime(TOSVersion.Check(10)));
+        Ord(Info.PrefersRuntime);
       if Score > BestScore then begin
         BestScore := Score;
         fDefaultIndex := Index;

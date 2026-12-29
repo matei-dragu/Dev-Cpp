@@ -32,11 +32,11 @@ function Resolve-CompilerTools($Families, $Spec, [string]$Id) {
 }
 
 function Resolve-ToolchainPackages($Spec, [string]$Id) {
-    # All consumers use the same flat list and the same relative paths.
+    # A runtimes map keeps paths runtime-qualified even when only one CRT ships.
     $split = $Spec.Contains('runtimes')
     if ($split) {
         if ($Spec.Contains('packages') -or $Spec.Contains('runtime') -or
-            $Spec.runtimes -isnot [Collections.IDictionary] -or $Spec.runtimes.Count -lt 2 -or
+            $Spec.runtimes -isnot [Collections.IDictionary] -or $Spec.runtimes.Count -eq 0 -or
             !$Spec.Contains('defaultRuntime') -or $Spec.defaultRuntime -isnot [string] -or
             $Spec.defaultRuntime -cnotin $Spec.runtimes.Keys) {
             throw "Invalid runtime selection for '$Id'."

@@ -9,7 +9,8 @@ program devcpp;
 
 uses
   FastMM5, System.SysUtils, System.IOUtils, System.Classes, System.StrUtils,
-  devCFG, Version, CppPreprocessor, CompilerDiscovery, Vcl.Forms, BundledFonts;
+  devCFG, Version, CppPreprocessor, CompilerDiscovery, Vcl.Forms, BundledFonts,
+  WindowsRequirements;
 
 procedure Check(Condition: Boolean; const Text: string);
 begin
@@ -141,23 +142,38 @@ begin
     devCompilerSets.DeleteSet(0);
     devCompilerSets.LoadSets(False); // Cancel in Compiler Options
     Check((devCompilerSets.Count = Names.Count) and (devCompilerSets[0].Name = Names[0]), 'Cancel lost a profile');
+    // Removing an MSVCRT package must not silently change a project's ABI.
+    // Simulate a saved profile whose compiler is now missing.
+    for var Field in TArray<string>.Create('DiscoveryID', 'Bins', 'C') do
+      devData.Write(Key, Field, ReplaceText(devData.ReadS(Key, Field), '\ucrt\', '\msvcrt\'));
+    devCompilerSets.LoadSets(False);
+    Check(devCompilerSets.FindSets('toolchains\winlibs', Problems) = 2, 'UCRT rescan');
+    Item := devCompilerSets.DefaultSet;
+    Check((devCompilerSets.DefaultSetIndex = Selected) and
+      (Item.Name = 'Saved UCRT project') and not Item.HasBuildTools and
+      SameFileName(Item.BinDir[0], ReplaceText(SavedBin, '\ucrt\', '\msvcrt\')),
+      'Reassigned an unavailable compiler');
+    Check((devCompilerSets.Count = Names.Count + 1) and
+      SameFileName(devCompilerSets[Names.Count].BinDir[0], SavedBin) and
+      devCompilerSets[Names.Count].HasBuildTools, 'Missing replacement UCRT profile');
+
     devCompilerSets.ClearSets;
     Problems.Clear;
-    Check(devCompilerSets.FindSets('toolchains\winlibs', Problems) = 4, 'Split runtime scan ' + Problems.Text);
+    Check(devCompilerSets.FindSets('toolchains\winlibs', Problems) = 2, 'WinLibs scan ' + Problems.Text);
     Check(Assigned(devCompilerSets.DefaultSet) and
-      ContainsStr(devCompilerSets.DefaultSet.Name, ' UCRT '), 'Modern Windows runtime preference');
-    devCompilerSets.ClearSets;
-    System.IOUtils.TFile.WriteAllText('toolchains\winlibs\default-runtime.txt', 'msvcrt', TEncoding.ASCII);
-    Check(devCompilerSets.FindSets('toolchains\winlibs', Problems) = 4, 'Overridden runtime scan');
-    Check(Assigned(devCompilerSets.DefaultSet) and
-      ContainsStr(devCompilerSets.DefaultSet.Name, ' MSVCRT '), 'Ignored distribution preference');
+      ContainsStr(devCompilerSets.DefaultSet.Name, ' UCRT '), 'WinLibs runtime preference');
     Target.DefaultRuntime := 'ucrt';
     Target.Runtime := 'MSVCRT';
-    Check(Target.PrefersRuntime(False) and not Target.PrefersRuntime(True), 'Legacy preference');
+    Check(not Target.PrefersRuntime, 'Unexpected MSVCRT preference');
     Target.Runtime := 'UCRT';
-    Check(not Target.PrefersRuntime(False) and Target.PrefersRuntime(True), 'Modern preference');
+    Check(Target.PrefersRuntime, 'UCRT preference');
+    Target.DefaultRuntime := 'msvcrt';
+    Check(not Target.PrefersRuntime, 'Ignored distribution preference');
+    Target.Runtime := '';
+    Target.DefaultRuntime := '';
+    Check(not Target.PrefersRuntime, 'Unspecified runtime preference');
     Check(GetEnvironmentVariable('PATH') = EnvPath, 'PATH changed');
-    System.IOUtils.TFile.WriteAllText('result.txt', Format('[OK] %d profiles, defaults, INI round trip, rescans and failures',
+    System.IOUtils.TFile.WriteAllText('result.txt', Format('[OK] %d profiles, defaults, saved runtimes, rescans and Windows version checks',
       [Names.Count - 1]));
   finally
     Names.Free;
@@ -177,6 +193,9 @@ begin
       'Private fonts unavailable to the IDE');
     Check(LoadBundledFonts = 0, 'Private fonts registered twice');
     Check(devData.InterfaceFont = 'Heebo', 'First-run UI did not select the private font');
+    Check(not IsSupportedWindows(6) and not IsSupportedWindows(9) and
+      IsSupportedWindows(10) and IsSupportedWindows(11), 'Windows version boundary');
+    Check(IsSupportedWindows(TOSVersion.Major), 'Host Windows version detection');
     TestCompilerDefines;
     TestDiscovery;
   except

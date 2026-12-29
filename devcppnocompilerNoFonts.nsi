@@ -324,6 +324,7 @@ SectionEnd
 # Functions, utilities
 
 Function .onInit
+  !insertmacro RequireSupportedWindows
   !insertmacro MUI_LANGDLL_DISPLAY
 !ifdef DEVCPP_PAYLOAD
   ${IfNot} ${RunningX64}

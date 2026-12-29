@@ -12,7 +12,7 @@ type
     Bin, Distribution, GCCVersion, Debugger, Profiler: string;
     Runtime, DefaultRuntime: string;
     NativeBits, Bits: Integer;
-    function PrefersRuntime(ModernWindows: Boolean): Boolean;
+    function PrefersRuntime: Boolean;
   end;
 
 function WindresTargetFlags(Bits: Integer): string;
@@ -180,12 +180,9 @@ begin
     FFailure := FFailure + sLineBreak + Copy(Output, 1, 300);
 end;
 
-function TCompilerTarget.PrefersRuntime(ModernWindows: Boolean): Boolean;
+function TCompilerTarget.PrefersRuntime: Boolean;
 begin
-  if ModernWindows then
-    Result := (Runtime <> '') and SameText(Runtime, DefaultRuntime)
-  else
-    Result := SameText(Runtime, 'msvcrt');
+  Result := (Runtime <> '') and SameText(Runtime, DefaultRuntime);
 end;
 
 function DistributionName(const Bin: string; out Runtime, DefaultRuntime: string): string;

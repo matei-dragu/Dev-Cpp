@@ -54,7 +54,7 @@ foreach ($path in @(
     'Templates/test.txt', 'Help/test.txt', 'Icons/test.ico', 'AStyle/test.exe', 'devcpp.exe.manifest',
     'devcpp.ico', 'COPYING.txt', 'NEWS.txt', 'Source/Tools/ConsolePauser/main.cpp',
     'Source\Tools\DevCppPortable\resource.rc', 'Source/Tools/ConsolePauser/test.inc',
-    'Source/BundledFonts.pas', 'Source/Release.inc', 'Source/Version.pas', 'Source/DevCppVersion.rc',
+    'Source/BundledFonts.pas', 'Source/WindowsRequirements.pas', 'Source/Release.inc', 'Source/Version.pas', 'Source/DevCppVersion.rc',
     'Source/Tools/Packman/PackmanVersion.rc', 'unknown.file'
 )) {
     Assert-BuildMode "Mixed PR with $path" full @{

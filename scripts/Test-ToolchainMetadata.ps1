@@ -42,12 +42,12 @@ foreach ($id in 'winlibs','mingw-builds') {
     $spec = $combined.Toolchains[$id]
     $variants = @($spec.packages | ForEach-Object { "$($_.runtime)/$($_.host)/$($_.targets -join ',')" })
     if ($spec.defaultRuntime -cne 'ucrt' -or
-        (Compare-Object @('ucrt/x86/x86','ucrt/x64/x64','msvcrt/x86/x86','msvcrt/x64/x64') $variants) -or
-        @($spec.packages.sha256 | Sort-Object -Unique).Count -ne 4) {
-        throw "Expected distinct x86 and x64 packages for both runtimes in '$id'."
+        (Compare-Object @('ucrt/x86/x86','ucrt/x64/x64') $variants) -or
+        @($spec.packages.sha256 | Sort-Object -Unique).Count -ne 2) {
+        throw "Expected only distinct UCRT x86 and x64 packages in '$id'."
     }
 }
-Write-Host '[OK] WinLibs and MinGW-Builds include UCRT and MSVCRT for both architectures.'
+Write-Host '[OK] WinLibs and MinGW-Builds include only UCRT for both architectures.'
 $options = @(Get-InstallerOptions $release)
 $available = @($options | Where-Object Status -EQ 'Available')
 $expectedKits = foreach ($id in 'no-compiler','w64devkit','winlibs') { "$id-no-fonts"; "$id-fonts" }
@@ -174,12 +174,13 @@ try {
     Assert-Rejected { $plan.installers.variants['other'] = $plan.installers.variants['w64devkit-no-fonts'] } 'Duplicate installer filename'
     Assert-Rejected { $plan.installers.variants['other'] = @{toolchains = @('winlibs','winlibs'); fonts = $false} } 'Duplicate toolchain'
     Assert-Rejected { $config.toolchains.winlibs.runtimes.ucrt.packages[1].host = 'x86' } 'duplicate package'
-    Assert-Rejected { $config.toolchains.winlibs.runtimes.msvcrt.packages[0].targets = @('x86','x64') } 'target mapping'
+    Assert-Rejected { $config.toolchains.winlibs.runtimes.ucrt.packages[0].targets = @('x86','x64') } 'target mapping'
+    Assert-Rejected { $config.toolchains.winlibs.runtimes = @{} } 'Invalid runtime'
     Assert-Rejected { $config.toolchains.winlibs.defaultRuntime = 'unknown' } 'Invalid runtime'
     Assert-Rejected { $config.toolchains.winlibs.runtimes['../bad'] = @{} } 'Invalid runtime'
     Assert-Rejected { $config.toolchains.winlibs.runtimes.ucrt.packages = @() } 'Missing packages'
     Assert-Rejected {
-        $config.toolchains.winlibs.runtimes.ucrt.packages = @($config.toolchains.winlibs.runtimes.ucrt.packages[0])
+        $config.toolchains.winlibs.runtimes['msvcrt'] = @{ packages = @($config.toolchains.winlibs.runtimes.ucrt.packages[0]) }
     } 'Inconsistent runtime architectures'
     Assert-Rejected { $config.toolchains.winlibs['packages'] = @() } 'Invalid runtime'
     Assert-Rejected { $config.toolchains.w64devkit.packages[0].targets = @('x86','bad') } 'Invalid target'

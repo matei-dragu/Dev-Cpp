@@ -8,6 +8,7 @@ uses
   {$IFDEF LINUX}
   QForms,
   {$ENDIF }
+  WindowsRequirements in '..\..\WindowsRequirements.pas',
   InstallWizards in 'InstallWizards.pas' {InstallWizard},
   InstallFiles in 'InstallFiles.pas',
   Installers in 'Installers.pas',
@@ -30,6 +31,7 @@ uses
 {$R 'PackmanIcons.res' 'PackmanIcons.rc'}
 
 begin
+  RequireSupportedWindows('Packman');
   Application.Initialize;
   Application.CreateForm(TMainForm, MainForm);
   Application.Title := MainForm.Caption;
