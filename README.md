@@ -672,6 +672,34 @@ upgrades a compiler-free installation, repairs missing fonts and GCC executables
 in every package and checks that removal preserves unrelated files.
 Silent uninstallation also deletes IDE settings, so keep live tests on CI.
 
+### Benchmarking compiler repair locally
+
+Run [Benchmark-InstallerRepair.ps1](scripts/Benchmark-InstallerRepair.ps1) in
+64-bit PowerShell 7 on Windows after staging the compiler bundles. It works
+offline on disposable copies under `build/` and never runs setup. Both font
+variants share the same compiler stage. Allow space for one extra copy of the
+largest selected stage (about 2 GB for WinLibs).
+
+```powershell
+# Three rounds per stage, removing one gcc.exe per package as in the CI test.
+.\scripts\Benchmark-InstallerRepair.ps1
+# Also check a same-size, same-timestamp header change and an intact tree.
+.\scripts\Benchmark-InstallerRepair.ps1 -Variant winlibs-no-fonts -Scenario MissingGcc,CorruptHeader,Intact -Iterations 1
+```
+
+Each round rotates the order of three strategies. **Full** recopies every
+managed file. **Directory** rewrites the immediate files of any directory
+with a missing or damaged file, matching the current NSIS file groups.
+**File** rewrites individual missing or damaged files. Both selective strategies
+compare installed files with the verified stage using SHA-256.
+
+Each run writes `results.csv`, `results.json` and `summary.md` in a new directory
+under `build/benchmarks/repair/`. Compare median repair times including detection
+and writes. Total time also includes checking an unrelated user file and verifying
+the complete repaired tree. Initial staging checks, fixture setup and cleanup
+are excluded. These file-copy timings cannot predict NSIS extraction or the
+duration of a complete GitHub Actions job.
+
 ### Benchmarking NSIS compression locally
 
 Use 64-bit PowerShell 7 on Windows with the distribution dependencies and the
