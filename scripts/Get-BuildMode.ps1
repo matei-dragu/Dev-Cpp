@@ -64,8 +64,7 @@ foreach ($file in $ChangedFiles) {
     if ([string]::IsNullOrWhiteSpace($file)) { return 'full' }
     $path = $file.Replace('\', '/')
     if ($path -in 'README.md', 'SECURITY.md', '.gitignore') { continue }
-    if ($path -like 'Source/Tools/ConsolePauser/*' -or $path -like 'Source/Tools/DevCppPortable/*' -or
-        $path -in 'Source/BundledFonts.pas', 'Source/WindowsRequirements.pas', 'Source/Release.inc', 'Source/Version.pas') {
+    if ($path -in 'Source/ConsoleRunner.pas', 'Source/IDEStartup.pas', 'Source/BundledFonts.pas', 'Source/WindowsRequirements.pas', 'Source/Release.inc', 'Source/Version.pas') {
         return 'full'
     }
     if ($path -notmatch '\ASource/.+\.(pas|dfm|dpr|dproj|inc|md|txt)\z') { return 'full' }

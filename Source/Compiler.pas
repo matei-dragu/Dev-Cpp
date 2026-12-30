@@ -777,7 +777,6 @@ end;
 procedure TCompiler.Run;
 var
   FileToRun: String;
-  Parameters: String;
 begin
   case fTarget of
     ctNone:
@@ -803,19 +802,10 @@ begin
             MessageDlg(Lang[ID_ERR_SRCNOTCOMPILED], mtWarning, [mbOK], 0);
         end else begin
 
-          // Pause programs if they contain a console
-          if devData.ConsolePause and ProgramHasConsole(FileToRun) then begin
-            Parameters := '"' + FileToRun + '" ' + fRunParams;
-            FileToRun := devDirs.Exec + 'ConsolePauser.exe';
-          end else begin
-            Parameters := fRunParams;
-            FileToRun := FileToRun;
-          end;
-
           if devData.MinOnRun then
             Application.Minimize;
-          devExecutor.ExecuteAndWatch(FileToRun, Parameters, ExtractFilePath(fSourceFile), True, INFINITE,
-            RunTerminate);
+          devExecutor.ExecuteAndWatch(FileToRun, fRunParams, ExtractFilePath(fSourceFile), True, INFINITE,
+            RunTerminate, devData.ConsolePause and ProgramHasConsole(FileToRun));
           MainForm.UpdateAppTitle;
         end;
       end;
@@ -842,18 +832,11 @@ begin
             MainForm.UpdateAppTitle;
           end;
         end else begin // execute normally
-          if devData.ConsolePause and ProgramHasConsole(fProject.Executable) then begin
-            Parameters := '"' + fProject.Executable + '" ' + fProject.Options.CmdLineArgs;
-            FileToRun := devDirs.Exec + 'ConsolePauser.exe';
-          end else begin
-            Parameters := fRunParams;
-            FileToRun := fProject.Executable;
-          end;
-
+          FileToRun := fProject.Executable;
           if devData.MinOnRun then
             Application.Minimize;
-          devExecutor.ExecuteAndWatch(FileToRun, Parameters, ExtractFileDir(fProject.Executable), True, INFINITE,
-            RunTerminate);
+          devExecutor.ExecuteAndWatch(FileToRun, fProject.Options.CmdLineArgs, ExtractFileDir(FileToRun),
+            True, INFINITE, RunTerminate, devData.ConsolePause and ProgramHasConsole(FileToRun));
           MainForm.UpdateAppTitle;
         end;
       end;

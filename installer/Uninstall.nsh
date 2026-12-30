@@ -2,6 +2,14 @@
 !define DEVCPP_UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Embarcadero Dev-Cpp"
 
 !macro RegisterDevCpp
+  ; Only retire launchers from a registered installation in this directory.
+  ReadRegStr $0 HKLM "${DEVCPP_UNINSTALL_KEY}" "UninstallString"
+  StrCmp $0 '"$INSTDIR\uninstall.exe"' 0 done_legacy_launchers
+  IfFileExists "$INSTDIR\devcpp.exe" 0 done_legacy_launchers
+    Delete "$INSTDIR\ConsolePauser.exe"
+    Delete "$INSTDIR\devcppPortable.exe"
+  done_legacy_launchers:
+  ClearErrors
   WriteUninstaller "$INSTDIR\uninstall.exe"
   WriteRegStr HKLM "${DEVCPP_UNINSTALL_KEY}" "DisplayName" "${DEVCPP_NAME}"
   WriteRegStr HKLM "${DEVCPP_UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\uninstall.exe"'

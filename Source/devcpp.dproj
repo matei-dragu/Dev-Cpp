@@ -121,6 +121,8 @@
         </RcCompile>
         <DCCReference Include="FastMM5.pas"/>
         <DCCReference Include="WindowsRequirements.pas"/>
+        <DCCReference Include="IDEStartup.pas"/>
+        <DCCReference Include="ConsoleRunner.pas"/>
         <DCCReference Include="main.pas">
             <Form>MainForm</Form>
         </DCCReference>

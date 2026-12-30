@@ -86,7 +86,7 @@ With verified Delphi outputs, package just the installer by running
     .\scripts\Build-Installer.ps1 -Variant w64devkit-no-fonts -Offline
     .\scripts\Build-Installer.ps1 -Variant winlibs-fonts -Offline
 
-For a disposable test with the helpers built and WinLibs staged, run
+For a disposable test with NSIS ready and WinLibs staged, run
 
     .\scripts\Test-Installer.ps1 -Variant winlibs-fonts -FastPackaging
 
@@ -205,7 +205,7 @@ Building in Delphi
 
 	   To build both applications and stage runtime assets from PowerShell 7,
 	   run .\scripts\Build-Delphi.ps1. Use .\scripts\Build-All.ps1 to build
-	   the helpers and verified installer as well. See the root README for
+	   the verified installer as well. See the root README for
 	   prerequisites and packaging instructions.
 
 	3) It is advisable to run CleanSource.bat before committing work, when you
@@ -241,34 +241,22 @@ application separately and verify that the IDE, portable mode and Packman
 refuse to start before opening their UI or writing configuration.
 Leave the uninstaller usable for previous installations.
 
-2. Compiling associated tools
+2. Portable mode, console execution and Packman
 
-To build the two Win32 C++ helpers from source, run these commands in
-PowerShell from the repository root on Windows x64.
+Run devcpp.exe -portable from a writable copy of the IDE. Settings and the
+default Projects directory live beside the executable. For drag and drop,
+use a shortcut with the target "D:\My IDE\devcpp.exe" -portable. Replace
+old portable launcher shortcuts when upgrading. An explicit -c directory
+overrides the settings location. Relative paths start at the IDE directory.
 
-    .\scripts\Install-Toolchains.ps1 -Toolchain w64devkit
-    .\scripts\Build-Helpers.ps1
+When "Pause console programs after return" is enabled, a separate instance
+of devcpp.exe hosts the program and reports elapsed time and exit status.
+Run .\scripts\Build-Delphi.ps1 -TestDiscovery to test both startup modes
+and compiler discovery with all four toolchains installed.
 
-The script writes ConsolePauser.exe and devcppPortable.exe to
-build\helpers\Win32. Build-Installer.ps1 stages both beside devcpp.exe and
-Packman.exe for the installer and the unpacked Win32 Release directory.
+Packman.exe provides .pak plugin support through Tools >> Package Manager.
+Build Source\Tools\Packman\Packman.dproj in Delphi using Win32 Release.
 
-	1) ConsolePauser.exe. This needs to be put in the root directory next to
-	   devcpp.exe. This executable is launched by devcpp.exe when a console 
-	   program is run and the option "Pause console programs after return" is
-	   enabled in Environment Options. This file can be compiled using
-	   Source\Tools\ConsolePauser\ConsolePauser.dev
-	   
-	2) devcppPortable.exe. This file should be provided with all builds of
-	   Matei Dev-Cpp (including nonportable builds) and placed in the root
-	   directory. Launching this executable will run devcpp.exe and tell it to
-	   store configuration files in the program directory instead of in
-	   %APPDATA%\Dev-Cpp. This file can be compiled using
-	   Source\Tools\DevCppPortable\DevCppPortable.dev
-	   
-	3) Packman.exe provides .pak plugin support through Tools >> Package Manager.
-	   Build Source\Tools\Packman\Packman.dproj in Delphi using Win32 Release.
-	   
 3. Other tools
 
 Other tools provided for legacy reasons or to easy the developer's life are:

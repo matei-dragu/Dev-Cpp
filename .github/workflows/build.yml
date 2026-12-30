@@ -87,10 +87,12 @@ jobs:
           }
 
   windows:
-    name: Windows build and helpers
+    name: Windows build
     needs: validation
     runs-on: windows-2022
     timeout-minutes: 25
+    env:
+      TOOLCHAIN: w64devkit
     steps:
       - &checkout
         name: Checkout repository
@@ -110,17 +112,26 @@ jobs:
 
       # Restore only input archives. The installers check each SHA-256 before extraction.
       - &restore-build-tools
-        name: Restore build tool downloads
+        name: Restore NSIS download
         id: downloads
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         timeout-minutes: 2
         with: &build-downloads
-          key: downloads-v1-${{ runner.os }}-${{ runner.arch }}-build-tools-${{ hashFiles('installer/dependencies.yaml', 'installer/toolchains.yaml') }}
+          key: downloads-v1-${{ runner.os }}-${{ runner.arch }}-nsis-${{ hashFiles('installer/dependencies.yaml') }}
+          path: build/downloads/nsis
+
+      - &restore-compiler
+        name: Restore compiler downloads
+        id: compiler_downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        timeout-minutes: 2
+        with: &compiler-downloads
+          key: downloads-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.TOOLCHAIN }}-${{ hashFiles('installer/toolchains.yaml') }}
           path: |
             build/downloads/7zip
-            build/downloads/nsis
-            build/downloads/w64devkit
+            build/downloads/${{ env.TOOLCHAIN }}
 
       - &install-dependencies
         name: Install distribution dependencies
@@ -146,12 +157,19 @@ jobs:
         id: check_distribution
         run: ./scripts/Install-DistributionDependencies.ps1 -CheckOnly
 
-      - name: Save verified build tool downloads
+      - name: Save verified NSIS download
         if: github.ref == 'refs/heads/master' && steps.downloads.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         timeout-minutes: 2
         with: *build-downloads
+
+      - name: Save verified w64devkit downloads
+        if: github.ref == 'refs/heads/master' && steps.compiler_downloads.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        timeout-minutes: 2
+        with: *compiler-downloads
 
       - name: Verify w64devkit and test x86 and x64 targets
         id: check_toolchain
@@ -170,18 +188,6 @@ jobs:
           $versions = ./scripts/Test-BuildEnvironment.ps1
           $versions | Format-Table -AutoSize
           "versions=$($versions | ConvertTo-Json -Compress)" >> $env:GITHUB_OUTPUT
-
-      - name: Build Win32 C++ helpers
-        id: helpers
-        run: ./scripts/Build-Helpers.ps1
-
-      - name: Validate Win32 executables
-        id: validate_helpers
-        run: ./scripts/Test-Helpers.ps1 -StaticOnly
-
-      - name: Run Win32 helper smoke tests
-        id: smoke_helpers
-        run: ./scripts/Test-Helpers.ps1 -RuntimeOnly
 
       # Run shared header and branding checks once alongside both compiler-free kits.
       - name: Test shared installer scenarios and compiler-free kits
@@ -207,7 +213,7 @@ jobs:
           } finally {
             $elapsed = $timer.Elapsed
             if ($preparation['status']) {
-              foreach ($key in 'status', 'helpers', 'staging', 'duration') {
+              foreach ($key in 'status', 'duration') {
                 "prepare_$key=$($preparation[$key])" >> $env:GITHUB_OUTPUT
               }
             }
@@ -232,29 +238,20 @@ jobs:
             }
           }
 
-      - name: Upload Win32 helpers
-        id: upload
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: devcpp-helpers-win32
-          path: |
-            build/helpers/Win32/ConsolePauser.exe
-            build/helpers/Win32/devcppPortable.exe
-          if-no-files-found: error
-
       - name: Generate build summary
         if: always()
         env:
           VERSIONS: ${{ steps.tools.outputs.versions }}
           RELEASE_VERSION: ${{ steps.release.outputs.version }}
           VALIDATION_MODE: ${{ needs.validation.outputs.mode }}
+          COMPILER_CACHE: ${{ steps.compiler_downloads.outputs.cache-hit == 'true' && 'hit' || 'miss' }}
           DOWNLOAD_CACHE: ${{ steps.downloads.outputs.cache-hit == 'true' && 'hit' || 'miss' }}
         run: |
           @(
             '## Windows build'
             "Validation mode — $env:VALIDATION_MODE"
             if ($env:VALIDATION_MODE -eq 'quick') {
-              'Quick mode tests w64devkit and the helpers without staging or installer tests.'
+              'Quick mode tests w64devkit without staging or installer tests.'
             } elseif ($env:VALIDATION_MODE -eq 'fast') {
               'Fast mode tests all compilers and staged payloads without installer tests.'
             }
@@ -263,7 +260,8 @@ jobs:
             ''
             '| Check | Result |'
             '| --- | --- |'
-            "| Build tool download cache | $env:DOWNLOAD_CACHE |"
+            "| NSIS download cache | $env:DOWNLOAD_CACHE |"
+            "| w64devkit download cache | $env:COMPILER_CACHE |"
             '| Install distribution dependencies | ${{ steps.distribution.outcome }} |'
             '| Validate release and toolchain metadata | ${{ steps.release.outcome }} |'
             '| Install w64devkit | ${{ steps.toolchain.outcome }} |'
@@ -271,14 +269,10 @@ jobs:
             '| Verify w64devkit and test x86 and x64 targets | ${{ steps.check_toolchain.outcome }} |'
             '| Stage and test compiler payloads | ${{ steps.staging.outcome }} |'
             '| Verify executable versions | ${{ steps.tools.outcome }} |'
-            '| Build Win32 C++ helpers | ${{ steps.helpers.outcome }} |'
-            '| Validate Win32 executables | ${{ steps.validate_helpers.outcome }} |'
-            '| Run Win32 helper smoke tests | ${{ steps.smoke_helpers.outcome }} |'
             '| Shared scenarios and compiler-free kits | ${{ steps.installer.outcome }} ${{ steps.installer.outputs.duration }} |'
             if ('${{ steps.installer.outputs.packaging }}') {
               '| NSIS (no-compiler-fonts) | ${{ steps.installer.outputs.packaging }} |'
             }
-            '| Upload Win32 helpers | ${{ steps.upload.outcome }} |'
             if ($env:VERSIONS) {
               ''
               '| Dependency | Version |'
@@ -326,11 +320,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         timeout-minutes: 2
-        with: &compiler-downloads
-          key: downloads-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.toolchain }}-${{ hashFiles('installer/toolchains.yaml') }}
-          path: |
-            build/downloads/7zip
-            build/downloads/${{ matrix.toolchain }}
+        with: *compiler-downloads
 
       - name: Install all pinned runtimes for the distribution
         if: *all-compilers
@@ -374,22 +364,13 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.validation.outputs.installer_matrix) }}
     env:
+      TOOLCHAIN: ${{ matrix.toolchain }}
       VARIANT: ${{ matrix.variant }}
       BUNDLE_SCENARIO: ${{ matrix.scenario }}
     steps:
       - *checkout
       - *restore-build-tools
-
-      # w64devkit is already in the build tool cache. Only the original
-      # build and compiler jobs publish archives on master.
-      - name: Restore compiler downloads
-        id: compiler_downloads
-        if: matrix.toolchain != 'w64devkit'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        continue-on-error: true
-        timeout-minutes: 2
-        with: *compiler-downloads
-
+      - *restore-compiler
       - *install-dependencies
 
       - name: Prepare bundle and test installer lifecycle
@@ -409,14 +390,10 @@ jobs:
             "| Check | Result |"
             "| --- | --- |"
             "| Bundle scenario | $env:BUNDLE_SCENARIO |"
-            "| Build tool download cache | $env:BUILD_CACHE |"
-            if ('${{ steps.compiler_downloads.outcome }}' -ne 'skipped') {
-              "| Compiler download cache | $env:COMPILER_CACHE |"
-            }
+            "| NSIS download cache | $env:BUILD_CACHE |"
+            "| Compiler download cache | $env:COMPILER_CACHE |"
             '| Preparation | ${{ steps.installer.outputs.prepare_status }} |'
-            '| Preparation wall time | ${{ steps.installer.outputs.prepare_duration }} |'
-            '| w64devkit and helpers | ${{ steps.installer.outputs.prepare_helpers }} |'
-            '| Payload staging | ${{ steps.installer.outputs.prepare_staging }} |'
+            '| Payload staging | ${{ steps.installer.outputs.prepare_duration }} |'
             '| Preparation and installer tests | ${{ steps.installer.outcome }} |'
             '| NSIS (selected kit) | ${{ steps.installer.outputs.packaging }} |'
             '| Installer test duration | ${{ steps.installer.outputs.duration }} |'

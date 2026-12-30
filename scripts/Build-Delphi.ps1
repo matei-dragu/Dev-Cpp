@@ -181,6 +181,7 @@ try {
     $ide = (Get-Item -LiteralPath "$delphi\bin\bds.exe").FullName
     if ($TestDiscovery) {
         # Change only the isolated copy. Test binaries never reach the release directory.
+        Copy-Item -LiteralPath "$PSScriptRoot\tests\NativeLaunchTests.inc" -Destination "$work\Source"
         Copy-Item -LiteralPath "$PSScriptRoot\tests\CompilerDiscoveryTests.dpr" -Destination "$work\Source\devcpp.dpr" -Force
     }
     Invoke-DelphiProjects
@@ -192,6 +193,10 @@ try {
     # Publish only after every requested project has passed its checks.
     $null = [IO.Directory]::CreateDirectory($output)
     if ('devcpp' -in $names) {
+        # Older installer builds copied these generated executables beside the IDE.
+        foreach ($name in 'ConsolePauser.exe', 'devcppPortable.exe') {
+            [IO.File]::Delete((Join-Path $output $name))
+        }
         $layout = Get-InstallerLayout $metadata
         foreach ($asset in $layout.Assets + $layout.Files + 'ClangFormat') {
             Copy-Item -LiteralPath "$repo\$asset" -Destination $output -Recurse -Force

@@ -10,13 +10,15 @@ program devcpp;
 uses
   FastMM5, System.SysUtils, System.IOUtils, System.Classes, System.StrUtils,
   devCFG, Version, CppPreprocessor, CompilerDiscovery, Vcl.Forms, BundledFonts,
-  WindowsRequirements;
+  WindowsRequirements, Winapi.Windows, IDEStartup, ConsoleRunner, devExec;
 
 procedure Check(Condition: Boolean; const Text: string);
 begin
   if not Condition then
     raise Exception.Create(Text);
 end;
+
+{$I NativeLaunchTests.inc}
 
 procedure TestCompilerDefines;
 var
@@ -185,6 +187,35 @@ end;
 
 begin
   try
+    if ParamStr(1) = ConsoleSwitch then begin
+      ExitCode := RunPausedConsole;
+      Exit;
+    end;
+    if ParamStr(1) = '--test-args' then begin
+      var Args := TStringList.Create;
+      try
+        ParseStartupArguments(GetCommandLineW, Args);
+        Check((Args.Count = 5) and (Args[1] = 'two words') and (Args[2] = '') and
+          (Args[3] = 'a"b') and (Args[4] = #$03BB), 'Quoted command line');
+        ExitCode := 37;
+      finally
+        Args.Free;
+      end;
+      Exit;
+    end;
+    if ParamStr(1) = '--test-wait' then begin
+      System.IOUtils.TFile.WriteAllText('child.tmp', UIntToStr(GetCurrentProcessId));
+      System.IOUtils.TFile.Move('child.tmp', 'child.pid');
+      Sleep(30000);
+      Exit;
+    end;
+    TestPortableStartup;
+    TestConsole('"' + ParamStr(0) + '" --test-args "two words" "" "a\"b" ' + #$03BB, 'return value 37', 37);
+    TestConsole('"missing program.exe"', 'Failed to execute', 1);
+    TestConsole('"' + GetEnvironmentVariable('ComSpec') +
+      '" /d /q /c "set /p reply=input-ready&&exit /b 37"', 'return value 37', 37, True);
+    TestStop(False);
+    TestStop(True);
     // The working directory differs from the application directory.
     Check(LoadBundledFonts = 0, 'Unexpected bundled fonts in a compiler-only fixture');
     TDirectory.Move(ExtractFilePath(ParamStr(0)) + 'TestFonts', ExtractFilePath(ParamStr(0)) + 'BundledFonts');

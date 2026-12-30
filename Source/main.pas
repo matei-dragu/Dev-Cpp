@@ -1010,7 +1010,7 @@ uses
   DataFrm, NewProjectFrm, AboutFrm, PrintFrm,
   CompOptionsFrm, EditorOptFrm, IncrementalFrm, EnviroFrm,
   SynEdit, ImageTheme, SynEditKeyCmds, Instances,
-  Types, FindFrm, ProjectTypes, devExec, Tests,
+  Types, FindFrm, ProjectTypes, devExec, Tests, IDEStartup,
   NewTemplateFrm, FunctionSearchFrm, NewFunctionFrm, NewVarFrm, NewClassFrm,
   ProfileAnalysisFrm, FilePropertiesFrm, AddToDoFrm, ViewToDoFrm,
   ImportMSVCFrm, ImportCBFrm, CPUFrm, FileAssocs, TipOfTheDayFrm,
@@ -7322,44 +7322,9 @@ begin
 end;
 
 function TMainForm.ParseParameters(const Parameters: WideString): Integer;
-type
-  TPWideCharArray = array[0..0] of PWideChar;
-var
-  I, ParameterCount: Integer;
-  ParameterList: PPWideChar;
-  Item: WideString;
 begin
-  Result := 0;
-
-  // Convert string to list of items
-  ParameterList := CommandLineToArgvW(PWideChar(Parameters), ParameterCount);
-  if not Assigned(ParameterList) then
-    Exit;
-
-  // Walk the list
-  I := 1; // skip first one
-  while I < ParameterCount do begin
-    Item := TPWideCharArray(ParameterList^)[i];
-
-    // Skip the configuration redirect stuff
-    if Item = '-c' then begin
-      Inc(i, 2);
-      Continue;
-    end;
-
-    if WideSameText(Item, 'portable') or WideSameText(Item, '-portable') then
-    begin
-      Inc(i);
-      Continue;
-    end;
-
-    fFilesToOpen.Add(Item);
-    Inc(I);
-  end;
+  ParseStartupArguments(Parameters, fFilesToOpen);
   Result := fFilesToOpen.Count;
-
-  // Free list of pointers
-  LocalFree(Cardinal(ParameterList));
 end;
 
 procedure TMainForm.LoadStyle;

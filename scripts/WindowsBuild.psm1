@@ -93,7 +93,6 @@ function Get-InstallerLayout($Metadata, [string]$Variant) {
         Includes = 'installer\Uninstall.nsh', 'installer\Release.nsh', 'installer\Shortcuts.nsh', 'installer\Toolchains.nsh', 'installer\Fonts.nsh'
         Assets = 'Lang', 'Templates', 'Help', 'Icons', 'AStyle'
         Files = 'devcpp.ico', 'devcpp.exe.manifest', 'COPYING.txt', 'NEWS.txt'
-        Helpers = 'ConsolePauser.exe', 'devcppPortable.exe'
         Applications = 'devcpp.exe', 'devcpp.map', 'Packman.exe', 'Packman.map'
     }
 }
@@ -115,33 +114,38 @@ function Copy-InstallerInputs([string]$Stage, $Layout) {
         Copy-Item -LiteralPath "$repo\$include" -Destination "$Stage\installer"
     }
     Set-InstallerRelease $Stage $Layout.Metadata
-    foreach ($name in $Layout.Helpers) {
-        Copy-Item -LiteralPath "$repo\build\helpers\Win32\$name" -Destination $Stage
-    }
 }
 
-function New-InstallerTestInputs([string]$Stage, $Layout, [string]$Bin) {
+function New-InstallerTestInputs([string]$Stage, $Layout, [string]$MakeNsis) {
     Copy-InstallerInputs $Stage $Layout
 
-    # Never package local Delphi output or write stand-ins into the checkout.
-    $probe = Join-Path $Stage 'HelperProbe.exe'
-    $savedPath = $env:Path
-    try {
-        $env:Path = "$Bin;$savedPath"
-        $source = Join-Path $PSScriptRoot 'tests/HelperProbe.cpp'
-        & (Join-Path $Bin 'g++.exe') -m32 -std=c++17 -mwindows -static $source -o $probe
-        if ($LASTEXITCODE -ne 0) { throw "Probe compilation failed with exit code $LASTEXITCODE." }
-    } finally {
-        $env:Path = $savedPath
-    }
+    # Build a harmless Win32 stand-in with the same NSIS already used by the kit.
+    # Never package local Delphi binaries or put fixtures in the checkout.
+    $source = Join-Path $Stage 'fixture.nsi'
+    @'
+OutFile "devcpp.exe"
+RequestExecutionLevel user
+SilentInstall silent
+Section
+  Quit
+SectionEnd
+'@ | Set-Content -LiteralPath $source -Encoding utf8
+    & $MakeNsis /V2 $source | Out-Host
+    if ($LASTEXITCODE) { throw "Fixture compilation failed with exit code $LASTEXITCODE." }
+    Copy-Item -LiteralPath "$Stage\devcpp.exe" -Destination "$Stage\Packman.exe"
     foreach ($name in 'devcpp', 'Packman') {
-        Copy-Item -LiteralPath $probe -Destination (Join-Path $Stage "$name.exe")
         [IO.File]::WriteAllText((Join-Path $Stage "$name.map"), "Test fixture for $name")
     }
 }
 
+function Assert-NoLegacyLaunchers([string]$Directory) {
+    foreach ($name in 'ConsolePauser.exe', 'devcppPortable.exe') {
+        if (Test-Path -LiteralPath (Join-Path $Directory $name)) { throw "Obsolete executable in package: $name" }
+    }
+}
+
 function Get-InstallerPayload([string]$Stage, $Layout) {
-    $Layout.Files + $Layout.Helpers + $Layout.Applications
+    $Layout.Files + $Layout.Applications
     if ($Layout.Kit.Fonts) {
         foreach ($name in $fontSources.Keys) {
             if (!(Get-Item -LiteralPath (Join-Path $repo $fontSources[$name])).Length) { throw "Empty font input $name." }
@@ -337,4 +341,4 @@ function Invoke-InstallerCompiler([string]$Stage, $Layout, [string]$Compiler, $M
     return $package.FullName
 }
 
-Export-ModuleMember -Function Remove-BuildStage, Set-InstallerRelease, Get-NsisScripts, Get-InstallerOptions, Get-InstallerLayout, Copy-InstallerInputs, Copy-InstallerFonts, New-InstallerTestInputs, Get-InstallerPayload, Get-PayloadFiles, Get-InstallerCompression, Get-InstallerCompilerPlan, Invoke-InstallerCompiler
+Export-ModuleMember -Function Remove-BuildStage, Set-InstallerRelease, Get-NsisScripts, Get-InstallerOptions, Get-InstallerLayout, Copy-InstallerInputs, Copy-InstallerFonts, New-InstallerTestInputs, Assert-NoLegacyLaunchers, Get-InstallerPayload, Get-PayloadFiles, Get-InstallerCompression, Get-InstallerCompilerPlan, Invoke-InstallerCompiler

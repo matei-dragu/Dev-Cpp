@@ -1,7 +1,7 @@
 #requires -Version 7.0
 <#
 .SYNOPSIS
-Build both Win32 applications, the helpers, and the verified Windows installer.
+Build both Win32 applications and the verified Windows installer.
 .EXAMPLE
 .\scripts\Build-All.ps1 -Offline
 .EXAMPLE
@@ -21,7 +21,5 @@ if ($Variant) {
     . "$PSScriptRoot/Import-BuildModules.ps1"
     $null = Get-InstallerLayout (Get-ReleaseMetadata) -Variant $Variant
 }
-& "$PSScriptRoot\Install-Toolchains.ps1" -Toolchain w64devkit -Offline:$Offline
-if ($LASTEXITCODE) { throw 'Toolchain setup failed.' }
 & "$PSScriptRoot\Build-Delphi.ps1" -BdsRoot $BdsRoot
 & "$PSScriptRoot\Build-Installer.ps1" -Variant $Variant -Offline:$Offline

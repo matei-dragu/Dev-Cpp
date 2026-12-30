@@ -19,13 +19,9 @@ Perform the following tests using the files provided in the Explorer folder:
     \item Open project file using dragging onto devcpp.exe.
     \item Open multiple files using dragging onto devcpp.exe.
     
-    \item Open file using dragging onto devcppPortable.exe.
-    \item Open project file using dragging onto devcppPortable.exe.
-    \item Open multiple files using dragging onto devcppPortable.exe.
-    
-    \item Open file using dragging onto devcppPortable.exe from other disk/folder.
-    \item Open project file using dragging onto devcppPortable.exe from other disk/folder.
-    \item Open multiple files using dragging onto devcppPortable.exe from other disk/folder.
+    \item Create a shortcut targeting \texttt{"D:\textbackslash My IDE\textbackslash devcpp.exe" -portable} in a writable copy.
+    \item Drop a source file, a project, then multiple files onto the shortcut. Repeat from another drive.
+    \item Verify that settings and the default Projects directory stay beside the executable.
 \end{itemize}
 
 \subsection{Parser}
@@ -75,6 +71,6 @@ Perform the following tests using the files provided in the Parser folder. Check
 \begin{itemize}
     \item Perform first-time configuration for the version without a compiler using devcpp.exe.
     \item Perform first-time configuration for the version with a compiler using devcpp.exe.
-    \item Perform first-time configuration for the version without a compiler using devcppPortable.exe.
-    \item Perform first-time configuration for the version with a compiler using devcppPortable.exe.
+    \item Perform first-time configuration for the version without a compiler using \texttt{devcpp.exe -portable}.
+    \item Perform first-time configuration for the version with a compiler using \texttt{devcpp.exe -portable}.
 \end{itemize}
