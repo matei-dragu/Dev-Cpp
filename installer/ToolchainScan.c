@@ -1,0 +1,180 @@
+/* Private Win32 DLL for NSIS. Only read the pinned index and installed files.
+   NSIS owns extraction, rollback and the lifetime of the returned plan. */
+#define WIN32_LEAN_AND_MEAN
+#define _WIN32_WINNT 0x0a00
+#include <windows.h>
+#include <bcrypt.h>
+#include <wincrypt.h>
+#include <stdint.h>
+#include <limits.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+
+typedef struct {
+    WCHAR path[MAX_PATH];
+    BYTE hash[32];
+    DWORD size;
+} Entry;
+
+typedef struct {
+    BCRYPT_ALG_HANDLE provider;
+    BCRYPT_HASH_HANDLE hash;
+    BYTE buffer[256 * 1024];
+    int count, corrupt, missing;
+    /* Damaged entries grow from the start, missing entries from the end. */
+    Entry files[];
+} Plan;
+
+enum State { FAILED_READ, VALID_FILE, MISSING_FILE, DAMAGED_FILE };
+
+static BOOL decode(const char *hex, BYTE *bytes)
+{
+    DWORD size = 32;
+    return CryptStringToBinaryA(hex, 64, CRYPT_STRING_HEXRAW, bytes, &size, NULL, NULL)
+        && size == 32;
+}
+
+/* Read once, pin the exact bytes (including every relative path) before parsing. */
+static char *read_index(Plan *plan, const WCHAR *name, const char *digest)
+{
+    HANDLE file = CreateFileW(name, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                              FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (file == INVALID_HANDLE_VALUE) return NULL;
+    LARGE_INTEGER length;
+    BYTE actual[32], expected[32];
+    char *data = NULL;
+    DWORD read;
+    if (GetFileSizeEx(file, &length) && length.QuadPart > 0 && length.QuadPart < INT_MAX) {
+        DWORD size = length.LowPart;
+        data = malloc(size + 1);
+        if (data && ReadFile(file, data, size, &read, NULL) && read == size &&
+            strlen(digest) == 64 && decode(digest, expected) &&
+            BCRYPT_SUCCESS(BCryptHashData(plan->hash, (BYTE *)data, size, 0)) &&
+            BCRYPT_SUCCESS(BCryptFinishHash(plan->hash, actual, sizeof actual, 0)) &&
+            !memcmp(actual, expected, sizeof actual)) {
+            data[size] = '\0';
+        } else {
+            free(data);
+            data = NULL;
+        }
+    }
+    CloseHandle(file);
+    return data;
+}
+
+static enum State inspect(Plan *plan, const Entry *entry)
+{
+    HANDLE file = CreateFileW(entry->path, GENERIC_READ, FILE_SHARE_READ, NULL,
+                              OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (file == INVALID_HANDLE_VALUE) {
+        DWORD err = GetLastError();
+        return (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
+            ? MISSING_FILE : FAILED_READ;
+    }
+    BY_HANDLE_FILE_INFORMATION info;
+    enum State result = FAILED_READ;
+    if (!GetFileInformationByHandle(file, &info) || info.nNumberOfLinks != 1 ||
+        (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)))
+        goto done;
+    if (info.nFileSizeHigh || info.nFileSizeLow != entry->size) {
+        result = DAMAGED_FILE;
+        goto done;
+    }
+    DWORD n;
+    BYTE actual[32];
+    do {
+        if (!ReadFile(file, plan->buffer, sizeof plan->buffer, &n, NULL)) goto done;
+        if (n && !BCRYPT_SUCCESS(BCryptHashData(plan->hash, plan->buffer, n, 0))) goto done;
+    } while (n == sizeof plan->buffer);
+    if (BCRYPT_SUCCESS(BCryptFinishHash(plan->hash, actual, sizeof actual, 0)))
+        result = memcmp(actual, entry->hash, sizeof actual) ? DAMAGED_FILE : VALID_FILE;
+done:
+    CloseHandle(file);
+    return result;
+}
+
+__declspec(dllexport) void WINAPI FreePlan(Plan *plan)
+{
+    if (!plan) return;
+    if (plan->hash) BCryptDestroyHash(plan->hash);
+    if (plan->provider) BCryptCloseAlgorithmProvider(plan->provider, 0);
+    free(plan);
+}
+
+/* The build enforces safe, ASCII-only paths in ordinal order. Reconstruct
+   paths inside the registered bundle, rejecting truncation and traversal. */
+static char *parse_entry(char *line, const WCHAR *root, Entry *entry)
+{
+    char *end = strchr(line, '\n');
+    if (!end || end - line < 68 || line[64] != '\t' || !decode(line, entry->hash)) return NULL;
+    *end = '\0';
+    char *path;
+    entry->size = strtoul(line + 65, &path, 10);
+    if (path == line + 65 || *path != '\t') return NULL;
+    ++path;
+    size_t pos = wcslen(root);
+    if (!*path || pos + 1 + strlen(path) >= MAX_PATH || strpbrk(path, ":\\*?\r\t") ||
+        *path == '/' || strstr(path, "//")) return NULL;
+    wcscpy(entry->path, root);
+    entry->path[pos++] = L'\\';
+    for (const char *p = path; *p; ++p) {
+        if ((p == path || p[-1] == '/') && *p == '.' &&
+            (p[1] == '/' || !p[1] || (p[1] == '.' && (p[2] == '/' || !p[2])))) return NULL;
+        entry->path[pos++] = *p == '/' ? L'\\' : (unsigned char)*p;
+    }
+    entry->path[pos] = L'\0';
+    return end + 1;
+}
+
+__declspec(dllexport) Plan *WINAPI ScanBundle(const WCHAR *root, const WCHAR *index,
+    const char *digest, const char *header, int count, BOOL existing, int *pending, int *corrupt)
+{
+    if (count < 1 || (size_t)count > (SIZE_MAX - sizeof(Plan)) / sizeof(Entry)) return NULL;
+    Plan *plan = calloc(1, sizeof(Plan) + count * sizeof(Entry));
+    char *data = NULL;
+    if (!plan || !BCRYPT_SUCCESS(BCryptOpenAlgorithmProvider(&plan->provider,
+              BCRYPT_SHA256_ALGORITHM, NULL, 0)) ||
+        !BCRYPT_SUCCESS(BCryptCreateHash(plan->provider, &plan->hash, NULL, 0,
+              NULL, 0, BCRYPT_HASH_REUSABLE_FLAG))) goto failed;
+    plan->count = count;
+    data = read_index(plan, index, digest);
+    if (!data || strncmp(data, header, strlen(header))) goto failed;
+    char *line = data + strlen(header);
+    for (int i = 0; i < count; ++i) {
+        Entry entry;
+        line = parse_entry(line, root, &entry);
+        if (!line) goto failed;
+        switch (existing ? inspect(plan, &entry) : MISSING_FILE) {
+        case VALID_FILE: break;
+        case MISSING_FILE: plan->files[count - ++plan->missing] = entry; break;
+        case DAMAGED_FILE: plan->files[plan->corrupt++] = entry; break;
+        default: goto failed;
+        }
+    }
+    if (*line) goto failed;
+    free(data);
+    *pending = plan->corrupt + plan->missing;
+    *corrupt = plan->corrupt;
+    return plan;
+failed:
+    free(data);
+    FreePlan(plan);
+    return NULL;
+}
+
+__declspec(dllexport) BOOL WINAPI DamagedPath(const Plan *plan, int row, WCHAR *path)
+{
+    if (!plan || row < 1 || row > plan->corrupt) return FALSE;
+    wcscpy(path, plan->files[row - 1].path);
+    return TRUE;
+}
+
+__declspec(dllexport) BOOL WINAPI VerifyBundle(Plan *plan)
+{
+    for (int i = 0; i < plan->corrupt; ++i)
+        if (inspect(plan, &plan->files[i]) != VALID_FILE) return FALSE;
+    for (int i = plan->count - plan->missing; i < plan->count; ++i)
+        if (inspect(plan, &plan->files[i]) != VALID_FILE) return FALSE;
+    return TRUE;
+}

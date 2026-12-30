@@ -184,8 +184,10 @@ Compiler kits require 64-bit Windows. Setup installs w64devkit in
 for the WinLibs files alone. Setup leaves the system `PATH` unchanged. On a fresh
 profile the IDE discovers the compilers automatically. With saved profiles, use
 **Tools > Compiler Options > Find and automatically configure compilers**.
-Setup can upgrade the compiler-free kit or repair the same bundle. It refuses
-to replace a manually installed compiler in that directory. Uninstall the
+Setup can upgrade the compiler-free kit or repair the same bundle. Repair
+checks the bundled files and replaces only missing or damaged files. Close
+running compiler tools before starting setup. Setup refuses to replace a
+manually installed compiler in that directory. Uninstall the
 bundle before switching compiler distributions, dropping the compiler or
 changing installation directories. You can change the font choice in place.
 Removal deletes the listed compiler and font files and preserves user-added files.
@@ -668,18 +670,30 @@ It checks installed files, shortcut targets, settings, the Windows uninstall
 entry and file associations. Removal must preserve an unrelated file in the install directory,
 other editors' registry data and a default changed after installation.
 Full CI validation exercises all six kits. It tests installed w64devkit and WinLibs compilers,
-upgrades a compiler-free installation, repairs missing fonts and GCC executables
-in every package and checks that removal preserves unrelated files.
+upgrades a compiler-free installation, repairs missing fonts, missing GCC
+executables and a corrupted header, and checks that healthy compilers keep
+their timestamps. It also checks that repair and removal preserve user files.
 Silent uninstallation also deletes IDE settings, so keep live tests on CI.
 
-### Compiler repair metadata
+### Compiler repair
 
 When preparing a compiler installer, [WindowsBuild.psm1](scripts/WindowsBuild.psm1)
 writes `installer/ToolchainRepair.dat` beside `ToolchainFiles.nsh` in the temporary
 build directory. It reuses the verified staging manifest without reopening each
-compiler file. Both font variants share the same index. Compiler-free kits skip
-this step. The build discards the index after packaging. Setup still rewrites
-the complete compiler bundle during repair.
+compiler file. Both font variants share the same index. The build uses the
+verified bundle's GCC with `-m32` to compile [ToolchainScan.c](installer/ToolchainScan.c)
+for the 32-bit NSIS process. Compiler-free kits skip both steps.
+
+Setup extracts the DLL and index to its temporary plug-in directory. Neither
+file is installed. For a matching registered bundle, the scanner verifies the
+index against the SHA-256 embedded in setup, then checks the size and SHA-256
+of each managed file. An intact bundle skips compiler extraction entirely.
+Unreadable files, hard links and redirected compiler directories stop repair.
+
+[ToolchainRepair.nsh](installer/ToolchainRepair.nsh) moves damaged originals
+aside, extracts only absent files and verifies the replacements before
+deleting the backups. If extraction or verification fails, setup attempts to
+restore the originals. Fresh installations verify every extracted compiler file.
 
 The index uses tab-separated ASCII fields and LF line endings. The first line
 contains `DevCppRepair`, format version `1`, the compiler stage ID, the existing
@@ -689,6 +703,9 @@ to the bundle directory, using forward slashes in manifest order.
 
 Run `./scripts/Test-ToolchainStaging.ps1` with the cached YAML parser and 7-Zip
 archive to check the format, repeatability and rejection of invalid inputs offline.
+With NSIS available and `w64devkit-no-fonts` staged, add `-NativeRepair` to
+exercise the scanner, extraction and rollback on a disposable WinLibs fixture.
+This test runs without administrator rights or changes to Windows registration.
 
 ### Benchmarking compiler repair locally
 

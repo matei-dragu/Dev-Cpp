@@ -3,10 +3,12 @@
 !macro CheckToolchainDestination
   ReadRegStr $2 HKLM "${DEVCPP_UNINSTALL_KEY}" "BundledToolchain"
 !ifdef DEVCPP_PAYLOAD
+  StrCpy $RepairExisting 0
   !insertmacro CheckBundleDirectories ""
   StrCmp $2 "" 0 check_owner
   IfFileExists "$INSTDIR\${BUNDLE_DIR}" foreign_toolchain ready
 check_owner:
+  StrCpy $RepairExisting 1
   StrCmp $2 "$INSTDIR\${BUNDLE_DIR}|${BUNDLE_SHA256}" ready
 !else
   StrCmp $2 "" ready
@@ -19,21 +21,30 @@ foreign_toolchain:
   Abort
 !endif
 ready:
+!ifdef DEVCPP_PAYLOAD
+  Call PrepareCompilerRepair
+!endif
   ClearErrors
 !macroend
 
 !ifdef DEVCPP_PAYLOAD
 !include "x64.nsh"
 AllowSkipFiles off
+!include "installer\ToolchainRepair.nsh"
 
 ; A directory junction could redirect repair or removal outside the kit.
 !macro DefineBundleCheck prefix
 Function ${prefix}CheckBundleDirectory
   Pop $0
-  System::Call 'kernel32::GetFileAttributesW(w r0) i.r1'
-  IntCmp $1 -1 done
+  System::Call 'kernel32::GetFileAttributesW(w r0) i.r1 ?e'
+  Pop $3
+  StrCmp $1 -1 0 inspect
+  StrCmp $3 2 done
+  StrCmp $3 3 done invalid
+inspect:
   IntOp $1 $1 & 0x410 ; FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT
   IntCmp $1 0x10 done
+invalid:
   MessageBox MB_ICONSTOP|MB_OK "Expected a regular compiler directory at $0." /SD IDOK
   Abort
 done:
@@ -43,14 +54,13 @@ FunctionEnd
 !insertmacro DefineBundleCheck "un."
 
 !macro InstallToolchain
+  ; Recheck after installing the IDE, before changing any compiler files.
+  !insertmacro CheckBundleDirectories ""
   ClearErrors
   WriteRegStr HKLM "${DEVCPP_UNINSTALL_KEY}" "BundledToolchain" "$INSTDIR\${BUNDLE_DIR}|${BUNDLE_SHA256}"
   IfErrors 0 +2
   Abort "Cannot register the compiler bundle."
-  SetOverwrite on
-  !insertmacro InstallBundledFiles
-  SetOverwrite try
-  SetOutPath "$INSTDIR"
+  !insertmacro ExtractCompilerBundle
 !macroend
 
 !macro UninstallToolchain

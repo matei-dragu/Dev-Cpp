@@ -2,9 +2,11 @@
 <#
 .SYNOPSIS
 Exercise staging offline with tiny archive fixtures and the cached 7-Zip reader.
+.PARAMETER NativeRepair
+On Windows, use the staged w64devkit and local NSIS to test repair on a synthetic WinLibs tree.
 #>
 [CmdletBinding()]
-param()
+param([switch]$NativeRepair)
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
@@ -39,6 +41,13 @@ function Assert-RepairIndex([string]$Directory, $Manifest) {
         throw 'Missing NSIS bundle ownership token.'
     }
     $token = $Matches[1]
+    $digest = (Get-FileHash -LiteralPath "$Directory/ToolchainRepair.dat" -Algorithm SHA256).Hash
+    if (!$include.Contains('!define REPAIR_SHA256 "' + $digest + '"') -or
+        !$include.Contains('!define REPAIR_COUNT ' + $Manifest.fileCount) -or
+        !$include.Contains('!define REPAIR_BYTES ' + $Manifest.totalBytes) -or
+        !$include.Contains('!define REPAIR_STAGE "' + $Manifest.variant + '"')) {
+        throw 'NSIS does not pin the verified compiler repair index.'
+    }
     $data = [IO.File]::ReadAllBytes("$Directory/ToolchainRepair.dat")
     $lines = [Text.Encoding]::ASCII.GetString($data).Split("`n")
     $header = "DevCppRepair`t1`t$($Manifest.variant)`t$token`t$($Manifest.fileCount)`t$($Manifest.totalBytes)"
@@ -281,7 +290,9 @@ try {
     $index = "$test/installer/ToolchainRepair.dat"
     foreach ($variant in 'no-compiler-no-fonts', 'no-compiler-fonts') {
         $null = Get-InstallerCompilerPlan $test (Get-InstallerLayout $release $variant)
-        if (Test-Path -LiteralPath $index) { throw "Unexpected repair index for $variant." }
+        if ((Test-Path -LiteralPath $index) -or (Test-Path -LiteralPath "$test/installer/ToolchainScan.dll")) {
+            throw "Unexpected repair files for $variant."
+        }
     }
     $w64 = Invoke-ToolchainStaging -Release $release -Build $test -Offline -Variant w64devkit-no-fonts -PassThru
     $indexHashes = @{}
@@ -363,6 +374,13 @@ try {
     Assert-Rejected $generate 'Compiler payload file list differs'
     [IO.File]::WriteAllText($missing, $runtime)
     Write-Host '[OK] NSIS groups verified directories, preserves exact removal paths and rejects changes to the file list.'
+
+    if ($NativeRepair) {
+        if (!$IsWindows) { throw 'Native NSIS repair tests require Windows.' }
+        $nsis = (Read-DistributionYaml -Path "$repo/installer/dependencies.yaml" -Offline).dependencies.nsis
+        & "$PSScriptRoot/tests/Test-CompilerRepair.ps1" -Stage $test -Payload $root -Manifest $shared `
+            -Compiler "$build/dependencies/nsis/$($nsis.version)/$($nsis.executable)"
+    }
 
     $overrides = @($shared.files | Where-Object path -Like '*/specs')
     if ($overrides.Count -ne $shared.packages.Count) { throw 'Expected one GCC override per WinLibs package.' }

@@ -169,7 +169,7 @@ function Invoke-Setup([string]$Path, [string]$Arguments, [switch]$ExpectRejectio
     $start.WindowStyle = 'Hidden'
     $process = [Diagnostics.Process]::Start($start)
     try {
-        # A full compiler repair can write tens of thousands of files.
+        # Full extraction and the compiler integrity scan can take minutes.
         if (!$process.WaitForExit(600000)) {
             $process.Kill($true)
             $null = $process.WaitForExit(5000)
@@ -381,17 +381,41 @@ function Test-BundleUpgradeRepair {
     Measure-LifecycleStep 'Check compiler integrity after upgrade' {
         Assert-PackagedToolchains $metadata $selected.Kit.Id $install
     }
+    # NSIS restores archive timestamps when extracting. A sentinel timestamp
+    # distinguishes a healthy file left alone from an identical rewrite.
+    $stamp = [datetime]::new(2011, 8, 2, 1, 1, 0, [DateTimeKind]::Utc)
     foreach ($package in $manifest.packages) {
         $tools = Join-Path $install $package.installDirectory
         [IO.File]::Delete("$tools\bin\gcc.exe")
+        [IO.File]::SetLastWriteTimeUtc("$tools\bin\g++.exe", $stamp)
+        [IO.File]::WriteAllText("$tools\bin\user.txt", 'user data')
         $preserve["$tools\bin\user.txt"] = 'user data'
     }
+    $header = $manifest.files | Where-Object path -CLike '*/include/windows.h' | Select-Object -First 1
+    $headerPath = Join-Path $install $header.path
+    $modified = [IO.File]::GetLastWriteTimeUtc($headerPath)
+    $bytes = [IO.File]::ReadAllBytes($headerPath)
+    $bytes[0] = $bytes[0] -bxor 1
+    [IO.File]::WriteAllBytes($headerPath, $bytes)
+    [IO.File]::SetLastWriteTimeUtc($headerPath, $modified)
     if ($selected.Kit.Fonts) {
         [IO.File]::Delete("$install\BundledFonts\SourceCodePro-Regular.ttf")
         $preserve["$install\BundledFonts\user.txt"] = 'user data'
     }
     Install-AndVerify $bundled 'Repair compiler bundle'
     Measure-LifecycleStep 'Check compiler integrity after repair' {
+        foreach ($package in $manifest.packages) {
+            $tools = Join-Path $install $package.installDirectory
+            if ([IO.File]::GetLastWriteTimeUtc("$tools\bin\g++.exe") -ne $stamp) {
+                throw "Repair rewrote a healthy compiler in $tools."
+            }
+            if ([IO.File]::ReadAllText("$tools\bin\user.txt") -cne 'user data') {
+                throw "Repair modified a user file in $tools."
+            }
+            # Restore the exact inventory for the independent whole-tree check.
+            # The fixture is recreated below for the uninstall check.
+            [IO.File]::Delete("$tools\bin\user.txt")
+        }
         Assert-PackagedToolchains $metadata $selected.Kit.Id $install
     }
     $preserve["$install\toolchains\other\user.txt"] = 'other toolchain'

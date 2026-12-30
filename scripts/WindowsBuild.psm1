@@ -90,7 +90,8 @@ function Get-InstallerLayout($Metadata, [string]$Variant) {
         Script = 'devcppnocompilerNoFonts.nsi'
         FileName = $selected.FileName
         Metadata = $Metadata
-        Includes = 'installer\Uninstall.nsh', 'installer\Release.nsh', 'installer\Shortcuts.nsh', 'installer\Toolchains.nsh', 'installer\Fonts.nsh'
+        Includes = 'installer\Uninstall.nsh', 'installer\Release.nsh', 'installer\Shortcuts.nsh',
+            'installer\Toolchains.nsh', 'installer\ToolchainRepair.nsh', 'installer\ToolchainScan.c', 'installer\Fonts.nsh'
         Assets = 'Lang', 'Templates', 'Help', 'Icons', 'AStyle'
         Files = 'devcpp.ico', 'devcpp.exe.manifest', 'COPYING.txt', 'NEWS.txt'
         Applications = 'devcpp.exe', 'devcpp.map', 'Packman.exe', 'Packman.map'
@@ -302,12 +303,21 @@ function Write-ToolchainInclude([string]$Stage, $Kit, $Manifest, [string]$Payloa
     foreach ($dir in ($dirs | Sort-Object -Descending)) { $lines.Add('  RMDir "$INSTDIR\' + $dir + '"') }
     $lines.Add('!macroend')
     $lines.Add('!macro CheckBundleDirectories prefix')
+    $lines.Add('  Push "$INSTDIR"')
+    $lines.Add('  Call ${prefix}CheckBundleDirectory')
     foreach ($dir in ($dirs | Sort-Object)) {
         $lines.Add('  Push "$INSTDIR\' + $dir + '"')
         $lines.Add('  Call ${prefix}CheckBundleDirectory')
     }
     $lines.Add('!macroend')
-    Write-ToolchainRepairIndex "$Stage\installer\ToolchainRepair.dat" $Manifest $digest $prefix
+    # Bind the exact validated paths and hashes to the installer. The bundle
+    # ownership token alone identifies a kit, not the contents of its index.
+    $index = Join-Path $Stage 'installer/ToolchainRepair.dat'
+    Write-ToolchainRepairIndex $index $Manifest $digest $prefix
+    $lines.Add('!define REPAIR_SHA256 "' + (Get-FileHash -LiteralPath $index -Algorithm SHA256).Hash + '"')
+    $lines.Add('!define REPAIR_COUNT ' + $Manifest.fileCount)
+    $lines.Add('!define REPAIR_STAGE "' + $Manifest.variant + '"')
+    $lines.Add('!define REPAIR_BYTES ' + $Manifest.totalBytes)
     [IO.File]::WriteAllLines("$Stage\installer\ToolchainFiles.nsh", $lines, [Text.Encoding]::UTF8)
 }
 
@@ -323,6 +333,29 @@ function Get-InstallerCompression([long]$ToolchainBytes, [long]$OtherBytes, [swi
     return 'solid-lzma'
 }
 
+function Build-ToolchainScanner([string]$Stage, $Manifest) {
+    # NSIS runs as a 32-bit process even on x64 hosts. Use the compiler from
+    # the verified stage, including w64devkit's multilib target.
+    $package = $Manifest.packages | Where-Object { 'x86' -in $_.targets } | Select-Object -First 1
+    if (!$package) { throw 'No staged x86 compiler for the NSIS repair scanner.' }
+    $bin = Join-Path $repo "build/staging/$($Manifest.variant)/payload/$($package.installDirectory)/bin"
+    $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $bin 'gcc.exe'))
+    $start.WorkingDirectory = Join-Path $Stage 'installer'
+    $start.UseShellExecute = $false
+    $start.CreateNoWindow = $true
+    $start.Environment['PATH'] = "$bin;$env:SystemRoot\System32;$env:SystemRoot"
+    foreach ($arg in '-m32', '-std=c11', '-Os', '-Wall', '-Wextra', '-Werror', '-shared', '-s',
+        '-static-libgcc', '-Wl,--kill-at,--no-insert-timestamp', 'ToolchainScan.c',
+        '-lbcrypt', '-lcrypt32', '-o', 'ToolchainScan.dll') {
+        $start.ArgumentList.Add($arg)
+    }
+    $process = [Diagnostics.Process]::Start($start)
+    try {
+        $process.WaitForExit()
+        if ($process.ExitCode) { throw "Repair scanner compilation failed with exit code $($process.ExitCode)." }
+    } finally { $process.Dispose() }
+}
+
 function Get-InstallerCompilerPlan([string]$Stage, $Layout, $Manifest, [switch]$FastPackaging) {
     $options = @('/V2', "/DDEVCPP_VARIANT=$($Layout.Kit.Tag)")
     if ($Layout.Kit.Fonts) { $options += '/DDEVCPP_FONTS' }
@@ -330,8 +363,10 @@ function Get-InstallerCompilerPlan([string]$Stage, $Layout, $Manifest, [switch]$
     if ($Layout.Kit.Toolchains.Count) {
         $payload = Join-Path $repo "build/staging/$($Layout.Kit.StageId)/payload"
         Write-ToolchainInclude $Stage $Layout.Kit $Manifest $payload
+        Build-ToolchainScanner $Stage $Manifest
         $options += "/DDEVCPP_PAYLOAD=$payload"
-        $toolchainBytes = $Manifest.totalBytes
+        $toolchainBytes = $Manifest.totalBytes + (Get-Item -LiteralPath "$Stage\installer\ToolchainRepair.dat").Length
+        $toolchainBytes += (Get-Item -LiteralPath "$Stage\installer\ToolchainScan.dll").Length
     }
     $otherBytes = 0L
     if ($FastPackaging) {
@@ -347,6 +382,7 @@ function Get-InstallerCompilerPlan([string]$Stage, $Layout, $Manifest, [switch]$
     }
     [pscustomobject]@{
         Mode = $mode
+        ToolchainBytes = $toolchainBytes
         Arguments = $options + (Join-Path $Stage $Layout.Script)
     }
 }
