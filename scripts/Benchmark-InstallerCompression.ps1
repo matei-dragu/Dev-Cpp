@@ -134,11 +134,9 @@ function Measure-InstallerKit($Layout, [string]$Stage, [string]$Reader) {
         $stageCheck.Stop()
         $stageCheckSeconds[$kit.Id] = [math]::Round($stageCheck.Elapsed.TotalSeconds, 3)
         Write-Host "  Initial stage verification took $($stageCheckSeconds[$kit.Id])s."
-        $bytes = $manifest.totalBytes
         $files = $manifest.fileCount
     }
     # All iterations use the same probe binaries, asset hashes and compiler manifest.
-    $toolchainBytes = $bytes
     New-InstallerTestInputs $Stage $Layout (Join-Path $nsisRoot $nsis.executable)
     $hashes = @{}
     foreach ($path in Get-InstallerPayload $Stage $Layout) {
@@ -149,13 +147,20 @@ function Measure-InstallerKit($Layout, [string]$Stage, [string]$Reader) {
     $files += $hashes.Count
     $setup = Join-Path $Stage $Layout.FileName
     $extracted = Join-Path $Stage 'Extracted kit'
-    $modes = if ($Compare) { Get-ComparisonModes $kit.Id $toolchainBytes ($bytes - $toolchainBytes) }
-             else { Get-InstallerCompression $toolchainBytes ($bytes - $toolchainBytes) -FastPackaging:$FastPackaging }
+    # Use the first measured plan to include the index and scanner in the
+    # NSIS size budget without building the scanner an extra time.
+    $iteration = [Diagnostics.Stopwatch]::StartNew()
+    $plan = Get-InstallerCompilerPlan $Stage $Layout $manifest -FastPackaging:$FastPackaging
+    $modes = if ($Compare) { Get-ComparisonModes $kit.Id $plan.ToolchainBytes $bytes }
+             else { $plan.Mode }
+    $bytes += $plan.ToolchainBytes
     foreach ($mode in $modes) {
         for ($i = 1; $i -le $Iterations; $i++) {
-            $iteration = [Diagnostics.Stopwatch]::StartNew()
-            # Recheck the files covered by NSIS wildcards before every compile.
-            $plan = Get-InstallerCompilerPlan $Stage $Layout $manifest -FastPackaging:($FastPackaging -or $mode -eq 'store')
+            # Recheck files covered by NSIS wildcards for each subsequent build.
+            if (!$plan) {
+                $iteration = [Diagnostics.Stopwatch]::StartNew()
+                $plan = Get-InstallerCompilerPlan $Stage $Layout $manifest -FastPackaging:($FastPackaging -or $mode -eq 'store')
+            }
             if ($plan.Mode -ne $mode) {
                 if (!$Compare -or $mode -eq 'store') { throw "Unexpected fallback from $mode to $($plan.Mode)." }
                 $plan.Arguments[-1] = New-ComparisonScript $Stage $plan.Arguments[-1] $mode
@@ -163,6 +168,7 @@ function Measure-InstallerKit($Layout, [string]$Stage, [string]$Reader) {
             $planSeconds = [math]::Round($iteration.Elapsed.TotalSeconds, 3)
             Write-Host "[$i/$Iterations] $($kit.Id) with $mode, $files input files."
             $compilation = Measure-Compiler $Stage $plan.Arguments
+            $plan = $null
             $binaryCheck = [Diagnostics.Stopwatch]::StartNew()
             $size = (Get-Item -LiteralPath $setup).Length
             if (!$size) { throw "Empty installer $setup." }
