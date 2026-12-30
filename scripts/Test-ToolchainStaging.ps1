@@ -260,11 +260,25 @@ try {
     $lines = Get-Content -LiteralPath "$test/installer/ToolchainFiles.nsh"
     $parents = $shared.files.path | ForEach-Object { [IO.Path]::GetDirectoryName($_).Replace('/', '\') } | Sort-Object -Unique
     $groups = $parents | ForEach-Object { '  File "${DEVCPP_PAYLOAD}\' + $_ + '\*"' }
-    $deletes = $shared.files.path | ForEach-Object { '  Delete "$INSTDIR\' + $_.Replace('/', '\') + '"' }
+    # Reconstruct each Delete target, including when a nested directory
+    # separates two files in the same parent or both architectures use a name.
+    $deletes = [Collections.Generic.List[string]]::new()
+    $parent = $null
+    foreach ($line in $lines) {
+        if ($line -cmatch '^  StrCpy \$BundleParent "\$INSTDIR\\([^"]+)"$') {
+            if ($parent -ceq $Matches[1]) { throw "Repeated compiler directory assignment: $line" }
+            $parent = $Matches[1]
+        } elseif ($line -match '^\s*Delete\b') {
+            if (!$parent -or $line -cnotmatch '^  Delete "\$BundleParent\\([^"\\]+)"$') {
+                throw "Unexpected compiler removal instruction: $line"
+            }
+            $deletes.Add(($parent + '\' + $Matches[1]).Replace('\', '/'))
+        }
+    }
     if ((Compare-Object $groups @($lines -cmatch '^  File ') -CaseSensitive) -or
-        (Compare-Object $deletes @($lines -cmatch '^  Delete ') -CaseSensitive) -or
+        ![Linq.Enumerable]::SequenceEqual([string[]]$shared.files.path, $deletes, [StringComparer]::Ordinal) -or
         $lines -match '^\s*RMDir\s+/r') {
-        throw 'Expected one nonrecursive File per directory and one literal Delete per manifest file.'
+        throw 'Expected one nonrecursive File per directory and one exact Delete per manifest file in order.'
     }
     $extra = Join-Path $root "$($kit.Toolchains.winlibs.packages[0].installDirectory)/include/unlisted.h"
     [IO.File]::WriteAllText($extra, 'extra')
@@ -277,7 +291,7 @@ try {
     [IO.File]::Delete($extra)
     Assert-Rejected $generate 'Compiler payload file list differs'
     [IO.File]::WriteAllText($missing, $runtime)
-    Write-Host '[OK] NSIS groups verified directories, preserves literal removal paths and rejects changes to the file list.'
+    Write-Host '[OK] NSIS groups verified directories, preserves exact removal paths and rejects changes to the file list.'
 
     $overrides = @($shared.files | Where-Object path -Like '*/specs')
     if ($overrides.Count -ne $shared.packages.Count) { throw 'Expected one GCC override per WinLibs package.' }
