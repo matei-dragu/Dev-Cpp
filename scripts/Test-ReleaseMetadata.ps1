@@ -42,6 +42,9 @@ if ($defaultScript.Count -ne 1 -or $defaultScript[0].Id -cne $release.DefaultIns
 }
 foreach ($variant in $scripts) {
     $lines = Get-Content -LiteralPath (Join-Path $root $variant.Script)
+    if ($lines -match '^\s*File\s+.*(ConsolePauser|devcppPortable)\.exe') {
+        throw "Retired Win32 launcher in $($variant.Script)."
+    }
     if (('!define DEVCPP_VARIANT "' + $variant.Id + '"') -cnotin $lines -or
         '!include "installer\Release.nsh"' -cnotin $lines -or
         ($lines -join "`n") -notmatch '(?m)^Function \.onInit\s+!insertmacro RequireSupportedWindows\s*$' -or

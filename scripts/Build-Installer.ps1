@@ -1,7 +1,7 @@
 #requires -Version 7.0
 <#
 .SYNOPSIS
-Verify the Win32 applications, build and test the helpers, and package a Windows NSIS installer.
+Verify the Win32 applications and package a Windows NSIS installer.
 .PARAMETER Variant
 Select an available NSIS kit. Defaults to installers.default from release.yaml.
 .PARAMETER List
@@ -52,38 +52,15 @@ if ($layout.Kit.Toolchains.Count) {
     $manifest = Invoke-ToolchainStaging -Release $metadata -Variant $layout.Kit.Id -Offline:$Offline -CheckOnly:$CheckOnly -PassThru
 }
 if ($CheckOnly) {
-    & "$PSScriptRoot\Install-Toolchains.ps1" -Toolchain w64devkit -CheckOnly
-    if ($LASTEXITCODE) { throw 'Run scripts\Install-Toolchains.ps1 -Toolchain w64devkit first.' }
-    & "$PSScriptRoot\Test-Helpers.ps1" -StaticOnly
     $null = Get-ReleaseArchive $tools.sevenZip.packages.'windows-x64' "$build\downloads\7zip" -Offline
     Write-Host '[OK] All installer inputs are ready.'
     return
 }
 
-# Concurrent variants share the helper outputs. Serialize their build, tests
-# and copy into each private stage, leaving NSIS and archive checks parallel.
-function Invoke-WithHelperLock([scriptblock]$Action) {
-    $mutex = [Threading.Mutex]::new($false, 'Local\DevCpp-Win32-InstallerHelpers')
-    $owned = $false
-    try {
-        try { $owned = $mutex.WaitOne([TimeSpan]::FromMinutes(3)) }
-        catch [Threading.AbandonedMutexException] { $owned = $true }
-        if (!$owned) { throw 'Timed out waiting for another installer to finish with the Win32 helpers.' }
-        & $Action
-    } finally {
-        if ($owned) { $mutex.ReleaseMutex() }
-        $mutex.Dispose()
-    }
-}
-
 $stage = Join-Path $build ('.package-' + [IO.Path]::GetRandomFileName())
 $null = New-Item -ItemType Directory -Path $stage
 try {
-    Invoke-WithHelperLock {
-        & "$PSScriptRoot\Build-Helpers.ps1"
-        & "$PSScriptRoot\Test-Helpers.ps1"
-        Copy-InstallerInputs $stage $layout
-    }
+    Copy-InstallerInputs $stage $layout
     foreach ($file in $layout.Applications) {
         Copy-Item -LiteralPath "$applications\$file" -Destination $stage
     }
@@ -104,6 +81,7 @@ try {
             throw "Installer payload mismatch for $file."
         }
     }
+    Assert-NoLegacyLaunchers $extracted
     if (!(Get-Item -LiteralPath "$extracted\uninstall.exe").Length) { throw 'Empty uninstaller.' }
     Write-Host "[OK] Verified $($payload.Count) packaged files and the presence of the uninstaller."
     if ($manifest) {
@@ -117,11 +95,6 @@ try {
     "$hash  $name" | Set-Content -LiteralPath "$installer.sha256" -Encoding utf8
     $null = [IO.Directory]::CreateDirectory($output)
     Move-Item -LiteralPath $installer, "$installer.sha256" -Destination $output -Force
-    Invoke-WithHelperLock {
-        foreach ($helper in $layout.Helpers) {
-            Copy-Item -LiteralPath "$stage\$helper" -Destination $applications -Force
-        }
-    }
     Write-Host "[OK] $output\$name"
     Write-Host "[OK] $output\$name.sha256"
 } finally {

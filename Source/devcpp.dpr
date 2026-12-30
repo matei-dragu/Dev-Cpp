@@ -30,6 +30,8 @@ uses
   Messages,
   System.IOUtils,
   WindowsRequirements in 'WindowsRequirements.pas',
+  IDEStartup in 'IDEStartup.pas',
+  ConsoleRunner in 'ConsoleRunner.pas',
   BundledFonts in 'BundledFonts.pas',
   main in 'main.pas' {MainForm},
   MultiLangSupport in 'MultiLangSupport.pas',
@@ -100,10 +102,14 @@ uses
 {$R 'DevCppVersion.res' 'DevCppVersion.rc'}
 
 var
-  AppData, INIFileName, ExeFolder: String;
+  Options: TStartupOptions;
 //  PrevInstance: THandle;
 begin
   RequireSupportedWindows(Version.DEVCPP);
+  if ParamStr(1) = ConsoleSwitch then begin
+    ExitCode := RunPausedConsole;
+    Exit;
+  end;
 
    if (ParamCount > 1) and ParamStr(1).Equals('INTERNAL_DEL') then
    begin
@@ -159,44 +165,9 @@ begin
 
   // The first access to devData constructs it and chooses the UI font.
   LoadBundledFonts;
-  devData.IsPortable := TPath.GetFileNameWithoutExtension(ParamStr(0)).EndsWith('portable', True)
-                        or FindCmdLineSwitch('portable', True)
-                        or FindCmdLineSwitch('-portable', True);
-
-  // Read INI filename
-  INIFileName := ChangeFileExt(ExtractFileName(Application.ExeName), INI_EXT);
-  ExeFolder := ExtractFilePath(Application.ExeName);
-
-  // Create config files directory
-  // Set devData.INIFileName, ConfigMode
-  // Did someone pass the -c command to us?
-  if (ParamCount >= 2) and SameStr(ParamStr(1), '-c') then begin
-    if not DirectoryExists(ParamStr(2)) then
-      CreateDir(ParamStr(2));
-
-    // Store the INI file in the directory given to us
-    if ParamStr(2)[2] <> ':' then // if a relative path is specified...
-      devData.INIFileName := ExeFolder + IncludeTrailingBackslash(ParamStr(2)) + INIFileName
-    else
-      devData.INIFileName := IncludeTrailingBackslash(ParamStr(2)) + INIFileName;
-  end else begin
-    // default dir should be %APPDATA%\Embarcadero\Dev-Cpp
-    AppData := IncludeTrailingBackslash(TPath.GetHomePath);
-
-    const DevCppDir = 'Embarcadero\Dev-Cpp\';
-
-    // Store the INI file in %APPDATA% or if we are not allowed to do so, in the exe directory
-    if (not devData.IsPortable) and ((AppData <> '') and (DirectoryExists(AppData + DevCppDir) or ForceDirectories(AppData + DevCppDir))) then
-    begin
-      devData.INIFileName := TPath.Combine(TPath.Combine(AppData,DevCppDir),INIFileName);
-    end
-    else
-    begin
-      // store it in the default portable config folder anyways...
-      devData.INIFileName := ExeFolder + 'config\' + INIFileName;
-      TDirectory.CreateDirectory(TPath.GetDirectoryName(devData.INIFileName));
-    end;
-  end;
+  Options := ParseStartupArguments(GetCommandLineW);
+  devData.IsPortable := Options.Portable;
+  devData.INIFileName := Options.IniPath(Application.ExeName);
 
   // Load settings
   devData.ReadSelf;

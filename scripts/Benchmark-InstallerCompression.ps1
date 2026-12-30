@@ -2,7 +2,7 @@
 <#
 .SYNOPSIS
 Measure local NSIS compilation, extraction, verification and cleanup with installer test inputs.
-Requires built Win32 helpers, staged compiler bundles and the cached 7-Zip reader.
+Requires NSIS, staged compiler bundles and the cached 7-Zip reader.
 No downloads or live installation. Reports go to build/benchmarks/nsis/.
 .PARAMETER Variant
 Available NSIS kit IDs. Defaults to the two compiler bundles without fonts.
@@ -36,7 +36,6 @@ if ($LASTEXITCODE) { throw 'Run scripts/Install-DistributionDependencies.ps1 fir
 $release = Get-ReleaseMetadata
 $layouts = foreach ($id in $Variant) { Get-InstallerLayout $release -Variant $id }
 $tools = Get-ToolchainMetadata -Offline
-$bin = Join-Path $build "toolchains/w64devkit/$($tools.toolchains.w64devkit.version)/x64/bin"
 $nsis = (Read-DistributionYaml -Path "$repo/installer/dependencies.yaml" -Offline).dependencies.nsis
 $nsisRoot = Join-Path $build "dependencies/nsis/$($nsis.version)"
 
@@ -140,7 +139,7 @@ function Measure-InstallerKit($Layout, [string]$Stage, [string]$Reader) {
     }
     # All iterations use the same probe binaries, asset hashes and compiler manifest.
     $toolchainBytes = $bytes
-    New-InstallerTestInputs $Stage $Layout $bin
+    New-InstallerTestInputs $Stage $Layout (Join-Path $nsisRoot $nsis.executable)
     $hashes = @{}
     foreach ($path in Get-InstallerPayload $Stage $Layout) {
         $inputFile = Get-Item -LiteralPath (Join-Path $Stage $path)
@@ -183,6 +182,7 @@ function Measure-InstallerKit($Layout, [string]$Stage, [string]$Reader) {
                     throw "Extracted file differs from its input: $path."
                 }
             }
+            Assert-NoLegacyLaunchers $extracted
             if (!(Get-Item -LiteralPath "$extracted/uninstall.exe").Length) { throw 'Empty uninstaller.' }
             if (!$kit.Fonts -and (Test-Path -LiteralPath "$extracted/BundledFonts")) { throw 'Unexpected private fonts.' }
             if ($manifest) { Assert-PackagedToolchains $release $kit.Id $extracted }

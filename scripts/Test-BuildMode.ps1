@@ -52,8 +52,7 @@ foreach ($path in @(
     '.github/workflows/build.yml', 'scripts/Get-InstallerMatrix.ps1', 'scripts/Test-Installer.ps1', 'scripts/Prepare-InstallerTests.ps1',
     'installer/toolchains.yaml', 'installer/Release.nsh', 'devcppnocompilerNoFonts.nsi', 'Fonts/test.ttf', 'Lang/English.lng',
     'Templates/test.txt', 'Help/test.txt', 'Icons/test.ico', 'AStyle/test.exe', 'devcpp.exe.manifest',
-    'devcpp.ico', 'COPYING.txt', 'NEWS.txt', 'Source/Tools/ConsolePauser/main.cpp',
-    'Source\Tools\DevCppPortable\resource.rc', 'Source/Tools/ConsolePauser/test.inc',
+    'devcpp.ico', 'COPYING.txt', 'NEWS.txt', 'Source/ConsoleRunner.pas', 'Source\IDEStartup.pas',
     'Source/BundledFonts.pas', 'Source/WindowsRequirements.pas', 'Source/Release.inc', 'Source/Version.pas', 'Source/DevCppVersion.rc',
     'Source/Tools/Packman/PackmanVersion.rc', 'unknown.file'
 )) {
@@ -138,8 +137,18 @@ $index = [array]::IndexOf($ids, 'installer')
 if ($index -lt 1 -or $ids[$index - 1] -cne 'distribution' -or
     $bundled.Contains('if') -or $bundled['continue-on-error'] -or
     !$bundled.run.Contains('-PrepareBundle -PreparationMetrics $preparation') -or
-    ($installers.steps | Where-Object { $_['run'] -match '(Prepare-InstallerTests|Install-Toolchains|Build-Helpers|Stage-Toolchains)\.ps1' })) {
-    throw 'Bundled installer tests must prepare their own payload in parallel after distribution setup.'
+    ($installers.steps | Where-Object { $_['run'] -match '(Prepare-InstallerTests|Install-Toolchains|Stage-Toolchains)\.ps1' })) {
+    throw 'Bundled installer tests must stage their own payload after distribution setup.'
+}
+$nsisCache = ($installers.steps | Where-Object { $_['id'] -eq 'downloads' }).with
+$compilerCache = ($installers.steps | Where-Object { $_['id'] -eq 'compiler_downloads' }).with
+if ($nsisCache.path -cne 'build/downloads/nsis' -or
+    ($compilerCache.path.Trim() -split '\r?\n' -join ',') -cne 'build/downloads/7zip,build/downloads/${{ env.TOOLCHAIN }}' -or
+    $jobs.windows.env.TOOLCHAIN -cne 'w64devkit' -or $installers.env.TOOLCHAIN -cne '${{ matrix.toolchain }}' -or
+    $jobs.toolchains.env.TOOLCHAIN -cne '${{ matrix.toolchain }}' -or
+    ($jobs.windows.steps | Where-Object { ($_['uses'] -like 'actions/upload-artifact@*' -and $_.with['name'] -eq 'devcpp-helpers-win32') -or
+        $_['run'] -match '(Build|Test)-Helpers\.ps1' })) {
+    throw 'Restore only the selected compiler and keep retired helper builds and uploads out of CI.'
 }
 
 $packaging = $workflow.on.workflow_dispatch.inputs.fast_packaging

@@ -10,7 +10,7 @@ Also test a font or compiler variant using its verified local inputs.
 Test one compiler bundle and its transitions to and from the compiler-free kit.
 Skip shared header, branding and standalone compiler-free scenarios.
 .PARAMETER PrepareBundle
-For kits with a compiler, build the helpers and stage the payload in parallel before packaging.
+Stage the selected compiler payload before packaging and reuse its verified manifest.
 .PARAMETER Offline
 Use cached downloads only during bundle preparation.
 .PARAMETER PreparationMetrics
@@ -77,11 +77,11 @@ $exampleName = 'Example Studio'
 $productNames = $metadata.Name, $previousName, $exampleName
 
 function New-TestInstaller {
-    New-InstallerTestInputs $stage $layout $bin
+    New-InstallerTestInputs $stage $layout $makeNsis
 
     $metrics = if ($selected.Kit.Id -eq $layout.Kit.Id) { $PackagingMetrics }
     $package = Invoke-InstallerCompiler $stage $layout $makeNsis -FastPackaging:$FastPackaging -Metrics $metrics
-    Write-Host "[OK] Compiled $scriptName with the Win32 helpers and test fixtures."
+    Write-Host "[OK] Compiled $scriptName with disposable Win32 test fixtures."
     return $package
 }
 
@@ -259,6 +259,7 @@ function Assert-Installation($Package) {
         Assert-Association $ext "DevCpp$ext"
         Assert-Association "DevCpp$ext" "$($identity.Name) $($fileTypes[$ext]) File"
     }
+    Assert-NoLegacyLaunchers $install
     $expectedFiles = $payload
     if ($Package -eq $bundled -and $selected.Kit.Fonts) {
         if ($registration.BundledFonts -ne "$install\BundledFonts") { throw 'Missing private font ownership.' }
@@ -461,6 +462,10 @@ function Test-InstallerLifecycle {
 
     Write-Host 'Upgrade from the previous branding, reinstall and removal'
     Install-AndVerify $previous 'Install previous branding'
+    # Simulate the files shipped by versions before native console and portable startup.
+    foreach ($legacy in 'ConsolePauser.exe', 'devcppPortable.exe') {
+        Copy-Item -LiteralPath "$install\devcpp.exe" -Destination (Join-Path $install $legacy)
+    }
     $oldMenu = Join-Path $programs $previousName
     $null = New-Item -ItemType Directory -Path $settingsDir
     $settings = "$settingsDir\devcpp.cfg", "$settingsDir\devcpp.ini", "$install\devcpp.ini"
@@ -491,9 +496,7 @@ if ($selected.Kit.Toolchains.Count) {
     }
 }
 
-$tools = Read-DistributionYaml -Path (Join-Path $repo 'installer/toolchains.yaml') -Offline
 $dependencies = Read-DistributionYaml -Path (Join-Path $repo 'installer/dependencies.yaml') -Offline
-$bin = Join-Path $build "toolchains/w64devkit/$($tools.toolchains.w64devkit.version)/x64/bin"
 $nsis = $dependencies.dependencies.nsis
 $makeNsis = Join-Path $build "dependencies/nsis/$($nsis.version)/$($nsis.executable)"
 $parent = if ($RunInstaller) { $env:RUNNER_TEMP } else { $build }

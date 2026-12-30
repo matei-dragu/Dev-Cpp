@@ -45,7 +45,7 @@ and support [x86 and x64 targets](#testing-compiler-toolchains).
 
 We build and verify release packages on Windows 11 x64. Windows 10 runtime
 testing is pending. [GitHub Actions](.github/workflows/build.yml) tests the
-helpers, toolchains and installers on Windows Server 2022 with test programs
+toolchains and installers on Windows Server 2022 with test programs
 in place of the Delphi applications. See [Source/README.txt](Source/README.txt)
 for the desktop verification procedure.
 
@@ -61,9 +61,9 @@ Community Edition using the English IDE. From the repository root run
 .\scripts\Build-All.ps1
 ```
 
-This prepares the pinned distribution dependencies and w64devkit, builds both
-Win32 Release applications in an isolated copy, builds and tests the C++ helpers,
-and compiles the compiler-free NSIS installer without fonts by default. To include
+This prepares the pinned distribution dependencies, builds both Win32 Release
+applications in an isolated copy and compiles the compiler-free NSIS installer
+without fonts by default. To include
 WinLibs for x86 and x64 with private IDE fonts, run
 `.\scripts\Build-All.ps1 -Variant winlibs-fonts`.
 Each build extracts the package to verify its contents without running setup. The installer and
@@ -473,7 +473,7 @@ with `-pg` must produce profiling data that gprof can read.
 
 The script removes its temporary projects under `build/` and returns a
 nonzero exit code if any check fails. The [Windows workflow](.github/workflows/build.yml)
-tests w64devkit before building the helpers. In Fast and Full modes, WinLibs,
+tests w64devkit in every validation mode. In Fast and Full modes, WinLibs,
 MinGW-Builds and TDM-GCC run in separate parallel jobs.
 
 To test the IDE's discovery and settings code locally, install all four
@@ -488,50 +488,36 @@ The test uses a temporary Delphi build, an isolated INI file and local
 directory junctions. It checks the generated profiles against the manifest,
 including installation paths with spaces, saved defaults and repeat scans.
 It also verifies the Windows version boundary, missing MSVCRT profiles,
-private font loading and IDE font enumeration.
+private font loading and IDE font enumeration. Startup tests cover portable
+settings, dropped file arguments, console pausing, quoted arguments, a missing
+program, exit code reporting and stopping a running program.
 It leaves the release executables and your IDE configuration alone.
 
-### Building the Windows helpers
+### Portable mode and console programs
 
-From the repository root on Windows x64, run
+From a writable copy of the IDE, run `devcpp.exe -portable`. Dev-Cpp stores
+settings in `config\` and defaults to `Projects\` beside the executable. To open
+files by drag and drop, create a Windows shortcut with a target such as
+`"D:\My IDE\devcpp.exe" -portable`. Update existing portable shortcuts to use
+that target. An explicit `-c "folder"` overrides the configuration directory.
+Relative configuration paths resolve from the executable's directory.
 
-```powershell
-.\scripts\Install-Toolchains.ps1 -Toolchain w64devkit
-.\scripts\Build-Helpers.ps1
-.\scripts\Test-Helpers.ps1
-```
-
-The build checks the local toolchain and produces two 32-bit executables in
-`build/helpers/Win32/`. `ConsolePauser.exe` keeps a console open after a program
-exits. `devcppPortable.exe` launches the IDE with a local configuration directory.
-Place both beside `devcpp.exe` to use them. Building the helpers requires no Delphi installation.
-
-[Test-Helpers.ps1](scripts/Test-Helpers.ps1) runs both checks by default. To reproduce
-the two [Windows build](.github/workflows/build.yml) steps separately, run
-
-```powershell
-.\scripts\Test-Helpers.ps1 -StaticOnly
-.\scripts\Test-Helpers.ps1 -RuntimeOnly
-```
-
-The static check uses w64devkit's `objdump` to verify the x86 executables, console
-and GUI subsystems, DLL imports and portable launcher icon. The smoke tests compile
-`HelperProbe.exe` in a temporary directory under `build/` to check argument forwarding,
-exit reporting and missing programs. The portable launcher test copies the probe
-to `devcpp.exe`, the filename the launcher expects, to verify its configuration path.
-The tests remove the temporary directory afterward.
+Enable **Tools → Environment Options → General → Pause console programs after
+return** to keep a console open after the program exits. A separate instance
+of `devcpp.exe` hosts the console, displays elapsed time and the exit code,
+and waits for a key. **Stop** ends the paused run and its program.
 
 ### GitHub Actions validation modes
 
 The [Windows build](.github/workflows/build.yml) selects a validation mode once
-for the entire run. The core Windows job always validates metadata, tests
-w64devkit on x86 and x64, and builds, tests and uploads the Win32 helpers.
+for the entire run. The core Windows job always validates metadata and tests
+w64devkit on x86 and x64.
 
 | Mode | Pull request changes | Compiler and installer coverage |
 |---|---|---|
 | Quick | Ordinary IDE source and documentation under `Source/`, root `README.md`, `SECURITY.md` or `.gitignore` | Two w64devkit targets. The other jobs report the selection and skip compiler downloads and tests. No staging or installer tests. |
 | Fast | Compiler discovery, compiler and project settings, execution, debugging or profiling units | All 8 targets before and after staging. No installer tests. |
-| Full | Workflows, scripts, helpers, installer inputs, fonts, Windows requirements, version files or unrecognized paths | All Fast checks plus all six NSIS installer kits. |
+| Full | Workflows, scripts, portable and console startup, installer inputs, fonts, Windows requirements, version files or unrecognized paths | All Fast checks plus all six NSIS installer kits. |
 
 The [selection rules](scripts/Get-BuildMode.ps1) use the most comprehensive
 mode required by any changed path, including both sides of a rename. Pushes
@@ -542,13 +528,12 @@ both compiler-free kits and runs the shared header, branding and upgrade checks
 once. Three jobs test the additional compiler distributions. Four separate
 runners test the w64devkit and WinLibs installers, each with and without fonts.
 
-Each installer runner verifies shared downloads, then builds the Win32
-helpers in a background process while the installer test stages the compiler.
+Each installer runner verifies its downloads and stages the selected compiler.
 Before NSIS runs, the test compares the staged file names with the verified
 manifest in memory without hashing the files again. NSIS packages each
 compiler directory in one nonrecursive step. The uninstaller still removes
 only the individual files listed in the manifest. The job summary
-reports preparation, both parallel tasks and installer test time separately.
+reports staging, packaging and installer test times separately.
 Separate runners keep tests from overwriting each other's registry entries,
 settings and shortcuts.
 
@@ -606,16 +591,16 @@ Use PowerShell 7 to test the rules or preview changes locally.
 
 ### GitHub Actions download cache
 
-All modes reuse verified archives under `build/downloads/`. The core Windows job
-caches 7-Zip, NSIS and w64devkit together. In Fast and Full modes, each
-compiler matrix job caches 7-Zip and its own compiler archives. Installer jobs
-restore the core downloads and, for WinLibs kits, the WinLibs archives. They
-report cache hits and misses and never publish cache entries.
+All modes reuse verified archives under `build/downloads/`. The core Windows
+job caches NSIS separately from w64devkit. Each compiler cache contains 7-Zip
+and the archives for one distribution. Installer jobs restore NSIS and just
+the compiler they stage. They report cache hits and misses and never publish
+cache entries.
 
 Only runs on `master` save new entries. A pull request can reuse those entries
-as soon as a run on `master` has populated them. The keys include the runner OS,
-architecture and a hash of [toolchains.yaml](installer/toolchains.yaml).
-The Windows key also includes [dependencies.yaml](installer/dependencies.yaml).
+as soon as a run on `master` has populated them. Keys include the runner OS,
+architecture and a hash of [dependencies.yaml](installer/dependencies.yaml) for
+NSIS or [toolchains.yaml](installer/toolchains.yaml) for compiler archives.
 
 Every run checks the pinned SHA-256 values before extraction. A missing or
 corrupt archive triggers a fresh download and another checksum check. Extracted
@@ -625,14 +610,13 @@ the cache. A cache hit preserves all checks selected for the run.
 ### Testing the Windows installer
 
 Use 64-bit PowerShell 7 on Windows to compile temporary installers without
-running them. For compiler bundles, `-PrepareBundle` builds the helpers and
-stages the compiler in one invocation. Add `-Offline` if all the required
+running them. For compiler bundles, `-PrepareBundle` stages and verifies the
+compiler in the same invocation. Add `-Offline` if all the required
 archives are already cached. From the repository root, run
 
 ```powershell
 .\scripts\Install-DistributionDependencies.ps1
 .\scripts\Test-Installer.ps1 -Variant w64devkit-no-fonts -PrepareBundle
-# The compiler-free test can now use the built helpers.
 .\scripts\Test-Installer.ps1
 # Match the compiler installer checks and packaging settings used on pull requests.
 .\scripts\Test-Installer.ps1 -Variant winlibs-fonts -PrepareBundle -BundleOnly -FastPackaging
@@ -654,9 +638,9 @@ the installed compiler, repair, removal and preservation of user files. Omit
 `-BundleOnly` to include shared checks in a standalone run.
 
 By default, [Test-Installer.ps1](scripts/Test-Installer.ps1) compiles
-[`devcppnocompilerNoFonts.nsi`](devcppnocompilerNoFonts.nsi) with the real helpers
-and assets. It uses copies of the Win32 test probe for `devcpp.exe` and
-`Packman.exe` and placeholder map files. It also compiles the shared version
+[`devcppnocompilerNoFonts.nsi`](devcppnocompilerNoFonts.nsi) with the real assets.
+NSIS builds disposable Win32 stand-ins for `devcpp.exe` and `Packman.exe`.
+The test creates placeholder map files and compiles the shared version
 header for the other four variants to verify filenames and Windows version
 fields without bundling legacy toolchains or fonts. It removes the temporary
 packages afterward. This check does not build or launch the Delphi applications.
@@ -667,7 +651,8 @@ Windows 7, 8, 8.1 and 10 versions and detects the host version.
 
 The test also compiles packages with the previous name and a separate example
 identity. On a disposable GitHub-hosted Windows runner, `-RunInstaller` tests
-fresh installs, an upgrade from the old shortcut layout, reinstall and removal.
+fresh installs, an upgrade from the old shortcut layout, removal of the retired
+launchers during upgrades, reinstall and removal.
 It checks installed files, shortcut targets, settings, the Windows uninstall
 entry and file associations. Removal must preserve an unrelated file in the install directory,
 other editors' registry data and a default changed after installation.
@@ -676,14 +661,10 @@ upgrades a compiler-free installation, repairs missing fonts and GCC executables
 in every package and checks that removal preserves unrelated files.
 Silent uninstallation also deletes IDE settings, so keep live tests on CI.
 
-In all three modes the core Windows job uploads only the two helpers as
-`devcpp-helpers-win32` after its own checks pass. The separate installer
-jobs may still be running when the artifact becomes available.
-
 ### Benchmarking NSIS compression locally
 
-Use 64-bit PowerShell 7 on Windows with the distribution dependencies, w64devkit,
-Win32 helpers and cached 7-Zip archive from the installer tests. Stage each
+Use 64-bit PowerShell 7 on Windows with the distribution dependencies and the
+cached 7-Zip archive from the installer tests. Stage each
 compiler once with `Stage-Toolchains.ps1`. The benchmark works offline and uses
 the same test executables as the installer tests. It never launches setup.
 
@@ -752,7 +733,7 @@ This build does not publish installers or assemble source archives.
 - [Compiler tests](scripts/Test-Toolchains.ps1) verify x86 and x64 builds, Windows resources and GDB breakpoints locally and in GitHub Actions.
 - [Release metadata](installer/release.yaml) drives application and installer versions. All twelve variants have distinct filenames for NSIS and MSI.
 - [Compiler staging](scripts/Stage-Toolchains.ps1) prepares and verifies individual and combined compiler payloads from pinned archives.
-- [Build-All.ps1](scripts/Build-All.ps1) automates the Win32 release build, tests the C++ helpers, verifies the contents of the NSIS installer and writes a SHA-256 checksum.
+- [Build-All.ps1](scripts/Build-All.ps1) automates the Win32 release build, verifies the contents of the NSIS installer and writes a SHA-256 checksum.
 - The [PowerShell dependency script](scripts/Install-Dependencies.ps1) detects Delphi, checks the project's VCL styles, and compiles resources with the Borland Resource Compiler (`brcc32.exe`). Use `-CheckOnly` for a read-only check.
 
 ### Changed
@@ -766,6 +747,7 @@ This build does not publish installers or assemble source archives.
 
 ### Removed
 
+- Removed `ConsolePauser.exe` and `devcppPortable.exe`. Console pausing and portable mode are now built directly into the IDE. Existing portable shortcuts should use `devcpp.exe -portable`.
 - Removed the prebuilt `Source/Packman.exe` from version control. The release build compiles Packman from source and includes it in the installer.
 - The build no longer requires the Material Patterns Blue package from GetIt. Delphi includes `Light.vsf`.
 

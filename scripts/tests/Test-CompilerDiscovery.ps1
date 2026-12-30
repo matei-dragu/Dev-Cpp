@@ -48,6 +48,7 @@ try {
         $result = Get-Content -LiteralPath "$fixture\result.txt" -Raw
         if ($process.ExitCode -or !$result.StartsWith('[OK]')) { throw $result }
         Write-Host $result
+        Write-Host '[OK] Portable paths, file arguments, console pause, exit status, launch failure and Stop.'
         Write-Host '[OK] IDE font enumeration, missing fonts and repeated private registration.'
     } finally {
         if (!$process.HasExited) { $process.Kill($true); $process.WaitForExit() }

@@ -96,12 +96,10 @@ Section "${DEVCPP_NAME} program files (required)" SectionMain
 
   ; Write required files
   File "devcpp.exe"
-  File "devcppPortable.exe"
   File "devcpp.ico"
   File "devcpp.map"
   File "packman.exe"
   File "Packman.map"
-  File "ConsolePauser.exe"
   File "devcpp.exe.manifest"
   File "copying.txt"
   File "NEWS.txt"
@@ -400,8 +398,6 @@ Section "Uninstall"
   Delete "$INSTDIR\devcpp.map"
   Delete "$INSTDIR\devcpp.exe"
   Delete "$INSTDIR\devcpp.exe.manifest"
-  Delete "$INSTDIR\devcppPortable.exe"
-  Delete "$INSTDIR\ConsolePauser.exe"
   Delete "$INSTDIR\copying.txt"
 
   RMDir /r "$INSTDIR\${COMPILERFOLDER}"
