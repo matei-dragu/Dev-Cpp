@@ -672,6 +672,24 @@ upgrades a compiler-free installation, repairs missing fonts and GCC executables
 in every package and checks that removal preserves unrelated files.
 Silent uninstallation also deletes IDE settings, so keep live tests on CI.
 
+### Compiler repair metadata
+
+When preparing a compiler installer, [WindowsBuild.psm1](scripts/WindowsBuild.psm1)
+writes `installer/ToolchainRepair.dat` beside `ToolchainFiles.nsh` in the temporary
+build directory. It reuses the verified staging manifest without reopening each
+compiler file. Both font variants share the same index. Compiler-free kits skip
+this step. The build discards the index after packaging. Setup still rewrites
+the complete compiler bundle during repair.
+
+The index uses tab-separated ASCII fields and LF line endings. The first line
+contains `DevCppRepair`, format version `1`, the compiler stage ID, the existing
+`BUNDLE_SHA256` ownership token, the file count and the total byte count.
+Each subsequent line holds a file's SHA-256, size in bytes and path relative
+to the bundle directory, using forward slashes in manifest order.
+
+Run `./scripts/Test-ToolchainStaging.ps1` with the cached YAML parser and 7-Zip
+archive to check the format, repeatability and rejection of invalid inputs offline.
+
 ### Benchmarking compiler repair locally
 
 Run [Benchmark-InstallerRepair.ps1](scripts/Benchmark-InstallerRepair.ps1) in

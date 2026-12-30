@@ -185,14 +185,39 @@ function Get-PayloadFiles([string]$Root) {
     return ,$paths
 }
 
+function Write-ToolchainRepairIndex([string]$Path, $Manifest, [string]$Digest, [string]$Prefix) {
+    # The caller has matched the paths to the sorted, case-unique payload.
+    # Reuse its verified hashes. Keep paths relative to BUNDLE_DIR and use
+    # tab-separated ASCII with explicit LF so the index is stable across hosts.
+    $index = [Text.StringBuilder]::new()
+    $null = $index.Append("DevCppRepair`t1`t$($Manifest.variant)`t$Digest`t$($Manifest.fileCount)`t$($Manifest.totalBytes)`n")
+    $bytes = 0L
+    foreach ($file in $Manifest.files) {
+        if (($file.size -isnot [long] -and $file.size -isnot [int]) -or $file.size -lt 0 -or
+            $file.sha256 -isnot [string] -or $file.sha256 -cnotmatch '\A[0-9a-f]{64}\z') {
+            throw "Invalid repair size or SHA-256 for '$($file.path)'."
+        }
+        $bytes += $file.size
+        $relative = $file.path.Substring($Prefix.Length)
+        $null = $index.Append("$($file.sha256)`t$($file.size)`t$relative`n")
+    }
+    if (($Manifest.totalBytes -isnot [long] -and $Manifest.totalBytes -isnot [int]) -or
+        $bytes -ne $Manifest.totalBytes) {
+        throw "Incorrect repair byte count for '$($Manifest.variant)'."
+    }
+    [IO.File]::WriteAllText($Path, $index.ToString(), [Text.Encoding]::ASCII)
+}
+
 function Write-ToolchainInclude([string]$Stage, $Kit, $Manifest, [string]$Payload) {
     # Compile the verified list into the uninstaller. Never interpret a list
     # of paths from the installed machine or recursively delete toolchains.
-    if (!$Manifest -or $Manifest.variant -cne $Kit.StageId -or $Kit.Toolchains.Count -ne 1 -or
+    if (!$Manifest -or $Manifest.schemaVersion -ne 2 -or $Manifest.variant -cne $Kit.StageId -or
+        $Kit.Toolchains.Count -ne 1 -or ($Manifest.fileCount -isnot [int] -and $Manifest.fileCount -isnot [long]) -or
         !$Manifest.fileCount -or $Manifest.files.Count -ne $Manifest.fileCount) {
         throw "Missing or incompatible staging manifest for '$($Kit.Id)'."
     }
     $id = @($Kit.Toolchains.Keys)[0]
+    $prefix = "toolchains/$id/"
     $spec = $Kit.Toolchains[$id]
     if ($Manifest.packages.Count -ne $spec.packages.Count) { throw "Incomplete package set for $id." }
     $identity = for ($i = 0; $i -lt $spec.packages.Count; $i++) {
@@ -245,7 +270,7 @@ function Write-ToolchainInclude([string]$Stage, $Kit, $Manifest, [string]$Payloa
     $dirs = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($file in $Manifest.files) {
         # Reject wildcard, traversal and NSIS expansion characters in directives.
-        if (!$file.path.StartsWith("toolchains/$id/", [StringComparison]::Ordinal) -or
+        if (!$file.path.StartsWith($prefix, [StringComparison]::Ordinal) -or
             $file.path -cnotmatch '\A[A-Za-z0-9._+@/ \[\]()-]+\z' -or $file.path -match '/(\.{0,2}/|[^/]*[. ](/|$))') {
             throw "Unsafe NSIS payload path '$($file.path)'."
         }
@@ -282,6 +307,7 @@ function Write-ToolchainInclude([string]$Stage, $Kit, $Manifest, [string]$Payloa
         $lines.Add('  Call ${prefix}CheckBundleDirectory')
     }
     $lines.Add('!macroend')
+    Write-ToolchainRepairIndex "$Stage\installer\ToolchainRepair.dat" $Manifest $digest $prefix
     [IO.File]::WriteAllLines("$Stage\installer\ToolchainFiles.nsh", $lines, [Text.Encoding]::UTF8)
 }
 
