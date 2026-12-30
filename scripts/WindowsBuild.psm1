@@ -235,8 +235,10 @@ function Write-ToolchainInclude([string]$Stage, $Kit, $Manifest, [string]$Payloa
     $lines.Add('!define BUNDLE_DIR "toolchains\' + $id + '"')
     $lines.Add('!define BUNDLE_NAME "' + $id + ' ' + $spec.version + '"')
     $lines.Add('!define BUNDLE_SHA256 "' + $digest + '"')
+    $lines.Add('Var BundleParent')
     $lines.Add('!macro InstallBundledFiles')
     $remove = [Collections.Generic.List[string]]::new()
+    $previousParent = $null
     # NSIS scans the source directory for every File command. Visit each
     # directory once, even if a subdirectory splits its files in path order.
     $sources = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
@@ -253,7 +255,13 @@ function Write-ToolchainInclude([string]$Stage, $Kit, $Manifest, [string]$Payloa
             $lines.Add('  SetOutPath "$INSTDIR\' + $dir + '"')
             $lines.Add('  File "${DEVCPP_PAYLOAD}\' + $dir + '\*"')
         }
-        $remove.Add('  Delete "$INSTDIR\' + $file.path.Replace('/', '\') + '"')
+        # Let NSIS reuse identical filenames across the x86 and x64 trees.
+        # Restore the parent after a nested directory in manifest order.
+        if ($parent -cne $previousParent) {
+            $remove.Add('  StrCpy $BundleParent "$INSTDIR\' + $parent.Replace('/', '\') + '"')
+            $previousParent = $parent
+        }
+        $remove.Add('  Delete "$BundleParent\' + [IO.Path]::GetFileName($file.path) + '"')
         while ($parent -and $dirs.Add($parent.Replace('/', '\'))) { $parent = [IO.Path]::GetDirectoryName($parent) }
     }
     # Only use nonrecursive wildcards on the exact verified inventory.
