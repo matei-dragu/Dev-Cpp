@@ -142,10 +142,17 @@ if ($index -lt 1 -or $ids[$index - 1] -cne 'distribution' -or
     throw 'Bundled installer tests must prepare their own payload in parallel after distribution setup.'
 }
 
-if (!$bundled.run.Contains('$fastPackaging = $env:GITHUB_EVENT_NAME -eq ''pull_request''') -or
+$packaging = $workflow.on.workflow_dispatch.inputs.fast_packaging
+if ($packaging.type -cne 'boolean' -or $packaging.default -isnot [bool] -or $packaging.default -or
+    $selector.env.FAST_PACKAGING -cne '${{ inputs.fast_packaging }}' -or
+    !$selector.run.Contains('$manual = $env:GITHUB_EVENT_NAME -eq ''workflow_dispatch''') -or
+    !$selector.run.Contains('$fastPackaging = $env:GITHUB_EVENT_NAME -eq ''pull_request'' -or ($manual -and $env:FAST_PACKAGING -eq ''true'')') -or
+    !$selector.run.Contains('"fast_packaging=$fastPackaging" >> $env:GITHUB_OUTPUT') -or
+    $jobs.validation.outputs.fast_packaging -cne '${{ steps.select.outputs.fast_packaging }}' -or
+    !$bundled.run.Contains('$fastPackaging = ''${{ needs.validation.outputs.fast_packaging }}'' -eq ''true''') -or
     !$bundled.run.Contains('-FastPackaging:$fastPackaging -PackagingMetrics $metrics') -or
     !$bundled.run.Contains('packaging=$($metrics.Mode), $($metrics.Bytes) bytes, $($metrics.Seconds)s')) {
-    throw 'Only pull requests should use fast test packaging. Report the actual NSIS mode, size and duration.'
+    throw 'Fast packaging requires a PR or an explicit manual opt-in. Report the actual NSIS mode, size and duration.'
 }
 
 # Both installer jobs share this step. A failing setup must still publish the
