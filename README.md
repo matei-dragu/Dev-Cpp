@@ -277,6 +277,9 @@ NSIS compiler. Neither dependency is needed to build the IDE in Delphi.
 
 # Install from the cached ZIP with the local YAML parser already available.
 .\scripts\Install-DistributionDependencies.ps1 -Offline
+
+# Bootstrap a missing parser from a verified package, as in the installer jobs.
+.\scripts\Install-DistributionDependencies.ps1 -UseParserArchive
 ```
 
 On Windows, [dependencies.yaml](installer/dependencies.yaml) pins NSIS 3.13 and its
@@ -290,9 +293,13 @@ To check the local compiler version on Windows, run
 
 Scripts that only need YAML can import [DistributionYaml.psm1](scripts/DistributionYaml.psm1)
 and call `Read-DistributionYaml -Path <file>` with a UTF-8 file containing one YAML mapping.
-On first use, PowerShellGet saves the pinned version of `powershell-yaml` from PSGallery
+By default, PowerShellGet saves the pinned version of `powershell-yaml` from PSGallery
 under `build/dependencies/`. If Windows PowerShell 5.1 prompts for a NuGet provider,
 you can prepare the cache with PowerShell 7 and use it from either shell.
+
+With `-UseParserArchive`, the script reuses an installed parser or verifies the
+SHA-256 of the Gallery package under `build/downloads/powershell-yaml/` before
+extracting it. Add `-Offline` to require a cached package when the parser is missing.
 
 ### Installing compiler toolchains
 
@@ -528,7 +535,10 @@ both compiler-free kits and runs the shared header, branding and upgrade checks
 once. Three jobs test the additional compiler distributions. Four separate
 runners test the w64devkit and WinLibs installers, each with and without fonts.
 
-Each installer runner verifies its downloads and stages the selected compiler.
+Each bundled installer runner checks out the repository's top-level files
+and the directories containing scripts, installer metadata, fonts and assets.
+It uses test fixtures for the IDE, so it can skip the Delphi source tree.
+The runner verifies its downloads and stages the selected compiler.
 Before NSIS runs, the test compares the staged file names with the verified
 manifest in memory without hashing the files again. NSIS packages each
 compiler directory in one nonrecursive step. The uninstaller still removes
@@ -592,19 +602,20 @@ Use PowerShell 7 to test the rules or preview changes locally.
 ### GitHub Actions download cache
 
 All modes reuse verified archives under `build/downloads/`. The core Windows
-job caches NSIS separately from w64devkit. Each compiler cache contains 7-Zip
-and the archives for one distribution. Installer jobs restore NSIS and just
-the compiler they stage. They report cache hits and misses and never publish
-cache entries.
+job and the bundled installer jobs share a cache for the NSIS ZIP and the
+`powershell-yaml` package. Each compiler cache contains 7-Zip and the archives
+for one distribution. Installer jobs restore the shared cache and the cache for
+the compiler they stage. They report hits and misses and never publish entries.
 
 Only runs on `master` save new entries. A pull request can reuse those entries
-as soon as a run on `master` has populated them. Keys include the runner OS,
-architecture and a hash of [dependencies.yaml](installer/dependencies.yaml) for
-NSIS or [toolchains.yaml](installer/toolchains.yaml) for compiler archives.
+as soon as a run on `master` has populated them. Keys include the runner OS and
+architecture. The shared key hashes [dependencies.yaml](installer/dependencies.yaml)
+and [DistributionYaml.psm1](scripts/DistributionYaml.psm1), which pin NSIS and
+the parser. Compiler keys hash [toolchains.yaml](installer/toolchains.yaml).
 
 Every run checks the pinned SHA-256 values before extraction. A missing or
 corrupt archive triggers a fresh download and another checksum check. Extracted
-tools, the PowerShell YAML module, staged files and build outputs stay out of
+tools, the extracted YAML module, staged files and build outputs stay out of
 the cache. A cache hit preserves all checks selected for the run.
 
 ### Testing the Windows installer

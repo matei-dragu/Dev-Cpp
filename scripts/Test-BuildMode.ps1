@@ -89,6 +89,18 @@ if ($gate.name -cne 'Windows x64' -or $gate.if -cne 'always()' -or
 }
 
 $installers = $jobs.installers
+$release = Get-ReleaseMetadata
+$layout = Get-InstallerLayout $release
+$checkout = $installers.steps[0]
+# Cone mode keeps the root files. Test the directories against the actual
+# installer layout so a new asset folder cannot silently drop out of CI.
+$inputs = @('scripts', 'installer', 'Fonts') + $layout.Assets
+if ($checkout.uses -cne $jobs.windows.steps[0].uses -or
+    $checkout.with['persist-credentials'] -ne $false -or
+    $checkout.with['sparse-checkout-cone-mode'] -ne $true -or
+    (Compare-Object $inputs ($checkout.with['sparse-checkout'].Trim() -split '\r?\n') -CaseSensitive)) {
+    throw 'Bundle runners must check out all installer inputs in cone mode.'
+}
 $core = $jobs.windows.steps | Where-Object { $_['id'] -eq 'installer' }
 $bundled = $installers.steps | Where-Object { $_['id'] -eq 'installer' }
 $full = "needs.validation.outputs.mode == 'full'"
@@ -140,10 +152,15 @@ if ($index -lt 1 -or $ids[$index - 1] -cne 'distribution' -or
     ($installers.steps | Where-Object { $_['run'] -match '(Prepare-InstallerTests|Install-Toolchains|Stage-Toolchains)\.ps1' })) {
     throw 'Bundled installer tests must stage their own payload after distribution setup.'
 }
-$nsisCache = ($installers.steps | Where-Object { $_['id'] -eq 'downloads' }).with
+$distributionCache = ($installers.steps | Where-Object { $_['id'] -eq 'downloads' }).with
+$archives = 'build/downloads/nsis', 'build/downloads/powershell-yaml'
+if ((Compare-Object $archives ($distributionCache.path.Trim() -split '\r?\n') -CaseSensitive) -or
+    !$distributionCache.key.Contains("hashFiles('installer/dependencies.yaml', 'scripts/DistributionYaml.psm1')") -or
+    $installers.steps[$index - 1].run -cne './scripts/Install-DistributionDependencies.ps1 -UseParserArchive') {
+    throw 'Restore only pinned NSIS and YAML archives and invalidate them when either pin changes.'
+}
 $compilerCache = ($installers.steps | Where-Object { $_['id'] -eq 'compiler_downloads' }).with
-if ($nsisCache.path -cne 'build/downloads/nsis' -or
-    ($compilerCache.path.Trim() -split '\r?\n' -join ',') -cne 'build/downloads/7zip,build/downloads/${{ env.TOOLCHAIN }}' -or
+if (($compilerCache.path.Trim() -split '\r?\n' -join ',') -cne 'build/downloads/7zip,build/downloads/${{ env.TOOLCHAIN }}' -or
     $jobs.windows.env.TOOLCHAIN -cne 'w64devkit' -or $installers.env.TOOLCHAIN -cne '${{ matrix.toolchain }}' -or
     $jobs.toolchains.env.TOOLCHAIN -cne '${{ matrix.toolchain }}' -or
     ($jobs.windows.steps | Where-Object { ($_['uses'] -like 'actions/upload-artifact@*' -and $_.with['name'] -eq 'devcpp-helpers-win32') -or
@@ -177,7 +194,6 @@ if (!$invocation.Contains('-LifecycleMetrics $lifecycle') -or
 
 # The core job covers both compiler-free kits. Bundle jobs still need the
 # default kit to test upgrades and rejection of incompatible downgrades.
-$release = Get-ReleaseMetadata
 $available = Get-InstallerOptions $release | Where-Object { $_.Format -eq 'nsis' -and $_.Status -eq 'Available' }
 $shared = @($release.DefaultInstaller.Id, $core.env.VARIANT)
 $compilerFree = $available.Variant | Where-Object { !$release.Installers[$_].Toolchains.Count }

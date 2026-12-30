@@ -5,10 +5,13 @@ Prepares the project-local YAML parser and, on Windows, the portable NSIS compil
 .PARAMETER CheckOnly
 Verify installed dependencies without downloading anything or creating directories.
 .PARAMETER Offline
-Use only the local parser and verified cached archives.
+Do not download missing dependencies.
+.PARAMETER UseParserArchive
+Bootstrap a missing parser from its pinned PowerShell Gallery package.
+With -Offline, require the verified package to be in the download cache.
 #>
 [CmdletBinding()]
-param([switch]$CheckOnly, [switch]$Offline)
+param([switch]$CheckOnly, [switch]$Offline, [switch]$UseParserArchive)
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
@@ -72,7 +75,7 @@ function Install-Nsis($Spec, [string]$Destination) {
 try {
     # A long-running shell can retain the helper from an earlier checkout.
     Import-Module (Join-Path $PSScriptRoot 'DistributionYaml.psm1') -Scope Local -Force
-    $module = Import-DistributionYamlParser -CheckOnly:($CheckOnly -or $Offline)
+    $module = Import-DistributionYamlParser -CheckOnly:$CheckOnly -Offline:$Offline -UseArchive:$UseParserArchive
     $convert = $module.ExportedCommands['ConvertFrom-Yaml']
     $probe = & $convert -Yaml 'executables: [gcc.exe, g++.exe]'
     if ($probe.executables[1] -ne 'g++.exe') { throw 'YAML parser self-test failed.' }
