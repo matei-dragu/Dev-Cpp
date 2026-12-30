@@ -33,6 +33,29 @@ function New-Archive([string]$Path, [string[]]$Files) {
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
 }
 
+function Assert-RepairIndex([string]$Directory, $Manifest) {
+    $include = [IO.File]::ReadAllText("$Directory/ToolchainFiles.nsh")
+    if ($include -cnotmatch '(?m)^!define BUNDLE_SHA256 "([0-9a-fA-F]{64})"\r?$') {
+        throw 'Missing NSIS bundle ownership token.'
+    }
+    $token = $Matches[1]
+    $data = [IO.File]::ReadAllBytes("$Directory/ToolchainRepair.dat")
+    $lines = [Text.Encoding]::ASCII.GetString($data).Split("`n")
+    $header = "DevCppRepair`t1`t$($Manifest.variant)`t$token`t$($Manifest.fileCount)`t$($Manifest.totalBytes)"
+    if ($lines[0] -cne $header -or $lines.Length -ne $Manifest.fileCount + 2 -or $lines[-1] -ne '') {
+        throw 'Unexpected repair header, file count or line endings.'
+    }
+    $prefix = "toolchains/$($Manifest.packages[0].toolchain)/"
+    for ($i = 0; $i -lt $Manifest.fileCount; $i++) {
+        $record = $lines[$i + 1].Split("`t")
+        $file = $Manifest.files[$i]
+        if ($record.Length -ne 3 -or $record[0] -cne $file.sha256 -or $record[1] -cne [string]$file.size -or
+            ($prefix + $record[2]) -cne $file.path) {
+            throw "Incorrect repair record for '$($file.path)'."
+        }
+    }
+}
+
 $null = New-Item -ItemType Directory -Path $test
 try {
     $cache = Join-Path $test 'downloads'
@@ -78,6 +101,9 @@ try {
                     $names += "lib/$runtime.txt"
                 }
                 if ($groups[$runtime].packages.Count -gt 1) { $prefix += "/$($pkg.host)" }
+                if ($id -eq 'w64devkit') {
+                    $names += 'COPYING.MinGW-w64-runtime.txt', 'README.md', 'Dockerfile'
+                }
                 if ($id -eq 'winlibs') {
                     # Sort a subdirectory between two files with the same parent.
                     $names += 'version_info.txt', 'include/a.h', 'include/nested/b.h'
@@ -252,11 +278,56 @@ try {
     # Exercise the real generator with a tiny stage, without running NSIS.
     $root = "$test/staging/winlibs-no-fonts/payload"
     $null = [IO.Directory]::CreateDirectory("$test/installer")
+    $index = "$test/installer/ToolchainRepair.dat"
+    foreach ($variant in 'no-compiler-no-fonts', 'no-compiler-fonts') {
+        $null = Get-InstallerCompilerPlan $test (Get-InstallerLayout $release $variant)
+        if (Test-Path -LiteralPath $index) { throw "Unexpected repair index for $variant." }
+    }
+    $w64 = Invoke-ToolchainStaging -Release $release -Build $test -Offline -Variant w64devkit-no-fonts -PassThru
+    $indexHashes = @{}
+    foreach ($manifest in $w64, $shared) {
+        $payload = "$test/staging/$($manifest.variant)/payload"
+        $fontVariant = $manifest.variant -replace '-no-fonts$', '-fonts'
+        foreach ($variant in $manifest.variant, $fontVariant) {
+            $kit = $release.Installers[$variant]
+            & (Get-Module WindowsBuild) { Write-ToolchainInclude @args } $test $kit $manifest $payload
+            Assert-RepairIndex "$test/installer" $manifest
+            $hash = (Get-FileHash -LiteralPath $index).Hash
+            if (!$kit.Fonts) { $indexHashes[$variant] = $hash }
+            elseif ($hash -cne $indexHashes[$kit.StageId]) { throw "Fonts changed the repair index for $variant." }
+            [IO.File]::Delete($index)
+        }
+    }
+    Write-Host '[OK] Both compiler repair indexes match the verified inventory and are identical across font variants.'
+
     $kit = $release.Installers[$options.Variant]
     $generate = {
         & (Get-Module WindowsBuild) { Write-ToolchainInclude @args } $test $kit $shared $root
     }
-    & $generate
+    $entry = $shared.files | Where-Object path -Like '*/include/a.h' | Select-Object -First 1
+    # Generation must reuse the manifest even when a file cannot be opened again.
+    $locked = [IO.File]::Open((Join-Path $root $entry.path), 'Open', 'Read', 'None')
+    try { & $generate } finally { $locked.Dispose() }
+    $plainHash = $indexHashes[$shared.variant]
+    if ((Get-FileHash -LiteralPath $index).Hash -cne $plainHash) { throw 'Non-deterministic repair index.' }
+    foreach ($bad in @(
+        @{ target = $shared; key = 'schemaVersion'; value = 1; reason = 'incompatible staging manifest' }
+        @{ target = $shared; key = 'fileCount'; value = 1; reason = 'incompatible staging manifest' }
+        @{ target = $shared; key = 'totalBytes'; value = 1; reason = 'repair byte count' }
+        @{ target = $entry; key = 'size'; value = -1; reason = 'Invalid repair size' }
+        @{ target = $entry; key = 'sha256'; value = ('z' * 64); reason = 'Invalid repair size or SHA-256' }
+        @{ target = $entry; key = 'sha256'; value = ('a' * 63); reason = 'Invalid repair size or SHA-256' }
+        @{ target = $entry; key = 'path'; value = 'toolchains/winlibs/../escape'; reason = 'Unsafe NSIS payload path' }
+        @{ target = $entry; key = 'path'; value = $shared.files[0].path; reason = 'file list differs' }
+    )) {
+        $saved = $bad.target[$bad.key]
+        try {
+            $bad.target[$bad.key] = $bad.value
+            Assert-Rejected $generate $bad.reason
+        } finally { $bad.target[$bad.key] = $saved }
+    }
+    if ((Get-FileHash -LiteralPath $index).Hash -cne $plainHash) { throw 'Rejected input replaced the repair index.' }
+    Write-Host '[OK] Invalid repair records, totals, unsafe paths and duplicates rejected.'
     $lines = Get-Content -LiteralPath "$test/installer/ToolchainFiles.nsh"
     $parents = $shared.files.path | ForEach-Object { [IO.Path]::GetDirectoryName($_).Replace('/', '\') } | Sort-Object -Unique
     $groups = $parents | ForEach-Object { '  File "${DEVCPP_PAYLOAD}\' + $_ + '\*"' }
