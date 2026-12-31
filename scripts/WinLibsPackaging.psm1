@@ -3,11 +3,16 @@
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 
-function Get-WinLibsPackagingTrials([ValidateSet(1, 3)][int]$Rounds, [string[]]$Variant = @('winlibs-no-fonts')) {
+function Get-WinLibsPackagingTrials([ValidateSet(1, 3)][int]$Rounds, [string[]]$Variant = @('winlibs-no-fonts'),
+    [switch]$CompareUninstall) {
+    if ($CompareUninstall -and ($Variant.Count -ne 1 -or $Variant[0] -cne 'winlibs-no-fonts')) {
+        throw 'The uninstall comparison requires only winlibs-no-fonts.'
+    }
     if ($Variant.Count -eq 1 -and $Variant[0] -cin 'winlibs-no-fonts','winlibs-fonts') {
+        $candidate = if ($CompareUninstall) { 'DirectInclude' } else { 'Recursive' }
         $pair = @(
             @{ Variant = $Variant[0]; Strategy = 'Grouped' }
-            @{ Variant = $Variant[0]; Strategy = 'Recursive' }
+            @{ Variant = $Variant[0]; Strategy = $candidate }
         )
     } elseif ($Variant.Count -eq 2 -and $Variant[0] -ceq 'winlibs-no-fonts' -and $Variant[1] -ceq 'winlibs-fonts') {
         $pair = @(
@@ -25,8 +30,27 @@ function Get-WinLibsPackagingTrials([ValidateSet(1, 3)][int]$Rounds, [string[]]$
     }
 }
 
+function Write-WinLibsUninstallInclude([string]$Path, $Commands, $Manifest) {
+    # Only move exact parent assignments and deletions from the verified manifest.
+    # Fail closed if the generator gains another instruction in this block.
+    $parent = $null
+    $index = 0
+    foreach ($line in $Commands) {
+        if ($line -cmatch '^  StrCpy \$BundleParent "\$INSTDIR\\(toolchains\\winlibs(?:\\[^"]+)?)"$') {
+            $parent = $Matches[1].Replace('\', '/')
+        } elseif ($parent -and $line -cmatch '^  Delete "\$BundleParent\\([^"\\/]+)"$' -and
+            $index -lt $Manifest.fileCount -and $Manifest.files[$index].path -ceq ($parent + '/' + $Matches[1])) {
+            $index++
+        } else {
+            throw "Unexpected WinLibs uninstall instruction at file $index."
+        }
+    }
+    if ($index -ne $Manifest.fileCount) { throw 'Incomplete WinLibs uninstall list.' }
+    [IO.File]::WriteAllLines($Path, $Commands, [Text.Encoding]::UTF8)
+}
+
 function Set-WinLibsPackagingProbe([string]$Stage, $Manifest, $Trial, [string]$Source) {
-    if ($Manifest.variant -cne 'winlibs-no-fonts' -or $Trial.Strategy -cnotin 'Grouped', 'Recursive') {
+    if ($Manifest.variant -cne 'winlibs-no-fonts' -or $Trial.Strategy -cnotin 'Grouped', 'Recursive', 'DirectInclude') {
         throw 'Expected a verified WinLibs stage and a known benchmark strategy.'
     }
     $include = Join-Path $Stage 'installer/ToolchainFiles.nsh'
@@ -52,6 +76,15 @@ function Set-WinLibsPackagingProbe([string]$Stage, $Manifest, $Trial, [string]$S
     # The NSIS preprocessor writes these during macro expansion. Distinct files
     # avoid stdout buffering and let us detect missing or repeated expansions.
     $prefix = [IO.Path]::GetRandomFileName()
+    if ($Trial.Strategy -ceq 'DirectInclude') {
+        # Keep the markers around the include itself. IfErrors, directory removal
+        # and the ownership and repair checks remain in their original locations.
+        $commands = $lines.GetRange($remove, $endRemove - $remove)
+        Write-WinLibsUninstallInclude (Join-Path $Stage "installer/$prefix.nsh") $commands $Manifest
+        $lines.RemoveRange($remove, $commands.Count)
+        $lines.Insert($remove, '!include "installer\' + $prefix + '.nsh"')
+        $endRemove = $remove + 1
+    }
     $lines.Insert($endRemove, '!appendfile "' + $prefix + '.delete-end" "1"')
     $lines.Insert($remove, '!appendfile "' + $prefix + '.delete-start" "1"')
     $lines.Insert($endFiles, '!appendfile "' + $prefix + '.files-end" "1"')
@@ -212,23 +245,32 @@ function Measure-WinLibsSequentialWrite([string]$Stage, [ValidateRange('Positive
     }
 }
 
-function Format-WinLibsFontDifferences([object[]]$Samples, [int]$Rounds) {
+function Format-WinLibsPairedDifferences([object[]]$Samples, [int]$Rounds, [string]$Column, $Baseline, $Candidate) {
     '### Paired differences in seconds'
     ''
-    'Each difference is with fonts minus without fonts in the same round. A positive value means more time with fonts. The median uses the paired differences.'
+    "Each difference is $Candidate minus $Baseline in the same round. A positive value means more time for $Candidate. The median uses the paired differences."
     ''
-    '| Round | File | Delete | After script | Growth | Other | Compile | Verified iteration |'
-    '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |'
-    $keys = 'FileSeconds', 'DeleteSeconds', 'AfterScriptSeconds', 'OutputGrowthSeconds',
-        'OtherCompileSeconds', 'CompileSeconds', 'IterationSeconds'
+    $columns = [ordered]@{
+        'File' = 'FileSeconds'
+        'Delete' = 'DeleteSeconds'
+        'After script' = 'AfterScriptSeconds'
+        'Growth' = 'OutputGrowthSeconds'
+        'Other' = 'OtherCompileSeconds'
+        'Compile' = 'CompileSeconds'
+        'Verified iteration' = 'IterationSeconds'
+    }
+    if ($Column -ceq 'Strategy') { $columns['Prepare inputs'] = 'PlanSeconds' }
+    "| Round | $($columns.Keys -join ' | ') |"
+    '| --- |' + (' ---: |' * $columns.Count)
+    $keys = $columns.Values
     $differences = foreach ($round in 1..$Rounds) {
         $pair = $Samples | Where-Object Iteration -eq $round
-        $plain = $pair | Where-Object Variant -eq 'winlibs-no-fonts'
-        $fonts = $pair | Where-Object Variant -eq 'winlibs-fonts'
+        $before = $pair | Where-Object $Column -CEQ $Baseline
+        $after = $pair | Where-Object $Column -CEQ $Candidate
         $row = [ordered]@{ Round = $round }
         foreach ($key in $keys) {
-            $row[$key] = if ($null -ne $fonts.$key -and $null -ne $plain.$key) {
-                [math]::Round($fonts.$key - $plain.$key, 3)
+            $row[$key] = if ($null -ne $after.$key -and $null -ne $before.$key) {
+                [math]::Round($after.$key - $before.$key, 3)
             }
         }
         [pscustomobject]$row
@@ -249,12 +291,12 @@ function Format-WinLibsFontDifferences([object[]]$Samples, [int]$Rounds) {
 }
 
 function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [int]$Rounds,
-    [object[]]$Writes, $WriteMedian, [switch]$CompareFonts) {
+    [object[]]$Writes, $WriteMedian, [switch]$CompareFonts, [switch]$CompareUninstall) {
     if ($Samples.Count -ne 2 * $Rounds -or $Medians.Count -ne 2 -or $Writes.Count -ne $Rounds) {
         throw 'Incomplete packaging comparison.'
     }
     $variants = if ($CompareFonts) { 'winlibs-no-fonts', 'winlibs-fonts' } else { $Samples[0].Variant }
-    $expected = @(Get-WinLibsPackagingTrials $Rounds $variants)
+    $expected = @(Get-WinLibsPackagingTrials $Rounds $variants -CompareUninstall:$CompareUninstall)
     $inputBytes = @{}
     for ($i = 0; $i -lt $Samples.Count; $i++) {
         $row = $Samples[$i]
@@ -282,7 +324,11 @@ function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [
         ''
         "Each strategy packages $($Samples[0].CompilerFiles) compiler files without compression."
     }
-    'File and Delete estimate macro processing time. After script runs from the last script marker to compiler exit, including output generation and shutdown. Other is the remaining compile time.'
+    if ($CompareUninstall) {
+        'Grouped keeps the uninstall commands in the macro. DirectInclude reads those same commands from a separate file. Both group installation by directory.'
+        'Delete includes reading the separate file in DirectInclude. Other includes the initial macro definition. Prepare inputs includes writing the benchmark files before compilation.'
+    }
+    'File and Delete estimate command processing time. After script runs from the last script marker to compiler exit, including output generation and shutdown. Other is the remaining compile time.'
     'Each column has its own median, so the median intervals may not add up to the median compile time.'
     ''
     "| Round | $column | File (s) | Delete (s) | After script (s) | Other (s) | Compile (s) | Verified iteration (s) | Installer bytes |"
@@ -292,8 +338,8 @@ function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [
         "| $round | $($row.$column) | $($row.FileSeconds) | $($row.DeleteSeconds) | $($row.AfterScriptSeconds) | $($row.OtherCompileSeconds) | $($row.CompileSeconds) | $($row.IterationSeconds) | $($row.InstallerBytes) |"
     }
     ''
-    if ($CompareFonts) {
-        Format-WinLibsFontDifferences $Samples $Rounds
+    if ($CompareFonts -or $CompareUninstall) {
+        Format-WinLibsPairedDifferences $Samples $Rounds $column $expected[0].$column $expected[1].$column
         ''
     } else {
         $grouped = $Medians | Where-Object Strategy -eq Grouped
@@ -304,10 +350,10 @@ function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [
         else { 'Median compilation time was the same for both strategies.' }
     }
     if ($Rounds -eq 1) { 'This single round is a smoke test.' }
-    elseif ($CompareFonts) {
+    elseif ($CompareFonts -or $CompareUninstall) {
         foreach ($row in $Medians) {
             $target = if ($row.CompileSeconds -lt 15) { 'met' } else { 'missed' }
-            "$($row.Variant) $target the target of compiling in under 15 seconds."
+            "$($row.$column) $target the target of compiling in under 15 seconds."
         }
     } else {
         $target = if ($recursive.CompileSeconds -lt 15) { 'met' } else { 'missed' }

@@ -632,8 +632,30 @@ Each difference is the time with fonts minus the time without fonts in
 that round. The median of these differences accounts for changes in runner
 speed between rounds. The under-15-second target is evaluated per variant.
 
+To measure how NSIS processes the uninstall list, leave the font comparison
+off and select **Compare the uninstall macro and a direct include on one
+runner without fonts**. The two options are mutually exclusive.
+
+```powershell
+gh workflow run benchmark-winlibs.yml --ref master -f rounds=3 -f compare_uninstall=true
+```
+
+This runs three alternating pairs on one Windows runner. Both strategies
+install the same verified `winlibs-no-fonts` files grouped by directory.
+**Grouped** keeps the exact per-file removal commands in the NSIS macro.
+**DirectInclude** moves the same directory assignments and deletions into
+a temporary `.nsh` file and reads it with `!include` inside that macro.
+The locked-file check and directory cleanup stay in place.
+
+Paired differences are **DirectInclude minus Grouped**. A negative value
+means the include was faster. Compare **Compile** and **Verified iteration**
+alongside **Delete**. Reading the include falls inside **Delete**, while
+defining the macro contributes to **Other**. **Prepare inputs** includes
+checking and writing the temporary list before NSIS starts. It counts toward
+the verified iteration and is excluded from compilation time.
+
 Each trial instruments a disposable copy of the NSIS script and its generated
-include. Both comparisons retain the explicit uninstall list, repair index
+include. All comparisons retain the explicit uninstall list, repair index
 and directory checks.
 Each sample must pass version and size checks, 7-Zip extraction, asset checks
 and full compiler manifest verification. The workflow never runs or uploads

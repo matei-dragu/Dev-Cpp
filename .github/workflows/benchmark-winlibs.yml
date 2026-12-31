@@ -13,20 +13,24 @@ on:
         description: Compare both font variants on one runner using Grouped packaging
         type: boolean
         default: false
+      compare_uninstall:
+        description: Compare the uninstall macro and a direct include on one runner without fonts
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   benchmark:
-    name: NSIS (${{ inputs.compare_fonts && 'paired fonts' || matrix.variant }})
+    name: NSIS (${{ inputs.compare_uninstall && 'uninstall include' || inputs.compare_fonts && 'paired fonts' || matrix.variant }})
     runs-on: windows-2022
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        # Both font variants use the winlibs-no-fonts compiler stage.
-        variant: ${{ fromJSON(inputs.compare_fonts && '["winlibs-no-fonts"]' || '["winlibs-no-fonts","winlibs-fonts"]') }}
+        # Each opt-in comparison needs just one runner and one compiler stage.
+        variant: ${{ fromJSON((inputs.compare_fonts || inputs.compare_uninstall) && '["winlibs-no-fonts"]' || '["winlibs-no-fonts","winlibs-fonts"]') }}
     defaults:
       run:
         shell: pwsh
@@ -48,6 +52,10 @@ jobs:
             Icons
             Lang
             Templates
+
+      - name: Reject conflicting comparisons
+        if: inputs.compare_fonts && inputs.compare_uninstall
+        run: throw 'Choose either the font comparison or the uninstall comparison.'
 
       - name: Restore NSIS and YAML parser downloads
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -77,7 +85,9 @@ jobs:
       - name: Benchmark WinLibs packaging
         env:
           COMPARE_FONTS: ${{ inputs.compare_fonts }}
+          COMPARE_UNINSTALL: ${{ inputs.compare_uninstall }}
         run: |
           $variants = @($env:VARIANT)
           if ($env:COMPARE_FONTS -eq 'true') { $variants += 'winlibs-fonts' }
-          ./scripts/Benchmark-InstallerCompression.ps1 -WinLibsPackaging -Variant $variants -Iterations $env:ROUNDS
+          $uninstall = $env:COMPARE_UNINSTALL -eq 'true'
+          ./scripts/Benchmark-InstallerCompression.ps1 -WinLibsPackaging -Variant $variants -Iterations $env:ROUNDS -CompareUninstall:$uninstall

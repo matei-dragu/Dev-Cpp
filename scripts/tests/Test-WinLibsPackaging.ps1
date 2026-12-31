@@ -22,6 +22,13 @@ if (($trials.Variant -join ',') -cne "$plain,$fonts,$fonts,$plain,$plain,$fonts"
 }
 Assert-Rejected { Get-WinLibsPackagingTrials 3 $plain,$plain } 'Choose one WinLibs variant'
 Assert-Rejected { Get-WinLibsPackagingTrials 1 $plain,'w64devkit-no-fonts' } 'Choose one WinLibs variant'
+$uninstall = @(Get-WinLibsPackagingTrials 3 $plain -CompareUninstall)
+if (($uninstall.Strategy -join ',') -cne 'Grouped,DirectInclude,DirectInclude,Grouped,Grouped,DirectInclude' -or
+    ($uninstall.Iteration -join ',') -cne '1,1,2,2,3,3' -or ($uninstall.Variant -cne $plain)) {
+    throw 'Expected alternating uninstall strategies on one kit.'
+}
+Assert-Rejected { Get-WinLibsPackagingTrials 1 $plain,$fonts -CompareUninstall } 'requires only winlibs-no-fonts'
+Assert-Rejected { Get-WinLibsPackagingTrials 1 $fonts -CompareUninstall } 'requires only winlibs-no-fonts'
 
 # Without fonts 10, 14, 20. With fonts 15, 13, 22. The median paired
 # difference is 2 seconds, while the difference of the two medians is 1.
@@ -56,6 +63,39 @@ if ($summary -cnotcontains '| 2 | 1 | 0 | -2 | -2 | 0 | -1 | -1 |' -or
     @($summary -cmatch '^\| Round \| Variant \|').Count -ne 3 -or ($summary -cmatch 'Recursive')) {
     throw 'Incorrect paired differences, column labels or per-variant compile targets.'
 }
+
+# Reuse the same compile times, fixing the kit and changing only the uninstall strategy.
+$removal = @(foreach ($sample in $samples) {
+    $row = $sample.PSObject.Copy()
+    $row.Variant = $plain
+    $row.InputBytes = 103
+    $row.InstallerBytes = 203
+    $row | Add-Member PlanSeconds 1
+    if ($sample.Variant -ceq $fonts) {
+        $row.Strategy = 'DirectInclude'
+        $row.DeleteSeconds--
+        $row.OtherCompileSeconds++
+        $row.PlanSeconds++
+    }
+    $row
+})
+$removalMedians = @($removal[3,1] | Select-Object * -ExcludeProperty Iteration)
+$compareRemoval = { Format-WinLibsPackagingReport $removal $removalMedians 3 $writes $writeMedian -CompareUninstall }
+$summary = & $compareRemoval
+if ($summary -cnotcontains '| Median | 1 | -1 | 1 | 1 | 1 | 2 | 2 | 1 |' -or
+    !($summary -cmatch 'DirectInclude minus Grouped') -or ($summary -cmatch 'Recursive') -or
+    !($summary -cmatch '^Grouped met ') -or !($summary -cmatch '^DirectInclude missed ')) {
+    throw 'Expected separate compile, input preparation and Delete differences for the uninstall comparison.'
+}
+$removal[1].Strategy = 'Recursive'
+Assert-Rejected $compareRemoval 'Mismatched WinLibs packaging'
+$removal[1].Strategy = 'DirectInclude'
+$smoke = Format-WinLibsPackagingReport $removal[0,1] ($removal[0,1] | Select-Object * -ExcludeProperty Iteration) 1 $writes[0] $writeMedian -CompareUninstall
+if (!($smoke -match 'single round is a smoke test') -or ($smoke -match 'the target')) {
+    throw 'A single uninstall comparison must only report a smoke test.'
+}
+Write-Host '[OK] Paired uninstall strategy order, differences, target reporting and incompatible comparisons.'
+
 $samples[5].OutputGrowthSeconds = $null
 if ((& $report) -cnotcontains '| Median | 1 | 0 | 1 | — | 0 | 2 | 2 |') {
     throw 'Missing growth should affect only its own median.'
