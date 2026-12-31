@@ -404,7 +404,8 @@ try {
     [IO.File]::WriteAllText($source, $original)
     $startUtc = [datetime]::new(2026, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
     $compilation = @{ StartedUtc = $startUtc; ExitedUtc = $startUtc.AddSeconds(12.5); Seconds = 13.0 }
-    foreach ($trial in Get-WinLibsPackagingTrials 1) {
+    $includeTrial = @(Get-WinLibsPackagingTrials 1 -CompareUninstall)[1]
+    foreach ($trial in @(Get-WinLibsPackagingTrials 1) + $includeTrial) {
         Copy-Item -LiteralPath "$test/installer/ToolchainFiles.nsh" -Destination $include -Force
         $prefix = Set-WinLibsPackagingProbe $probeStage $shared $trial $source
         $lastMarker = '!appendfile "' + [IO.Path]::GetFileName($prefix) + '.script-end" "1"'
@@ -420,6 +421,22 @@ try {
             $end = [array]::IndexOf($expected, '!macroend')
             $expected = $expected[0..$start] + '  SetOutPath "$INSTDIR\toolchains\winlibs"' +
                 '  File /r "${DEVCPP_PAYLOAD}\toolchains\winlibs\*"' + $expected[$end..($expected.Count - 1)]
+        } elseif ($trial.Strategy -eq 'DirectInclude') {
+            $name = [IO.Path]::GetFileName($prefix)
+            $directive = '!include "installer\' + $name + '.nsh"'
+            $position = [array]::IndexOf($marked, $directive)
+            if ($position -lt 1 -or $marked[$position - 1] -cne ('!appendfile "' + $name + '.delete-start" "1"') -or
+                $marked[$position + 1] -cne ('!appendfile "' + $name + '.delete-end" "1"') -or
+                $marked[$position + 2] -cne '  IfErrors bundle_locked') {
+                throw 'The uninstall timing markers must surround the direct include before the error check.'
+            }
+            # Reconstruct the full script to compare removal order, exact paths,
+            # nonrecursive directory cleanup and repair metadata.
+            $expanded = [Collections.Generic.List[string]]::new($plain)
+            $position = $expanded.IndexOf($directive)
+            $expanded.RemoveAt($position)
+            $expanded.InsertRange($position, [IO.File]::ReadAllLines("$probeStage/installer/$name.nsh"))
+            $plain = $expanded.ToArray()
         }
         if (![Linq.Enumerable]::SequenceEqual([string[]]$expected, $plain, [StringComparer]::Ordinal)) {
             throw "Unexpected changes to the $($trial.Strategy) include."
@@ -462,6 +479,16 @@ try {
     $changed[[array]::IndexOf($changed, '!macro InstallBundledFiles') + 1] = '  ClearErrors'
     [IO.File]::WriteAllLines($include, $changed)
     Assert-Rejected { Set-WinLibsPackagingProbe $probeStage $shared $trials[1] $source } 'Unexpected WinLibs file group'
+    $first = [array]::IndexOf($lines, '!macro RemoveBundledFiles') + 1
+    foreach ($change in @(
+        @{ position = $first; line = '  ClearErrors' }
+        @{ position = $first + 1; line = '  Delete "$BundleParent\*"' }
+    )) {
+        $changed = [string[]]$lines.Clone()
+        $changed[$change.position] = $change.line
+        [IO.File]::WriteAllLines($include, $changed)
+        Assert-Rejected { Set-WinLibsPackagingProbe $probeStage $shared $includeTrial $source } 'Unexpected WinLibs uninstall instruction'
+    }
     Write-Host '[OK] WinLibs comparisons preserve removal paths, measure time to compiler exit and reject invalid markers.'
 
     # Reproduce size observations independently of filesystem caching and process scheduling.

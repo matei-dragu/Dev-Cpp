@@ -18,6 +18,9 @@ Writes separate reports in build/benchmarks/nsis/comparison/.
 Manual GitHub Actions only. Supply one WinLibs variant to compare Grouped and
 Recursive, or winlibs-no-fonts,winlibs-fonts to compare fonts using Grouped.
 Both use uncompressed PR packaging, CPU and output sampling, and sequential writes.
+.PARAMETER CompareUninstall
+With -WinLibsPackaging and winlibs-no-fonts, compare the generated uninstall
+macro with a direct include of the same commands. Both use Grouped installation.
 #>
 [CmdletBinding(DefaultParameterSetName = 'Policy')]
 param(
@@ -25,18 +28,20 @@ param(
     [ValidateRange('Positive')][int]$Iterations = 3,
     [Parameter(ParameterSetName = 'Policy')][switch]$FastPackaging,
     [Parameter(ParameterSetName = 'Comparison', Mandatory)][switch]$Compare,
-    [Parameter(ParameterSetName = 'WinLibs', Mandatory)][switch]$WinLibsPackaging
+    [Parameter(ParameterSetName = 'WinLibs', Mandatory)][switch]$WinLibsPackaging,
+    [Parameter(ParameterSetName = 'WinLibs')][switch]$CompareUninstall
 )
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
+if ($CompareUninstall -and !$WinLibsPackaging) { throw '-CompareUninstall requires -WinLibsPackaging.' }
 if ($WinLibsPackaging) {
     if ($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
         $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or !$env:GITHUB_STEP_SUMMARY) {
         throw 'WinLibs packaging measurements require a manual GitHub-hosted Windows run.'
     }
     Import-Module "$PSScriptRoot/WinLibsPackaging.psm1" -Scope Local
-    $packagingTrials = @(Get-WinLibsPackagingTrials $Iterations $Variant)
+    $packagingTrials = @(Get-WinLibsPackagingTrials $Iterations $Variant -CompareUninstall:$CompareUninstall)
     $FastPackaging = $true
 }
 if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw 'Use 64-bit PowerShell 7 on Windows.' }
@@ -384,7 +389,8 @@ function Write-BenchmarkReports([object[]]$Samples, [switch]$Partial, [object[]]
             BufferedMiBPerSecond = Get-Median $Writes.BufferedMiBPerSecond
             FlushedMiBPerSecond = Get-Median $Writes.FlushedMiBPerSecond
         }
-        Format-WinLibsPackagingReport $Samples $medians $Iterations $Writes $report.SequentialWriteMedian -CompareFonts:($Variant.Count -eq 2)
+        Format-WinLibsPackagingReport $Samples $medians $Iterations $Writes $report.SequentialWriteMedian `
+            -CompareFonts:($Variant.Count -eq 2) -CompareUninstall:$CompareUninstall
     } else {
         '# NSIS installer benchmark'
         ''
