@@ -9,6 +9,7 @@ Also test a font or compiler variant using its verified local inputs.
 .PARAMETER BundleOnly
 Test one compiler bundle and its transitions to and from the compiler-free kit.
 Skip shared header, branding and standalone compiler-free scenarios.
+With -FastPackaging, build and verify the two test installers in parallel.
 .PARAMETER PrepareBundle
 Stage the selected compiler payload before packaging and reuse its verified manifest.
 .PARAMETER Offline
@@ -70,20 +71,10 @@ if ($BundleOnly -and !$selected.Kit.Toolchains.Count) {
 if ($BundleScenario -ne 'Full' -and (!$RunInstaller -or !$BundleOnly -or !$selected.Kit.Toolchains.Contains('winlibs'))) {
     throw 'Split scenarios require -RunInstaller, -BundleOnly and a WinLibs variant.'
 }
-$scriptName = $layout.Script
 $previousName = 'Embarcadero Dev-C++'
 $exampleName = 'Example Studio'
 # Check for stale registrations and shortcuts even when the example kit is omitted.
 $productNames = $metadata.Name, $previousName, $exampleName
-
-function New-TestInstaller {
-    New-InstallerTestInputs $stage $layout $makeNsis
-
-    $metrics = if ($selected.Kit.Id -eq $layout.Kit.Id) { $PackagingMetrics }
-    $package = Invoke-InstallerCompiler $stage $layout $makeNsis -FastPackaging:$FastPackaging -Metrics $metrics
-    Write-Host "[OK] Compiled $scriptName with disposable Win32 test fixtures."
-    return $package
-}
 
 function Test-WindowsRequirement {
     # This user-level probe has an empty section and no installation actions.
@@ -526,18 +517,39 @@ $makeNsis = Join-Path $build "dependencies/nsis/$($nsis.version)/$($nsis.executa
 $parent = if ($RunInstaller) { $env:RUNNER_TEMP } else { $build }
 $parent = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($parent))
 $stage = Join-Path $parent ('.installer-test-' + [IO.Path]::GetRandomFileName())
+$companion = $null
 $null = New-Item -ItemType Directory -Path $stage
 try {
-    # Bundle tests need the compiler-free kit for upgrade and downgrade checks.
-    $current = [pscustomobject]@{ Identity = $metadata; Setup = New-TestInstaller }
+    New-InstallerTestInputs $stage $selected $makeNsis
+    if ($BundleOnly -and $FastPackaging) {
+        # Both kits read the same fixtures and write distinct installers. Only
+        # the bundle generates the scanner and repair files in this stage.
+        Write-Host 'Building the compiler-free installer and compiler bundle in parallel.'
+        $module = Join-Path $PSScriptRoot 'WindowsBuild.psm1'
+        $companion = Start-ThreadJob {
+            $ErrorActionPreference = 'Stop'
+            Import-Module $using:module -Scope Local
+            Invoke-InstallerCompiler $using:stage $using:layout $using:makeNsis -FastPackaging
+        }
+    } else {
+        $metrics = if ($selected.Kit.Id -eq $layout.Kit.Id) { $PackagingMetrics }
+        $baseSetup = Invoke-InstallerCompiler $stage $layout $makeNsis -FastPackaging:$FastPackaging -Metrics $metrics
+    }
     if (!$BundleOnly) { Test-VariantHeaders }
     if (!$selected.Kit.Toolchains.Count) { Test-WindowsRequirement }
     $bundled = $null
     if ($selected.Kit.Id -ne $layout.Kit.Id) {
-        if ($selected.Kit.Fonts) { Copy-InstallerFonts $stage }
         $setup = Invoke-InstallerCompiler $stage $selected $makeNsis -Manifest $manifest -FastPackaging:$FastPackaging -Metrics $PackagingMetrics
         $bundled = [pscustomobject]@{ Identity = $metadata; Setup = $setup }
     }
+    if ($companion) {
+        $baseSetup = Receive-Job -Job $companion -Wait -ErrorAction Stop
+        if ($companion.State -ne 'Completed' -or $baseSetup -isnot [string] -or
+            $baseSetup -ne (Join-Path $stage $layout.FileName)) {
+            throw 'Missing compiler-free installer for the bundle tests.'
+        }
+    }
+    $current = [pscustomobject]@{ Identity = $metadata; Setup = $baseSetup }
     if (!$BundleOnly) {
         $previous = New-IdentityFixture $previousName 'Dev-Cpp'
         $example = New-IdentityFixture $exampleName 'Example-Studio'
@@ -546,5 +558,10 @@ try {
     if ($RunInstaller) { Measure-LifecycleStep 'Total lifecycle' { Test-InstallerLifecycle } }
     else { Write-Host '[OK] Compile-only check completed without running the installer.' }
 } finally {
+    if ($companion) {
+        # The foreground build can fail while NSIS is still reading the stage.
+        $null = Wait-Job -Job $companion
+        Remove-Job -Job $companion
+    }
     Remove-BuildStage $stage $parent
 }
