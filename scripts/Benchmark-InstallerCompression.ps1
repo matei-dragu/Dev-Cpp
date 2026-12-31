@@ -114,6 +114,8 @@ function Measure-Compiler([string]$Stage, [string[]]$Arguments, [string]$OutputP
             catch { if (!$process.HasExited) { throw } }
         }
         $timer.Stop()
+        # Start at observed exit, before collecting process details and disposing it.
+        if ($WinLibsPackaging) { $exitTimer = [Diagnostics.Stopwatch]::StartNew() }
         if ($process.ExitCode -ne 0) {
             throw "NSIS exited with code $($process.ExitCode). $($stdout.Result) $($stderr.Result)"
         }
@@ -124,6 +126,7 @@ function Measure-Compiler([string]$Stage, [string[]]$Arguments, [string]$OutputP
             $measurement.StartedUtc = $process.StartTime.ToUniversalTime()
             $measurement.ExitedUtc = $process.ExitTime.ToUniversalTime()
             $measurement.OutputSizes = $sizes
+            $measurement.ExitTimer = $exitTimer
         }
         [pscustomobject]$measurement
     } finally {
@@ -247,19 +250,28 @@ function Measure-InstallerKit($Prepared, [string]$Reader, $PackagingTrial) {
             $planSeconds = [math]::Round($iteration.Elapsed.TotalSeconds, 3)
             Write-Host "[$i/$Iterations] $($kit.Id) with $label, $files input files."
             $compilation = Measure-Compiler $Stage $plan.Arguments $setup
-            if ($WinLibsPackaging) { $timings = Read-WinLibsPackagingProbe $probe $compilation }
+            if ($WinLibsPackaging) {
+                $exitTimer = $compilation.ExitTimer
+                $markerStart = $exitTimer.Elapsed
+                $timings = Read-WinLibsPackagingProbe $probe $compilation
+                $markerTime = $exitTimer.Elapsed - $markerStart
+            }
             $plan = $null
             $binaryCheck = [Diagnostics.Stopwatch]::StartNew()
             $installer = Get-Item -LiteralPath $setup
             $size = $installer.Length
             if (!$size) { throw "Empty installer $setup." }
+            if ($WinLibsPackaging) { $sizeTime = $binaryCheck.Elapsed }
             Assert-ReleaseBinary $setup $release.Name $release.FileVersion $release.Version
             $binaryCheck.Stop()
             if ($WinLibsPackaging) {
+                $profileStart = $exitTimer.Elapsed
                 $outputProfile = Get-WinLibsOutputProfile $compilation $timings.ScriptEndUtc $installer
+                $profileTime = $exitTimer.Elapsed - $profileStart
             }
             Write-Host "  NSIS finished in $([math]::Round($compilation.Seconds, 3))s. Extracting $size bytes."
 
+            if ($WinLibsPackaging) { $exitTimer.Stop() }
             $extraction = [Diagnostics.Stopwatch]::StartNew()
             & $Reader x -tNsis -y -bso0 "-o$extracted" -- $setup | Out-Host
             $extraction.Stop()
@@ -313,6 +325,8 @@ function Measure-InstallerKit($Prepared, [string]$Reader, $PackagingTrial) {
                 $sample.OtherCompileSeconds = $timings.OtherCompileSeconds
                 $sample.CompilerFiles = $manifest.fileCount
                 $sample += $outputProfile
+                $sample += Get-WinLibsPreExtractionProfile -Total $exitTimer.Elapsed -Markers $markerTime `
+                    -SizeCheck $sizeTime -BinaryCheck $binaryCheck.Elapsed -OutputProfile $profileTime
             }
             [pscustomobject]$sample
         }
@@ -353,6 +367,10 @@ function Write-BenchmarkReports([object[]]$Samples, [switch]$Partial, [object[]]
             $median.DeleteSeconds = Get-Median $rows.DeleteSeconds
             $median.AfterScriptSeconds = Get-Median $rows.AfterScriptSeconds
             $median.OtherCompileSeconds = Get-Median $rows.OtherCompileSeconds
+            foreach ($key in 'MarkerReadSeconds', 'SizeCheckSeconds', 'VersionCheckSeconds',
+                'OutputProfileSeconds', 'OtherPreExtractionSeconds', 'ExitToExtractionSeconds') {
+                $median[$key] = Get-Median $rows.$key
+            }
             # Avoid converting a missed observation to zero or mixing sample counts.
             foreach ($key in 'OutputFirstSeenSeconds', 'OutputGrowthSeconds', 'OutputFinalSizeToExitSeconds',
                 'OutputLastWriteToExitSeconds', 'OutputFirstBytes', 'OutputLastBytes', 'OutputIncreases',

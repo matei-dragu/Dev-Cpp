@@ -240,6 +240,25 @@ function Get-WinLibsOutputProfile($Compilation, [datetime]$ScriptEndUtc, $Instal
     return $metrics
 }
 
+function Get-WinLibsPreExtractionProfile([timespan]$Total, [timespan]$Markers, [timespan]$SizeCheck,
+    [timespan]$BinaryCheck, [timespan]$OutputProfile) {
+    # The existing binary check includes both size and version. Split it before
+    # rounding, and count it only once in the time between compilation and extraction.
+    $version = $BinaryCheck - $SizeCheck
+    $other = $Total - $Markers - $BinaryCheck - $OutputProfile
+    foreach ($duration in $Markers, $SizeCheck, $version, $OutputProfile, $other) {
+        if ($duration.Ticks -lt 0) { throw 'Inconsistent NSIS pre-extraction timings.' }
+    }
+    [ordered]@{
+        MarkerReadSeconds = [math]::Round($Markers.TotalSeconds, 3)
+        SizeCheckSeconds = [math]::Round($SizeCheck.TotalSeconds, 3)
+        VersionCheckSeconds = [math]::Round($version.TotalSeconds, 3)
+        OutputProfileSeconds = [math]::Round($OutputProfile.TotalSeconds, 3)
+        OtherPreExtractionSeconds = [math]::Round($other.TotalSeconds, 3)
+        ExitToExtractionSeconds = [math]::Round($Total.TotalSeconds, 3)
+    }
+}
+
 function Measure-WinLibsSequentialWrite([string]$Stage, [ValidateRange('Positive')][long]$Bytes, [int]$Iteration) {
     # Prepare a nonzero block once, outside the timed loop. Only the new file is
     # deleted on close, including when a write, flush or length check fails.
@@ -295,6 +314,11 @@ function Format-WinLibsPairedDifferences([object[]]$Samples, [int]$Rounds, [stri
         'Verified iteration' = 'IterationSeconds'
     }
     if ($Column -ceq 'Strategy') { $columns['Prepare inputs'] = 'PlanSeconds' }
+    if ($Column -ceq 'BufferMiB') {
+        $columns['Size check'] = 'SizeCheckSeconds'
+        $columns['Version check'] = 'VersionCheckSeconds'
+        $columns['Exit to extraction'] = 'ExitToExtractionSeconds'
+    }
     "| Round | $($columns.Keys -join ' | ') |"
     '| --- |' + (' ---: |' * $columns.Count)
     $keys = $columns.Values
@@ -304,9 +328,11 @@ function Format-WinLibsPairedDifferences([object[]]$Samples, [int]$Rounds, [stri
         $after = $pair | Where-Object $Column -CEQ $Candidate
         $row = [ordered]@{ Round = $round }
         foreach ($key in $keys) {
+            # Keep a null cell even if every round missed growth. An empty
+            # pipeline would drop the entire column during member enumeration.
             $row[$key] = if ($null -ne $after.$key -and $null -ne $before.$key) {
                 [math]::Round($after.$key - $before.$key, 3)
-            }
+            } else { $null }
         }
         [pscustomobject]$row
     }
@@ -428,6 +454,20 @@ function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [
         "Recursive packaging $target the target of compiling in under 15 seconds."
     }
     ''
+    '### From NSIS exit to extraction (seconds)'
+    ''
+    'Total runs from observed compiler exit until the 7-Zip extraction timer starts. Size + version is the existing binary check subtotal.'
+    'Other includes collecting process details, disposing the process and logging. These times are part of the verified iteration, outside compilation.'
+    ''
+    "| Round | $heading | Read markers | Size check | Version check | Size + version | Output analysis | Other | Total |"
+    '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |'
+    foreach ($row in $Samples + $Medians) {
+        $round = if ($row.PSObject.Properties['Iteration']) { $row.Iteration } else { 'Median' }
+        $cells = $row.MarkerReadSeconds, $row.SizeCheckSeconds, $row.VersionCheckSeconds, $row.BinaryCheckSeconds,
+            $row.OutputProfileSeconds, $row.OtherPreExtractionSeconds, $row.ExitToExtractionSeconds
+        "| $round | $($row.$column) | $($cells -join ' | ') |"
+    }
+    ''
     '### NSIS output observations'
     ''
     'NSIS output size is sampled about every 50 ms. First seen is relative to script end. Growth spans the first sighting to the last observed increase.'
@@ -476,4 +516,4 @@ function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [
 }
 
 Export-ModuleMember -Function Get-WinLibsPackagingTrials, Set-WinLibsPackagingProbe, Read-WinLibsPackagingProbe,
-    Get-WinLibsOutputProfile, Measure-WinLibsSequentialWrite, Format-WinLibsPackagingReport
+    Get-WinLibsOutputProfile, Get-WinLibsPreExtractionProfile, Measure-WinLibsSequentialWrite, Format-WinLibsPackagingReport

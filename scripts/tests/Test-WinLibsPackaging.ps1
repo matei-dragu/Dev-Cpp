@@ -13,6 +13,33 @@ function Assert-Rejected([scriptblock]$Action, [string]$Reason) {
     throw "Expected rejection for '$Reason'."
 }
 
+# Size is part of the binary check. The unassigned time must count neither
+# size nor version twice, even when the individual times round upwards.
+$intervals = @{
+    Total = [timespan]::FromMilliseconds(1500)
+    Markers = [timespan]::FromMilliseconds(125)
+    SizeCheck = [timespan]::FromMilliseconds(250)
+    BinaryCheck = [timespan]::FromMilliseconds(1000)
+    OutputProfile = [timespan]::FromMilliseconds(250)
+}
+$profile = Get-WinLibsPreExtractionProfile @intervals
+if ($profile.MarkerReadSeconds -ne 0.125 -or $profile.SizeCheckSeconds -ne 0.25 -or
+    $profile.VersionCheckSeconds -ne 0.75 -or $profile.OutputProfileSeconds -ne 0.25 -or
+    $profile.OtherPreExtractionSeconds -ne 0.125 -or $profile.ExitToExtractionSeconds -ne 1.5) {
+    throw 'Incorrect breakdown between NSIS exit and extraction.'
+}
+$tiny = Get-WinLibsPreExtractionProfile -Total ([timespan]::FromTicks(18000)) -Markers ([timespan]::Zero) `
+    -SizeCheck ([timespan]::FromTicks(6000)) -BinaryCheck ([timespan]::FromTicks(12000)) -OutputProfile ([timespan]::Zero)
+if ($tiny.VersionCheckSeconds -ne 0.001 -or $tiny.OtherPreExtractionSeconds -ne 0.001 -or $tiny.MarkerReadSeconds -ne 0) {
+    throw 'Subtract pre-extraction timings before rounding and keep measured zeros.'
+}
+foreach ($key in 'SizeCheck','OutputProfile') {
+    $invalid = $intervals.Clone()
+    $invalid[$key] = $intervals.Total
+    Assert-Rejected { Get-WinLibsPreExtractionProfile @invalid } 'Inconsistent NSIS pre-extraction timings'
+}
+Write-Host '[OK] NSIS exit to extraction, binary check subtotal, precision and inconsistent timings.'
+
 $plain = 'winlibs-no-fonts'
 $fonts = 'winlibs-fonts'
 $trials = @(Get-WinLibsPackagingTrials 3 $plain,$fonts)
@@ -44,9 +71,10 @@ $samples = @(foreach ($trial in $trials) {
     $withFonts = $trial.Variant -ceq $fonts
     $compile = if ($withFonts) { @(15,13,22)[$i] } else { @(10,14,20)[$i] }
     $file = if ($withFonts) { 4 } else { 3 }
-    [pscustomobject]@{
+    $row = [pscustomobject]@{
         Variant = $trial.Variant; Iteration = $trial.Iteration; Strategy = 'Grouped'; Mode = 'store'
         CompilerFiles = 4; InputBytes = 100 + $file; InstallerBytes = 200 + $file
+        BinaryCheckSeconds = $intervals.BinaryCheck.TotalSeconds
         CompileSeconds = $compile; IterationSeconds = $compile + 3
         FileSeconds = $file; DeleteSeconds = 2; OtherCompileSeconds = 1
         AfterScriptSeconds = $compile - $file - 3
@@ -55,6 +83,7 @@ $samples = @(foreach ($trial in $trials) {
         OutputFirstBytes = 0; OutputLastBytes = 200; OutputIncreases = 1
         GrowthCpuSeconds = 1; GrowthCpuPercent = 50; GrowthMiBPerSecond = 1
     }
+    $row | Add-Member -NotePropertyMembers $profile -PassThru
 })
 $writes = @(foreach ($i in 1..3) {
     [pscustomobject]@{ Iteration = $i; Bytes = 203; WriteSeconds = 1; FlushSeconds = 0
@@ -67,7 +96,7 @@ $summary = & $report
 if ($summary -cnotcontains '| 2 | 1 | 0 | -2 | -2 | 0 | -1 | -1 |' -or
     $summary -cnotcontains '| Median | 1 | 0 | 1 | 1 | 0 | 2 | 2 |' -or
     !($summary -cmatch '^winlibs-fonts missed ') -or !($summary -cmatch '^winlibs-no-fonts met ') -or
-    @($summary -cmatch '^\| Round \| Variant \|').Count -ne 3 -or ($summary -cmatch 'Recursive')) {
+    @($summary -cmatch '^\| Round \| Variant \|').Count -ne 4 -or ($summary -cmatch 'Recursive')) {
     throw 'Incorrect paired differences, column labels or per-variant compile targets.'
 }
 
@@ -132,6 +161,12 @@ $bufferRows = @(foreach ($trial in $buffers) {
     }
     $row.CompileSeconds = $base + $delta
     $row.AfterScriptSeconds = $row.CompileSeconds - 6
+    if ($trial.BufferMiB -eq 4) {
+        $row.SizeCheckSeconds += 0.125
+        $row.VersionCheckSeconds += 0.5
+        $row.BinaryCheckSeconds += 0.625
+        $row.ExitToExtractionSeconds += 0.625
+    }
     $row.IterationSeconds = $base + 3
     if ($trial.BufferMiB -eq 64) { $row.IterationSeconds += 0.1 }
     $row
@@ -140,8 +175,10 @@ $bufferMedians = @($bufferRows[1,5,6,7] | Select-Object * -ExcludeProperty Itera
 $bufferReport = { Format-WinLibsPackagingReport $bufferRows $bufferMedians 3 $writes $writeMedian -CompareBuffers }
 $summary = & $bufferReport
 if (@($summary -cmatch '^### (4|16|64) MiB minus 32 MiB').Count -ne 3 -or
-    $summary -cnotcontains '| Median | 0 | 0 | 2 | 0 | 0 | 2 | 0 |' -or
-    $summary -cnotcontains '| Median | 0 | 0 | -1 | 0 | 0 | -1 | 0.1 |' -or
+    $summary -cnotcontains '| Median | 0 | 0 | 2 | 0 | 0 | 2 | 0 | 0.125 | 0.5 | 0.625 |' -or
+    $summary -cnotcontains '| Median | 0 | 0 | -1 | 0 | 0 | -1 | 0.1 | 0 | 0 | 0 |' -or
+    $summary -cnotcontains '| 1 | 4 | 0.125 | 0.375 | 1.25 | 1.625 | 0.25 | 0.125 | 2.125 |' -or
+    $summary -cnotcontains '| Median | 32 | 0.125 | 0.25 | 0.75 | 1 | 0.25 | 0.125 | 1.5 |' -or
     @($summary -cmatch 'qualifies for confirmation').Count -ne 1 -or
     !($summary -cmatch '^16 MiB qualifies') -or !($summary -cmatch '^4 MiB missed the target') -or
     !($summary -cmatch '^32 MiB met the target') -or !($summary -cmatch 'Peak working set') -or
@@ -154,8 +191,12 @@ if (!($smoke -match 'single round is a smoke test') -or ($smoke -match 'the targ
 }
 Assert-Rejected { Format-WinLibsPackagingReport $bufferRows[0..10] $bufferMedians 3 $writes $writeMedian -CompareBuffers } 'Incomplete'
 $bufferRows[3].OutputGrowthSeconds = $null
-if ((& $bufferReport) -cnotcontains '| Median | 0 | 0 | -0.5 | — | 0 | -0.5 | 0 |') {
+if ((& $bufferReport) -cnotcontains '| Median | 0 | 0 | -0.5 | — | 0 | -0.5 | 0 | 0 | 0 | 0 |') {
     throw 'A missed growth observation must leave the paired compilation times available.'
+}
+foreach ($row in $bufferRows + $bufferMedians) { $row.OutputGrowthSeconds = $null }
+if ((& $bufferReport) -cnotcontains '| Median | 0 | 0 | 2 | — | 0 | 2 | 0 | 0.125 | 0.5 | 0.625 |') {
+    throw 'Missing growth in all rounds must preserve the measured exit-to-extraction differences.'
 }
 $bufferRows[3].IterationSeconds = $null
 if ((& $bufferReport) -cmatch 'qualifies for confirmation') {
@@ -191,7 +232,7 @@ $pair[1].Strategy = 'Recursive'
 $pair[1].InputBytes = $pair[0].InputBytes
 $normal = Format-WinLibsPackagingReport $pair ($pair | Select-Object * -ExcludeProperty Iteration) 1 $writes[0] $writeMedian
 if (!($normal -match 'Recursive packaging increased median compilation time by 5 s') -or
-    @($normal -cmatch '^\| Round \| Strategy \|').Count -ne 3 -or ($normal -match 'Paired differences')) {
+    @($normal -cmatch '^\| Round \| Strategy \|').Count -ne 4 -or ($normal -match 'Paired differences')) {
     throw 'The default packaging comparison must still compare both strategies.'
 }
 Write-Host '[OK] WinLibs strategy and font comparisons, paired medians, missing observations and write sizes.'
