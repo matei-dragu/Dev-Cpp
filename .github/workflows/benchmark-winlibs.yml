@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       rounds:
-        description: Paired rounds per runner
+        description: Rounds per runner
         type: choice
         options: ['1', '3']
         default: '3'
@@ -17,20 +17,24 @@ on:
         description: Compare the uninstall macro and a direct include on one runner without fonts
         type: boolean
         default: false
+      compare_buffers:
+        description: Compare 4, 16, 32 and 64 MiB NSIS output buffers on one runner without fonts
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   benchmark:
-    name: NSIS (${{ inputs.compare_uninstall && 'uninstall include' || inputs.compare_fonts && 'paired fonts' || matrix.variant }})
+    name: NSIS (${{ inputs.compare_buffers && 'output buffers' || inputs.compare_uninstall && 'uninstall include' || inputs.compare_fonts && 'paired fonts' || matrix.variant }})
     runs-on: windows-2022
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         # Each opt-in comparison needs just one runner and one compiler stage.
-        variant: ${{ fromJSON((inputs.compare_fonts || inputs.compare_uninstall) && '["winlibs-no-fonts"]' || '["winlibs-no-fonts","winlibs-fonts"]') }}
+        variant: ${{ fromJSON((inputs.compare_fonts || inputs.compare_uninstall || inputs.compare_buffers) && '["winlibs-no-fonts"]' || '["winlibs-no-fonts","winlibs-fonts"]') }}
     defaults:
       run:
         shell: pwsh
@@ -54,8 +58,8 @@ jobs:
             Templates
 
       - name: Reject conflicting comparisons
-        if: inputs.compare_fonts && inputs.compare_uninstall
-        run: throw 'Choose either the font comparison or the uninstall comparison.'
+        if: (inputs.compare_fonts && inputs.compare_uninstall) || (inputs.compare_buffers && (inputs.compare_fonts || inputs.compare_uninstall))
+        run: throw 'Choose only one comparison (fonts, uninstall or buffers).'
 
       - name: Restore NSIS and YAML parser downloads
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -86,8 +90,10 @@ jobs:
         env:
           COMPARE_FONTS: ${{ inputs.compare_fonts }}
           COMPARE_UNINSTALL: ${{ inputs.compare_uninstall }}
+          COMPARE_BUFFERS: ${{ inputs.compare_buffers }}
         run: |
           $variants = @($env:VARIANT)
           if ($env:COMPARE_FONTS -eq 'true') { $variants += 'winlibs-fonts' }
           $uninstall = $env:COMPARE_UNINSTALL -eq 'true'
-          ./scripts/Benchmark-InstallerCompression.ps1 -WinLibsPackaging -Variant $variants -Iterations $env:ROUNDS -CompareUninstall:$uninstall
+          $buffers = $env:COMPARE_BUFFERS -eq 'true'
+          ./scripts/Benchmark-InstallerCompression.ps1 -WinLibsPackaging -Variant $variants -Iterations $env:ROUNDS -CompareUninstall:$uninstall -CompareBuffers:$buffers

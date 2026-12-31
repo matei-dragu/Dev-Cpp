@@ -241,18 +241,20 @@ Write-Host "[OK] $($standard.Count) bundle jobs by default and $($split.Count) f
 
 $profiling = Read-DistributionYaml -Path "$PSScriptRoot/../.github/workflows/benchmark-winlibs.yml" -Offline
 $probe = $profiling.jobs.benchmark
-foreach ($option in 'compare_fonts','compare_uninstall') {
+foreach ($option in 'compare_fonts','compare_uninstall','compare_buffers') {
     $setting = $profiling.on.workflow_dispatch.inputs[$option]
     if ($setting.type -cne 'boolean' -or $setting.default -isnot [bool] -or $setting.default) {
         throw "Benchmark option $option must be disabled by default."
     }
 }
-$variantMatrix = '${{ fromJSON((inputs.compare_fonts || inputs.compare_uninstall) && ''["winlibs-no-fonts"]'' || ''["winlibs-no-fonts","winlibs-fonts"]'') }}'
+$variantMatrix = '${{ fromJSON((inputs.compare_fonts || inputs.compare_uninstall || inputs.compare_buffers) && ''["winlibs-no-fonts"]'' || ''["winlibs-no-fonts","winlibs-fonts"]'') }}'
+$conflicts = '(inputs.compare_fonts && inputs.compare_uninstall) || (inputs.compare_buffers && (inputs.compare_fonts || inputs.compare_uninstall))'
 $benchmarkStep = @'
 $variants = @($env:VARIANT)
 if ($env:COMPARE_FONTS -eq 'true') { $variants += 'winlibs-fonts' }
 $uninstall = $env:COMPARE_UNINSTALL -eq 'true'
-./scripts/Benchmark-InstallerCompression.ps1 -WinLibsPackaging -Variant $variants -Iterations $env:ROUNDS -CompareUninstall:$uninstall
+$buffers = $env:COMPARE_BUFFERS -eq 'true'
+./scripts/Benchmark-InstallerCompression.ps1 -WinLibsPackaging -Variant $variants -Iterations $env:ROUNDS -CompareUninstall:$uninstall -CompareBuffers:$buffers
 '@
 if ($profiling.on.Count -ne 1 -or !$profiling.on.Contains('workflow_dispatch') -or
     $profiling.permissions.Count -ne 1 -or $profiling.permissions.contents -cne 'read' -or
@@ -260,7 +262,7 @@ if ($profiling.on.Count -ne 1 -or !$profiling.on.Contains('workflow_dispatch') -
     $probe.steps[0].uses -cne $checkout.uses -or $probe.steps[0].with.'persist-credentials' -ne $false -or
     (Compare-Object $inputs ($probe.steps[0].with.'sparse-checkout'.Trim() -split '\r?\n') -CaseSensitive) -or
     $probe.strategy.matrix.variant -cne $variantMatrix -or $probe.strategy.matrix.Count -ne 1 -or
-    $probe.steps[1].if -cne 'inputs.compare_fonts && inputs.compare_uninstall' -or
+    $probe.steps[1].if -cne $conflicts -or
     !$probe.steps[1].run.StartsWith('throw ') -or
     $release.Installers['winlibs-fonts'].StageId -cne 'winlibs-no-fonts' -or
     (Compare-Object @('1','3') $profiling.on.workflow_dispatch.inputs.rounds.options) -or
@@ -268,6 +270,7 @@ if ($profiling.on.Count -ne 1 -or !$profiling.on.Contains('workflow_dispatch') -
     !$probe.steps[-2].run.Contains('./scripts/Stage-Toolchains.ps1 -Variant $env:VARIANT') -or
     $probe.steps[-1].env.COMPARE_FONTS -cne '${{ inputs.compare_fonts }}' -or
     $probe.steps[-1].env.COMPARE_UNINSTALL -cne '${{ inputs.compare_uninstall }}' -or
+    $probe.steps[-1].env.COMPARE_BUFFERS -cne '${{ inputs.compare_buffers }}' -or
     ($probe.steps[-1].run.Trim() -replace '\r') -cne ($benchmarkStep -replace '\r')) {
     throw 'The standalone NSIS benchmark must be manual, read-only and cover both WinLibs kits.'
 }
