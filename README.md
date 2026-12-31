@@ -610,7 +610,7 @@ Under **Actions → Benchmark WinLibs packaging → Run workflow**, choose one
 round for a smoke test or three rounds for a comparison. The manual workflow
 uses uncompressed PR packaging and stops if the verified inputs exceed the
 NSIS size budget. Choose at most one comparison (fonts, uninstall commands,
-output buffers or version readers). Ordinary PRs, pushes and release builds
+output buffers, version readers or repeated reads). Ordinary PRs, pushes and release builds
 keep their existing settings.
 
 By default, each font variant runs on a separate Windows runner. Each round
@@ -703,6 +703,28 @@ and call overhead. Paired differences are **Direct minus PowerShell** within
 each round. Compare the median difference in **Version check** with **Exit
 to extraction** and **Verified iteration** to see whether any savings carry
 through the full build. A slow read alone cannot identify the cause of a wait.
+
+To see whether the delay is concentrated in the first read, select **Compare
+first and repeated version reads on the same file for each reader**. Leave the
+other comparison options off.
+
+```powershell
+gh workflow run benchmark-winlibs.yml --repo matei-dragu/Dev-Cpp --ref master -f rounds=3 -f repeat_version_reads=true
+```
+
+This uses the same alternating schedule and 32 MiB buffer. Each reader checks
+its own fresh file three times in succession before extraction. Three rounds
+give six builds and 18 full metadata checks. Any mismatch stops the trial.
+
+**Same-file version reads** reports the read times alone. Each difference
+subtracts the first read of that file from the second or third read. A negative
+median means the repeat was typically faster. The first read is the benchmark's
+first version lookup on that output. The timings cannot establish cache state
+or explain why a read was slow.
+
+**Version check** still covers only the first validation. **Repeat checks**
+measures the two extra validations together, including lookups and comparisons.
+The exit-to-extraction and verified iteration totals include this extra work.
 
 Each trial instruments a disposable copy of the NSIS script and its generated
 include. All comparisons retain the explicit uninstall list, repair index

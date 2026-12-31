@@ -4,8 +4,9 @@ Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 
 function Get-WinLibsPackagingTrials([ValidateSet(1, 3)][int]$Rounds, [string[]]$Variant = @('winlibs-no-fonts'),
-    [switch]$CompareUninstall, [switch]$CompareBuffers, [switch]$CompareVersionReaders) {
-    if ($CompareVersionReaders) {
+    [switch]$CompareUninstall, [switch]$CompareBuffers, [switch]$CompareVersionReaders, [switch]$RepeatVersionReads) {
+    if ($CompareVersionReaders -and $RepeatVersionReads) { throw 'Choose either single or repeated version reads.' }
+    if ($CompareVersionReaders -or $RepeatVersionReads) {
         if ($CompareUninstall -or $CompareBuffers -or $Variant.Count -ne 1 -or $Variant[0] -cne 'winlibs-no-fonts') {
             throw 'The version reader comparison requires only winlibs-no-fonts and cannot be combined with other comparisons.'
         }
@@ -261,12 +262,12 @@ function Get-WinLibsOutputProfile($Compilation, [datetime]$ScriptEndUtc, $Instal
 }
 
 function Get-WinLibsPreExtractionProfile([timespan]$Total, [timespan]$Markers, [timespan]$SizeCheck,
-    [timespan]$BinaryCheck, [timespan]$OutputProfile) {
+    [timespan]$BinaryCheck, [timespan]$OutputProfile, [timespan]$RepeatChecks = [timespan]::Zero) {
     # The existing binary check includes both size and version. Split it before
     # rounding, and count it only once in the time between compilation and extraction.
     $version = $BinaryCheck - $SizeCheck
-    $other = $Total - $Markers - $BinaryCheck - $OutputProfile
-    foreach ($duration in $Markers, $SizeCheck, $version, $OutputProfile, $other) {
+    $other = $Total - $Markers - $BinaryCheck - $RepeatChecks - $OutputProfile
+    foreach ($duration in $Markers, $SizeCheck, $version, $RepeatChecks, $OutputProfile, $other) {
         if ($duration.Ticks -lt 0) { throw 'Inconsistent NSIS pre-extraction timings.' }
     }
     [ordered]@{
@@ -400,18 +401,19 @@ function Format-WinLibsPairedDifferences([object[]]$Samples, [int]$Rounds, [stri
 
 function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [int]$Rounds,
     [object[]]$Writes, $WriteMedian, [switch]$CompareFonts, [switch]$CompareUninstall, [switch]$CompareBuffers,
-    [switch]$CompareVersionReaders) {
+    [switch]$CompareVersionReaders, [switch]$RepeatVersionReads) {
+    $profileReaders = $CompareVersionReaders -or $RepeatVersionReads
     $perRound = if ($CompareBuffers) { 4 } else { 2 }
     if ($Samples.Count -ne $perRound * $Rounds -or $Medians.Count -ne $perRound -or $Writes.Count -ne $Rounds) {
         throw 'Incomplete packaging comparison.'
     }
     $variants = if ($CompareFonts) { 'winlibs-no-fonts', 'winlibs-fonts' } else { $Samples[0].Variant }
     $expected = @(Get-WinLibsPackagingTrials $Rounds $variants -CompareUninstall:$CompareUninstall -CompareBuffers:$CompareBuffers `
-        -CompareVersionReaders:$CompareVersionReaders)
+        -CompareVersionReaders:$CompareVersionReaders -RepeatVersionReads:$RepeatVersionReads)
     if ($CompareBuffers -and (Compare-Object @(4,16,32,64) $Medians.BufferMiB)) {
         throw 'Expected one median per NSIS buffer size.'
     }
-    if ($CompareVersionReaders -and (Compare-Object @('PowerShell','Direct') $Medians.VersionReader -CaseSensitive)) {
+    if ($profileReaders -and (Compare-Object @('PowerShell','Direct') $Medians.VersionReader -CaseSensitive)) {
         throw 'Expected one median per version reader.'
     }
     $inputBytes = @{}
@@ -427,12 +429,21 @@ function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [
             $row.InstallerBytes -ne $Samples[0].InstallerBytes)) {
             throw 'Mismatched NSIS buffer order or installer size.'
         }
-        if ($CompareVersionReaders -and ($row.VersionReader -cne $expected[$i].VersionReader -or
+        if ($profileReaders -and ($row.VersionReader -cne $expected[$i].VersionReader -or
             $row.BufferMiB -ne 32 -or $row.InstallerBytes -ne $Samples[0].InstallerBytes)) {
             throw 'Mismatched version reader order, buffer or installer size.'
         }
+        if ($RepeatVersionReads) {
+            foreach ($key in 'VersionReadSeconds','SecondReadSeconds','ThirdReadSeconds','RepeatChecksSeconds') {
+                if ($null -eq $row.$key -or $row.$key -lt 0) { throw "Invalid repeated read timing: $key." }
+            }
+            if ($row.SecondMinusFirstSeconds -ne [math]::Round($row.SecondReadSeconds - $row.VersionReadSeconds, 6) -or
+                $row.ThirdMinusFirstSeconds -ne [math]::Round($row.ThirdReadSeconds - $row.VersionReadSeconds, 6)) {
+                throw 'Mismatched same-file read differences.'
+            }
+        }
         if (($CompareBuffers -and $row.BufferMiB -eq 32) -or
-            ($CompareVersionReaders -and $row.VersionReader -ceq 'PowerShell') -or
+            ($profileReaders -and $row.VersionReader -ceq 'PowerShell') -or
             ($row.Strategy -ceq 'Grouped' -and $row.Variant -ceq $expected[0].Variant)) {
             $reference = $Writes[$row.Iteration - 1]
             if ($reference.Iteration -ne $row.Iteration -or $reference.Bytes -ne $row.InstallerBytes) {
@@ -440,11 +451,15 @@ function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [
             }
         }
     }
-    if ($CompareVersionReaders) {
+    if ($profileReaders) {
         $column = 'VersionReader'
         '## WinLibs packaging — executable version readers'
         ''
         "Each reader checks one fresh DirectInclude build per round with a 32 MiB buffer and the same $($Samples[0].CompilerFiles) uncompressed compiler files without fonts."
+        if ($RepeatVersionReads) {
+            'Each reader validates its file three times before extraction. Lookup, Read, Compare and Version check describe the first validation only.'
+            'Exit to extraction and Verified iteration include both extra checks. Compilation time excludes all three checks.'
+        }
     } elseif ($CompareBuffers) {
         $column = 'BufferMiB'
         '## WinLibs packaging — NSIS output buffers'
@@ -468,7 +483,7 @@ function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [
     'File and Delete estimate command processing time. After script runs from the last script marker to compiler exit, including output generation and shutdown. Other is the remaining compile time.'
     'Each column has its own median, so the median intervals may not add up to the median compile time.'
     ''
-    $heading = if ($CompareBuffers) { 'Buffer (MiB)' } elseif ($CompareVersionReaders) { 'Reader' } else { $column }
+    $heading = if ($CompareBuffers) { 'Buffer (MiB)' } elseif ($profileReaders) { 'Reader' } else { $column }
     "| Round | $heading | File (s) | Delete (s) | After script (s) | Other (s) | Compile (s) | Verified iteration (s) | Installer bytes |"
     '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |'
     foreach ($row in $Samples + $Medians) {
@@ -476,7 +491,7 @@ function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [
         "| $round | $($row.$column) | $($row.FileSeconds) | $($row.DeleteSeconds) | $($row.AfterScriptSeconds) | $($row.OtherCompileSeconds) | $($row.CompileSeconds) | $($row.IterationSeconds) | $($row.InstallerBytes) |"
     }
     ''
-    if ($CompareVersionReaders) {
+    if ($profileReaders) {
         '### Executable version validation (seconds)'
         ''
         'PowerShell repeats Get-Item and reads VersionInfo. Direct reuses the size check path and calls FileVersionInfo.GetVersionInfo, so its additional lookup time is zero.'
@@ -492,6 +507,23 @@ function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [
             "| $round | $($row.VersionReader) | $($cells -join ' | ') |"
         }
         ''
+        if ($RepeatVersionReads) {
+            '### Same-file version reads (seconds)'
+            ''
+            'Read times exclude lookup and comparison. Negative differences mean faster repeats. Each median difference uses pairs from the same file.'
+            ''
+            '| Round | Reader | First read | Second read | Third read | Second minus first | Third minus first |'
+            '| --- | --- | ---: | ---: | ---: | ---: | ---: |'
+            foreach ($row in $Samples + $Medians) {
+                $round = if ($row.PSObject.Properties['Iteration']) { $row.Iteration } else { 'Median' }
+                $cells = foreach ($value in $row.VersionReadSeconds, $row.SecondReadSeconds, $row.ThirdReadSeconds,
+                    $row.SecondMinusFirstSeconds, $row.ThirdMinusFirstSeconds) {
+                    Format-WinLibsSeconds $value
+                }
+                "| $round | $($row.VersionReader) | $($cells -join ' | ') |"
+            }
+            ''
+        }
     }
     if ($CompareBuffers) {
         'Each difference compares against 32 MiB in the same round. Negative values mean less time. The median uses the paired differences.'
@@ -501,7 +533,7 @@ function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [
             Format-WinLibsPairedDifferences $Samples $Rounds $column 32 $candidate
             ''
         }
-    } elseif ($CompareFonts -or $CompareUninstall -or $CompareVersionReaders) {
+    } elseif ($CompareFonts -or $CompareUninstall -or $profileReaders) {
         Format-WinLibsPairedDifferences $Samples $Rounds $column $expected[0].$column $expected[1].$column
         ''
     } else {
@@ -513,7 +545,7 @@ function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [
         else { 'Median compilation time was the same for both strategies.' }
     }
     if ($Rounds -eq 1) { 'This single round is a smoke test.' }
-    elseif ($CompareFonts -or $CompareUninstall -or $CompareBuffers -or $CompareVersionReaders) {
+    elseif ($CompareFonts -or $CompareUninstall -or $CompareBuffers -or $profileReaders) {
         foreach ($row in $Medians) {
             $target = if ($row.CompileSeconds -lt 15) { 'met' } else { 'missed' }
             $label = if ($CompareBuffers) { "$($row.BufferMiB) MiB" } else { $row.$column }
@@ -529,12 +561,20 @@ function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [
     'Total runs from observed compiler exit until the 7-Zip extraction timer starts. Size + version is the existing binary check subtotal.'
     'Other includes collecting process details, disposing the process and logging. These times are part of the verified iteration, outside compilation.'
     ''
-    "| Round | $heading | Read markers | Size check | Version check | Size + version | Output analysis | Other | Total |"
-    '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |'
+    $metrics = 'Read markers', 'Size check', 'Version check', 'Size + version'
+    if ($RepeatVersionReads) {
+        $metrics += 'Repeat checks'
+        'The Repeat checks column covers both extra validations, including lookups, comparisons and call overhead.'
+        ''
+    }
+    $metrics += 'Output analysis', 'Other', 'Total'
+    "| Round | $heading | $($metrics -join ' | ') |"
+    '| --- | --- |' + (' ---: |' * $metrics.Count)
     foreach ($row in $Samples + $Medians) {
         $round = if ($row.PSObject.Properties['Iteration']) { $row.Iteration } else { 'Median' }
-        $cells = $row.MarkerReadSeconds, $row.SizeCheckSeconds, $row.VersionCheckSeconds, $row.BinaryCheckSeconds,
-            $row.OutputProfileSeconds, $row.OtherPreExtractionSeconds, $row.ExitToExtractionSeconds
+        $cells = $row.MarkerReadSeconds, $row.SizeCheckSeconds, $row.VersionCheckSeconds, $row.BinaryCheckSeconds
+        if ($RepeatVersionReads) { $cells += Format-WinLibsSeconds $row.RepeatChecksSeconds }
+        $cells += $row.OutputProfileSeconds, $row.OtherPreExtractionSeconds, $row.ExitToExtractionSeconds
         "| $round | $($row.$column) | $($cells -join ' | ') |"
     }
     ''
@@ -573,7 +613,7 @@ function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [
     '### Sequential write reference'
     ''
     $referenceKit = if ($CompareBuffers) { '32 MiB baseline installer' }
-                    elseif ($CompareVersionReaders) { 'PowerShell reader installer' }
+                    elseif ($profileReaders) { 'PowerShell reader installer' }
                     elseif ($CompareFonts) { 'Grouped installer without fonts' }
                     else { 'Grouped installer' }
     "One file per round, sized to the $referenceKit, written on the same runner after all builds. Flushed throughput includes the extra OS flush."

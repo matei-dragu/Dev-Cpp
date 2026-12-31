@@ -27,6 +27,9 @@ FileBufSize settings at the end of the script using DirectInclude.
 .PARAMETER CompareVersionReaders
 Compare PowerShell VersionInfo and direct .NET metadata reads on separate
 winlibs-no-fonts builds with the same 32 MiB NSIS output buffer.
+.PARAMETER RepeatVersionReads
+Use the same alternating reader schedule, validating each fresh output three
+times with its assigned reader before extraction. Select only one comparison.
 #>
 [CmdletBinding(DefaultParameterSetName = 'Policy')]
 param(
@@ -37,12 +40,14 @@ param(
     [Parameter(ParameterSetName = 'WinLibs', Mandatory)][switch]$WinLibsPackaging,
     [Parameter(ParameterSetName = 'WinLibs')][switch]$CompareUninstall,
     [Parameter(ParameterSetName = 'WinLibs')][switch]$CompareBuffers,
-    [Parameter(ParameterSetName = 'WinLibs')][switch]$CompareVersionReaders
+    [Parameter(ParameterSetName = 'WinLibs')][switch]$CompareVersionReaders,
+    [Parameter(ParameterSetName = 'WinLibs')][switch]$RepeatVersionReads
 )
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
-if (($CompareUninstall -or $CompareBuffers -or $CompareVersionReaders) -and !$WinLibsPackaging) {
+$profileReaders = $CompareVersionReaders -or $RepeatVersionReads
+if (($CompareUninstall -or $CompareBuffers -or $profileReaders) -and !$WinLibsPackaging) {
     throw 'WinLibs comparisons require -WinLibsPackaging.'
 }
 if ($WinLibsPackaging) {
@@ -52,7 +57,7 @@ if ($WinLibsPackaging) {
     }
     Import-Module "$PSScriptRoot/WinLibsPackaging.psm1" -Scope Local
     $packagingTrials = @(Get-WinLibsPackagingTrials $Iterations $Variant -CompareUninstall:$CompareUninstall `
-        -CompareBuffers:$CompareBuffers -CompareVersionReaders:$CompareVersionReaders)
+        -CompareBuffers:$CompareBuffers -CompareVersionReaders:$CompareVersionReaders -RepeatVersionReads:$RepeatVersionReads)
     $FastPackaging = $true
 }
 if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw 'Use 64-bit PowerShell 7 on Windows.' }
@@ -252,8 +257,9 @@ function Measure-InstallerKit($Prepared, [string]$Reader, $PackagingTrial) {
                 $probe = Set-WinLibsPackagingProbe $Stage $manifest $trial $plan.Arguments[-1]
                 $plan.Arguments[-1] = "$probe.nsi"
                 $label = "$mode / $($trial.Strategy)"
-                if ($CompareBuffers -or $CompareVersionReaders) { $label += " / $($trial.BufferMiB) MiB" }
-                if ($CompareVersionReaders) { $label += " / $($trial.VersionReader)" }
+                if ($CompareBuffers -or $profileReaders) { $label += " / $($trial.BufferMiB) MiB" }
+                if ($profileReaders) { $label += " / $($trial.VersionReader)" }
+                if ($RepeatVersionReads) { $label += ' / three reads' }
             }
             $planSeconds = [math]::Round($iteration.Elapsed.TotalSeconds, 3)
             Write-Host "[$i/$Iterations] $($kit.Id) with $label, $files input files."
@@ -270,13 +276,21 @@ function Measure-InstallerKit($Prepared, [string]$Reader, $PackagingTrial) {
             $size = $installer.Length
             if (!$size) { throw "Empty installer $setup." }
             if ($WinLibsPackaging) { $sizeTime = $binaryCheck.Elapsed }
-            if ($CompareVersionReaders) {
+            if ($profileReaders) {
                 $versionProfile = Measure-ReleaseBinaryVersion $installer $release -Reader $trial.VersionReader
             } else {
                 Assert-ReleaseBinary $setup $release.Name $release.FileVersion $release.Version
             }
             $binaryCheck.Stop()
             if ($WinLibsPackaging) {
+                # Keep the original size and version timers comparable to single-read trials.
+                $repeatTime = [timespan]::Zero
+                if ($RepeatVersionReads) {
+                    $repeatStart = $exitTimer.Elapsed
+                    $second = Measure-ReleaseBinaryVersion $installer $release -Reader $trial.VersionReader
+                    $third = Measure-ReleaseBinaryVersion $installer $release -Reader $trial.VersionReader
+                    $repeatTime = $exitTimer.Elapsed - $repeatStart
+                }
                 $profileStart = $exitTimer.Elapsed
                 $outputProfile = Get-WinLibsOutputProfile $compilation $timings.ScriptEndUtc $installer
                 $profileTime = $exitTimer.Elapsed - $profileStart
@@ -330,10 +344,18 @@ function Measure-InstallerKit($Prepared, [string]$Reader, $PackagingTrial) {
             }
             if ($WinLibsPackaging) {
                 $sample.Strategy = $trial.Strategy
-                if ($CompareBuffers -or $CompareVersionReaders) { $sample.BufferMiB = $trial.BufferMiB }
-                if ($CompareVersionReaders) {
+                if ($CompareBuffers -or $profileReaders) { $sample.BufferMiB = $trial.BufferMiB }
+                if ($profileReaders) {
                     $sample.VersionReader = $trial.VersionReader
                     $sample += $versionProfile
+                }
+                if ($RepeatVersionReads) {
+                    # Pair each repeat with the first read of this file before taking medians.
+                    $sample.SecondReadSeconds = $second.VersionReadSeconds
+                    $sample.ThirdReadSeconds = $third.VersionReadSeconds
+                    $sample.SecondMinusFirstSeconds = [math]::Round($sample.SecondReadSeconds - $sample.VersionReadSeconds, 6)
+                    $sample.ThirdMinusFirstSeconds = [math]::Round($sample.ThirdReadSeconds - $sample.VersionReadSeconds, 6)
+                    $sample.RepeatChecksSeconds = [math]::Round($repeatTime.TotalSeconds, 6)
                 }
                 $sample.FileSeconds = $timings.FileSeconds
                 $sample.DeleteSeconds = $timings.DeleteSeconds
@@ -342,7 +364,7 @@ function Measure-InstallerKit($Prepared, [string]$Reader, $PackagingTrial) {
                 $sample.CompilerFiles = $manifest.fileCount
                 $sample += $outputProfile
                 $sample += Get-WinLibsPreExtractionProfile -Total $exitTimer.Elapsed -Markers $markerTime `
-                    -SizeCheck $sizeTime -BinaryCheck $binaryCheck.Elapsed -OutputProfile $profileTime
+                    -SizeCheck $sizeTime -BinaryCheck $binaryCheck.Elapsed -OutputProfile $profileTime -RepeatChecks $repeatTime
             }
             [pscustomobject]$sample
         }
@@ -360,7 +382,7 @@ function Write-BenchmarkReports([object[]]$Samples, [switch]$Partial, [object[]]
     $keys = 'Variant', 'Mode'
     if ($WinLibsPackaging) { $keys += 'Strategy' }
     if ($CompareBuffers) { $keys += 'BufferMiB' }
-    if ($CompareVersionReaders) { $keys += 'VersionReader' }
+    if ($profileReaders) { $keys += 'VersionReader' }
     $medians = @(foreach ($group in $Samples | Group-Object -Property $keys) {
         $rows = $group.Group
         $median = [ordered]@{
@@ -379,11 +401,18 @@ function Write-BenchmarkReports([object[]]$Samples, [switch]$Partial, [object[]]
         }
         if ($WinLibsPackaging) {
             $median.Strategy = $rows[0].Strategy
-            if ($CompareBuffers -or $CompareVersionReaders) { $median.BufferMiB = $rows[0].BufferMiB }
-            if ($CompareVersionReaders) {
+            if ($CompareBuffers -or $profileReaders) { $median.BufferMiB = $rows[0].BufferMiB }
+            if ($profileReaders) {
                 $median.VersionReader = $rows[0].VersionReader
-                foreach ($key in 'VersionLookupSeconds', 'VersionReadSeconds', 'VersionCompareSeconds') {
-                    $median[$key] = Get-Median $rows.$key
+                $versionKeys = 'VersionLookupSeconds', 'VersionReadSeconds', 'VersionCompareSeconds'
+                if ($RepeatVersionReads) {
+                    $versionKeys += 'SecondReadSeconds', 'ThirdReadSeconds', 'SecondMinusFirstSeconds',
+                        'ThirdMinusFirstSeconds', 'RepeatChecksSeconds'
+                }
+                foreach ($key in $versionKeys) {
+                    $values = @($rows.$key)
+                    if ($values.Count -ne $rows.Count -or $values -contains $null) { throw "Missing version timing: $key." }
+                    $median[$key] = Get-Median $values
                 }
             }
             $median.FileSeconds = Get-Median $rows.FileSeconds
@@ -440,7 +469,7 @@ function Write-BenchmarkReports([object[]]$Samples, [switch]$Partial, [object[]]
         }
         Format-WinLibsPackagingReport $Samples $medians $Iterations $Writes $report.SequentialWriteMedian `
             -CompareFonts:($Variant.Count -eq 2) -CompareUninstall:$CompareUninstall -CompareBuffers:$CompareBuffers `
-            -CompareVersionReaders:$CompareVersionReaders
+            -CompareVersionReaders:$CompareVersionReaders -RepeatVersionReads:$RepeatVersionReads
     } else {
         '# NSIS installer benchmark'
         ''
@@ -547,7 +576,7 @@ try {
         $baseline = $kits[$Variant[0]]
         $writes = @(foreach ($sample in $samples) {
             if (($CompareBuffers -and $sample.BufferMiB -eq 32) -or
-                ($CompareVersionReaders -and $sample.VersionReader -ceq 'PowerShell') -or
+                ($profileReaders -and $sample.VersionReader -ceq 'PowerShell') -or
                 ($sample.Strategy -eq 'Grouped' -and $sample.Variant -ceq $Variant[0])) {
                 Write-Host "Sequential write for round $($sample.Iteration) ($($sample.InstallerBytes) bytes)."
                 Measure-WinLibsSequentialWrite $baseline.Stage $sample.InstallerBytes $sample.Iteration
