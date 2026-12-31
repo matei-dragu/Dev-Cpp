@@ -29,6 +29,14 @@ if ($profile.MarkerReadSeconds -ne 0.125 -or $profile.SizeCheckSeconds -ne 0.25 
     $profile.OtherPreExtractionSeconds -ne 0.125 -or $profile.ExitToExtractionSeconds -ne 1.5) {
     throw 'Incorrect breakdown between NSIS exit and extraction.'
 }
+$withRepeats = Get-WinLibsPreExtractionProfile @intervals -RepeatChecks ([timespan]::FromMilliseconds(100))
+if ($withRepeats.VersionCheckSeconds -ne 0.75 -or $withRepeats.OtherPreExtractionSeconds -ne 0.025 -or
+    $withRepeats.ExitToExtractionSeconds -ne 1.5) {
+    throw 'The extra validations must count only toward repeat checks and total wall time.'
+}
+foreach ($ms in -1,126) {
+    Assert-Rejected { Get-WinLibsPreExtractionProfile @intervals -RepeatChecks ([timespan]::FromMilliseconds($ms)) } 'Inconsistent NSIS'
+}
 $tiny = Get-WinLibsPreExtractionProfile -Total ([timespan]::FromTicks(18000)) -Markers ([timespan]::Zero) `
     -SizeCheck ([timespan]::FromTicks(6000)) -BinaryCheck ([timespan]::FromTicks(12000)) -OutputProfile ([timespan]::Zero)
 if ($tiny.VersionCheckSeconds -ne 0.001 -or $tiny.OtherPreExtractionSeconds -ne 0.001 -or $tiny.MarkerReadSeconds -ne 0) {
@@ -204,6 +212,55 @@ foreach ($field in 'InstallerBytes','BufferMiB','VersionReader') {
     $readerRows[1].$field = $saved
 }
 Write-Host '[OK] Version assertions, reader order, fixed inputs, paired medians and sub-millisecond timings.'
+
+if ($summary -match 'Same-file version reads|Repeat checks') { throw 'Single reads must keep the original report.' }
+$repeated = @(Get-WinLibsPackagingTrials 3 $plain -RepeatVersionReads)
+if (($repeated | ConvertTo-Json) -cne ($readers | ConvertTo-Json)) {
+    throw 'Repeating validation must preserve the original reader schedule and build count.'
+}
+Assert-Rejected { Get-WinLibsPackagingTrials 1 -RepeatVersionReads -CompareVersionReaders } 'either single or repeated'
+Assert-Rejected { Get-WinLibsPackagingTrials 1 -RepeatVersionReads -CompareBuffers } 'cannot be combined'
+Assert-Rejected { Get-WinLibsPackagingTrials 1 -RepeatVersionReads -CompareUninstall } 'cannot be combined'
+Assert-Rejected { Get-WinLibsPackagingTrials 1 $plain,$fonts -RepeatVersionReads } 'requires only winlibs-no-fonts'
+
+# A measured zero, a sub-millisecond repeat and a slower repeat all carry information.
+$repeatRows = @(foreach ($sample in $readerRows) {
+    $row = $sample.PSObject.Copy()
+    $second = @(0.000012,0,0.000003)[$row.Iteration - 1]
+    $row | Add-Member SecondReadSeconds $second
+    $row | Add-Member ThirdReadSeconds ($row.VersionReadSeconds + 0.000004)
+    $row | Add-Member SecondMinusFirstSeconds ([math]::Round($second - $row.VersionReadSeconds, 6))
+    $row | Add-Member ThirdMinusFirstSeconds 0.000004
+    $row | Add-Member RepeatChecksSeconds ($row.VersionReadSeconds + 0.001)
+    $row.ExitToExtractionSeconds += $row.RepeatChecksSeconds
+    $row.IterationSeconds += $row.RepeatChecksSeconds
+    $row
+})
+$repeatMedians = @($repeatRows[3,1] | Select-Object * -ExcludeProperty Iteration)
+foreach ($median in $repeatMedians) { $median.SecondReadSeconds = 0.000003 }
+$repeatReport = { Format-WinLibsPackagingReport $repeatRows $repeatMedians 3 $writes $writeMedian -RepeatVersionReads }
+$summary = & $repeatReport
+if ($summary -cnotcontains '| 1 | PowerShell | 1 | 0.000012 | 1.000004 | -0.999988 | 0.000004 |' -or
+    $summary -cnotcontains '| 2 | Direct | 1.3 | 0 | 1.300004 | -1.3 | 0.000004 |' -or
+    $summary -cnotcontains '| Median | Direct | 1.5 | 0.000003 | 1.500004 | -1.499988 | 0.000004 |' -or
+    $summary -cnotcontains '| 1 | PowerShell | 0.125 | 0.25 | 1.001 | 1.251 | 1.001 | 0.25 | 0.125 | 2.752 |' -or
+    !($summary -match 'Size \+ version \| Repeat checks \| Output analysis') -or !($summary -match 'Direct minus PowerShell')) {
+    throw 'Incorrect same-file read timings, differences or repeat check subtotal.'
+}
+$single = $repeatRows[0,1]
+$smoke = Format-WinLibsPackagingReport $single ($single | Select-Object * -ExcludeProperty Iteration) 1 $writes[0] $writeMedian -RepeatVersionReads
+if (!($smoke -match 'single round is a smoke test') -or !($smoke -match 'Same-file version reads') -or ($smoke -match 'the target')) {
+    throw 'A single repeated-read round must only report a smoke test.'
+}
+foreach ($field in 'SecondReadSeconds','ThirdReadSeconds','RepeatChecksSeconds') {
+    $saved = $repeatRows[0].$field
+    $repeatRows[0].$field = $null
+    Assert-Rejected $repeatReport 'Invalid repeated read timing'
+    $repeatRows[0].$field = $saved
+}
+$repeatRows[0].SecondMinusFirstSeconds = 0
+Assert-Rejected $repeatReport 'Mismatched same-file read differences'
+Write-Host '[OK] Repeated version reads, paired differences, separate overhead and missing observations.'
 
 $buffers = @(Get-WinLibsPackagingTrials 3 $plain -CompareBuffers)
 if (($buffers.BufferMiB -join ',') -cne '32,4,64,16,4,16,32,64,16,64,4,32' -or

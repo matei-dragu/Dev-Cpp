@@ -186,7 +186,7 @@ function Assert-ReleaseVersionInfo($Info, [string]$Path, [string]$Name, [string]
     }
 }
 
-# Only the manual benchmark calls this. Read each fresh output exactly once.
+# Only the manual benchmark calls this. Read and validate the file independently on each call.
 function Measure-ReleaseBinaryVersion([IO.FileInfo]$File, $Metadata,
     [Parameter(Mandatory)][ValidateSet('PowerShell','Direct')][string]$Reader) {
     $path = $File.FullName
