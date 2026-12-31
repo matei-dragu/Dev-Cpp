@@ -24,15 +24,19 @@ function Get-WinLibsPackagingTrials([ValidateSet(1, 3)][int]$Rounds, [string[]]$
     }
     for ($round = 1; $round -le $Rounds; $round++) {
         foreach ($entry in $pair) {
-            [pscustomobject]@{ Iteration = $round; Variant = $entry.Variant; Strategy = $entry.Strategy }
+            [pscustomobject]@{
+                Iteration = $round
+                Variant = $entry.Variant
+                Strategy = $entry.Strategy
+                InlineUninstall = $CompareUninstall -and $entry.Strategy -ceq 'Grouped'
+            }
         }
         [array]::Reverse($pair)
     }
 }
 
-function Write-WinLibsUninstallInclude([string]$Path, $Commands, $Manifest) {
-    # Only move exact parent assignments and deletions from the verified manifest.
-    # Fail closed if the generator gains another instruction in this block.
+function Assert-WinLibsUninstallCommands([string[]]$Commands, $Manifest) {
+    # Only benchmark exact parent assignments and deletions from the verified manifest.
     $parent = $null
     $index = 0
     foreach ($line in $Commands) {
@@ -46,7 +50,6 @@ function Write-WinLibsUninstallInclude([string]$Path, $Commands, $Manifest) {
         }
     }
     if ($index -ne $Manifest.fileCount) { throw 'Incomplete WinLibs uninstall list.' }
-    [IO.File]::WriteAllLines($Path, $Commands, [Text.Encoding]::UTF8)
 }
 
 function Set-WinLibsPackagingProbe([string]$Stage, $Manifest, $Trial, [string]$Source) {
@@ -59,10 +62,9 @@ function Set-WinLibsPackagingProbe([string]$Stage, $Manifest, $Trial, [string]$S
     $endFiles = $lines.IndexOf('!macroend', $files)
     $remove = $lines.IndexOf('!macro RemoveBundledFiles') + 1
     $endRemove = $lines.IndexOf('  IfErrors bundle_locked', $remove)
-    if (!$files -or $endFiles -le $files -or $remove -ne $endFiles + 2 -or $endRemove -le $remove -or
+    if (!$files -or $endFiles -le $files -or $remove -ne $endFiles + 2 -or $endRemove -ne $remove + 1 -or
         $lines[0] -cne '!define BUNDLE_DIR "toolchains\winlibs"' -or
-        ($endFiles - $files) % 2 -or
-        @($lines.GetRange($remove, $endRemove - $remove) -clike '  Delete *').Count -ne $Manifest.fileCount) {
+        ($endFiles - $files) % 2 -or $lines[$remove] -cne '!include "installer\WinLibsUninstall.nsh"') {
         throw 'Unexpected WinLibs include. Review the packaging benchmark boundaries.'
     }
     # Never replace a new instruction or a safety check added to this macro.
@@ -73,18 +75,18 @@ function Set-WinLibsPackagingProbe([string]$Stage, $Manifest, $Trial, [string]$S
         }
     }
 
+    $commands = [IO.File]::ReadAllLines((Join-Path $Stage 'installer/WinLibsUninstall.nsh'))
+    Assert-WinLibsUninstallCommands $commands $Manifest
+    if ($Trial.InlineUninstall) {
+        # Recreate the old macro only for the uninstall comparison's baseline.
+        # The other trials measure the same direct include as normal builds.
+        $lines.RemoveAt($remove)
+        $lines.InsertRange($remove, $commands)
+        $endRemove = $remove + $commands.Length
+    }
     # The NSIS preprocessor writes these during macro expansion. Distinct files
     # avoid stdout buffering and let us detect missing or repeated expansions.
     $prefix = [IO.Path]::GetRandomFileName()
-    if ($Trial.Strategy -ceq 'DirectInclude') {
-        # Keep the markers around the include itself. IfErrors, directory removal
-        # and the ownership and repair checks remain in their original locations.
-        $commands = $lines.GetRange($remove, $endRemove - $remove)
-        Write-WinLibsUninstallInclude (Join-Path $Stage "installer/$prefix.nsh") $commands $Manifest
-        $lines.RemoveRange($remove, $commands.Count)
-        $lines.Insert($remove, '!include "installer\' + $prefix + '.nsh"')
-        $endRemove = $remove + 1
-    }
     $lines.Insert($endRemove, '!appendfile "' + $prefix + '.delete-end" "1"')
     $lines.Insert($remove, '!appendfile "' + $prefix + '.delete-start" "1"')
     $lines.Insert($endFiles, '!appendfile "' + $prefix + '.files-end" "1"')
@@ -325,8 +327,8 @@ function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [
         "Each strategy packages $($Samples[0].CompilerFiles) compiler files without compression."
     }
     if ($CompareUninstall) {
-        'Grouped keeps the uninstall commands in the macro. DirectInclude reads those same commands from a separate file. Both group installation by directory.'
-        'Delete includes reading the separate file in DirectInclude. Other includes the initial macro definition. Prepare inputs includes writing the benchmark files before compilation.'
+        'Grouped restores the old inline uninstall macro. DirectInclude uses the production uninstall list. Both group installation by directory.'
+        'Delete includes reading the separate file in DirectInclude. Other includes the initial macro definition. Prepare inputs includes checking the list and restoring the baseline before compilation.'
     }
     'File and Delete estimate command processing time. After script runs from the last script marker to compiler exit, including output generation and shutdown. Other is the remaining compile time.'
     'Each column has its own median, so the median intervals may not add up to the median compile time.'
