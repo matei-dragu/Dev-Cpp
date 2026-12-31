@@ -693,6 +693,21 @@ Each job summary and log breaks **Compile** into four intervals.
 - **Other** covers the remaining compile time, including startup and other script
   processing. The benchmark calculates it separately for each sample.
 
+**From NSIS exit to extraction** measures the delay from when PowerShell
+observes compiler exit until the 7-Zip extraction timer starts. This interval
+counts toward the verified iteration and falls outside the compile timer.
+
+- **Read markers** reads and validates the timing files. **Output analysis**
+  processes the file size and CPU samples collected during compilation.
+- **Size check** looks up the installer and checks that it is nonempty. **Version check**
+  measures the complete release metadata check, including its own file lookup.
+  **Size + version** is the subtotal for these two steps. Count it only once.
+- **Other** includes process bookkeeping, disposal and logging.
+
+The buffer comparison also reports paired differences for size check time,
+version check time and the total delay before extraction. These measurements
+help explain changes in verified build time. The acceptance criteria stay the same.
+
 The **NSIS output observations** table helps explain the time after the script.
 The benchmark checks the output file's size about every 50 ms while NSIS runs.
 
