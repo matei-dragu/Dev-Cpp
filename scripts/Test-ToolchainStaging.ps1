@@ -399,9 +399,19 @@ try {
     $probeStage = Join-Path $test 'probe'
     $null = [IO.Directory]::CreateDirectory("$probeStage/installer")
     $include = "$probeStage/installer/ToolchainFiles.nsh"
+    $source = Join-Path $probeStage 'staged script.nsi'
+    $original = "# WinLibs test — no trailing newline`r`nSectionEnd"
+    [IO.File]::WriteAllText($source, $original)
+    $startUtc = [datetime]::new(2026, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
+    $compilation = @{ StartedUtc = $startUtc; ExitedUtc = $startUtc.AddSeconds(12.5); Seconds = 13.0 }
     foreach ($trial in Get-WinLibsPackagingTrials 1) {
         Copy-Item -LiteralPath "$test/installer/ToolchainFiles.nsh" -Destination $include -Force
-        $prefix = Set-WinLibsPackagingProbe $probeStage $shared $trial
+        $prefix = Set-WinLibsPackagingProbe $probeStage $shared $trial $source
+        $lastMarker = '!appendfile "' + [IO.Path]::GetFileName($prefix) + '.script-end" "1"'
+        if ([IO.File]::ReadAllText($source) -cne $original -or
+            [IO.File]::ReadAllText("$prefix.nsi") -cne "$original`r`n$lastMarker`r`n") {
+            throw 'Expected one final marker in a private copy of the staged script.'
+        }
         $marked = [IO.File]::ReadAllLines($include)
         $plain = [string[]]($marked -cnotmatch '^!appendfile ')
         $expected = [string[]]$lines
@@ -414,8 +424,9 @@ try {
         if (![Linq.Enumerable]::SequenceEqual([string[]]$expected, $plain, [StringComparer]::Ordinal)) {
             throw "Unexpected changes to the $($trial.Strategy) include."
         }
-        Assert-Rejected { Read-WinLibsPackagingProbe $prefix } 'Missing or repeated'
-        $time = [datetime]::new(2026, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
+        $readProbe = { Read-WinLibsPackagingProbe $prefix $compilation }
+        Assert-Rejected $readProbe 'Missing or repeated'
+        $time = $startUtc.AddSeconds(1)
         foreach ($marker in $marked -cmatch '^!appendfile ') {
             if ($marker -cnotmatch '^!appendfile "([^"\\/]+)" "1"$') { throw 'Invalid timing marker.' }
             $path = Join-Path $probeStage $Matches[1]
@@ -423,18 +434,35 @@ try {
             [IO.File]::SetLastWriteTimeUtc($path, $time)
             $time = $time.AddSeconds(2)
         }
-        $probe = Read-WinLibsPackagingProbe $prefix
-        if ($probe.FileSeconds -ne 2 -or $probe.DeleteSeconds -ne 2) { throw 'Incorrect NSIS probe durations.' }
+        Assert-Rejected $readProbe "Missing or repeated NSIS timing marker 'script-end'"
+        [IO.File]::WriteAllText("$prefix.script-end", '1')
+        [IO.File]::SetLastWriteTimeUtc("$prefix.script-end", $time)
+        $probe = & $readProbe
+        if ($probe.FileSeconds -ne 2 -or $probe.DeleteSeconds -ne 2 -or
+            $probe.AfterScriptSeconds -ne 3.5 -or $probe.OtherCompileSeconds -ne 5.5) {
+            throw 'Incorrect NSIS probe durations.'
+        }
+        $compilation.Seconds = 7.0
+        Assert-Rejected $readProbe 'exceed the measured compilation time'
+        $compilation.Seconds = 13.0
+        [IO.File]::SetLastWriteTimeUtc("$prefix.script-end", $compilation.ExitedUtc.AddSeconds(1))
+        Assert-Rejected $readProbe 'outside the compiler process'
+        [IO.File]::SetLastWriteTimeUtc("$prefix.script-end", $time.AddSeconds(-3))
+        Assert-Rejected $readProbe 'out of order'
+        [IO.File]::AppendAllText("$prefix.script-end", '1')
+        Assert-Rejected $readProbe 'Missing or repeated'
+        [IO.File]::SetLastWriteTimeUtc("$prefix.files-start", $startUtc.AddSeconds(-1))
+        Assert-Rejected $readProbe 'outside the compiler process'
         [IO.File]::SetLastWriteTimeUtc("$prefix.files-start", $time)
-        Assert-Rejected { Read-WinLibsPackagingProbe $prefix } 'out of order'
+        Assert-Rejected $readProbe 'out of order'
         [IO.File]::AppendAllText("$prefix.files-start", '1')
-        Assert-Rejected { Read-WinLibsPackagingProbe $prefix } 'Missing or repeated'
+        Assert-Rejected $readProbe 'Missing or repeated'
     }
     $changed = [string[]]$lines.Clone()
     $changed[[array]::IndexOf($changed, '!macro InstallBundledFiles') + 1] = '  ClearErrors'
     [IO.File]::WriteAllLines($include, $changed)
-    Assert-Rejected { Set-WinLibsPackagingProbe $probeStage $shared $trials[1] } 'Unexpected WinLibs file group'
-    Write-Host '[OK] WinLibs comparisons preserve exact removal paths and reject invalid timing markers.'
+    Assert-Rejected { Set-WinLibsPackagingProbe $probeStage $shared $trials[1] $source } 'Unexpected WinLibs file group'
+    Write-Host '[OK] WinLibs comparisons preserve removal paths, measure time to compiler exit and reject invalid markers.'
 
     if ($NativeRepair) {
         if (!$IsWindows) { throw 'Native NSIS repair tests require Windows.' }

@@ -16,7 +16,8 @@ Compare eligible compression settings against each kit's release mode.
 Writes separate reports in build/benchmarks/nsis/comparison/.
 .PARAMETER WinLibsPackaging
 Manual GitHub Actions only. Compare grouped and recursive NSIS File commands
-using the same verified WinLibs payload and uncompressed PR packaging.
+and measure time from the end of the script to compiler exit. Both strategies
+use the same verified WinLibs payload and uncompressed PR packaging.
 #>
 [CmdletBinding(DefaultParameterSetName = 'Policy')]
 param(
@@ -90,7 +91,13 @@ function Measure-Compiler([string]$Stage, [string[]]$Arguments) {
             throw "NSIS exited with code $($process.ExitCode). $($stdout.Result) $($stderr.Result)"
         }
         if (!$peak) { throw 'Unable to measure the NSIS compiler working set.' }
-        [pscustomobject]@{ Seconds = $timer.Elapsed.TotalSeconds; PeakBytes = $peak }
+        $measurement = @{ Seconds = $timer.Elapsed.TotalSeconds; PeakBytes = $peak }
+        if ($WinLibsPackaging) {
+            # Match the marker files' UTC timestamps to the actual compiler process.
+            $measurement.StartedUtc = $process.StartTime.ToUniversalTime()
+            $measurement.ExitedUtc = $process.ExitTime.ToUniversalTime()
+        }
+        [pscustomobject]$measurement
     } finally {
         if (!$process.HasExited) {
             $process.Kill($true)
@@ -187,13 +194,14 @@ function Measure-InstallerKit($Layout, [string]$Stage, [string]$Reader) {
             }
             $label = $mode
             if ($WinLibsPackaging) {
-                $probe = Set-WinLibsPackagingProbe $Stage $manifest $trial
+                $probe = Set-WinLibsPackagingProbe $Stage $manifest $trial $plan.Arguments[-1]
+                $plan.Arguments[-1] = "$probe.nsi"
                 $label = "$mode / $($trial.Strategy)"
             }
             $planSeconds = [math]::Round($iteration.Elapsed.TotalSeconds, 3)
             Write-Host "[$i/$Iterations] $($kit.Id) with $label, $files input files."
             $compilation = Measure-Compiler $Stage $plan.Arguments
-            if ($WinLibsPackaging) { $timings = Read-WinLibsPackagingProbe $probe }
+            if ($WinLibsPackaging) { $timings = Read-WinLibsPackagingProbe $probe $compilation }
             $plan = $null
             $binaryCheck = [Diagnostics.Stopwatch]::StartNew()
             $size = (Get-Item -LiteralPath $setup).Length
@@ -250,6 +258,8 @@ function Measure-InstallerKit($Layout, [string]$Stage, [string]$Reader) {
                 $sample.Strategy = $trial.Strategy
                 $sample.FileSeconds = $timings.FileSeconds
                 $sample.DeleteSeconds = $timings.DeleteSeconds
+                $sample.AfterScriptSeconds = $timings.AfterScriptSeconds
+                $sample.OtherCompileSeconds = $timings.OtherCompileSeconds
                 $sample.CompilerFiles = $manifest.fileCount
             }
             [pscustomobject]$sample
@@ -287,6 +297,8 @@ function Write-BenchmarkReports([object[]]$Samples, [switch]$Partial) {
             $median.Strategy = $rows[0].Strategy
             $median.FileSeconds = Get-Median $rows.FileSeconds
             $median.DeleteSeconds = Get-Median $rows.DeleteSeconds
+            $median.AfterScriptSeconds = Get-Median $rows.AfterScriptSeconds
+            $median.OtherCompileSeconds = Get-Median $rows.OtherCompileSeconds
         }
         [pscustomobject]$median
     })

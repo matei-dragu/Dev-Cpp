@@ -1,6 +1,5 @@
 #requires -Version 7.0
-# The benchmark edits only the disposable include generated afresh by
-# Get-InstallerCompilerPlan before each measurement.
+# Each trial uses a freshly generated include and a private copy of the staged script.
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 
@@ -14,7 +13,7 @@ function Get-WinLibsPackagingTrials([ValidateSet(1, 3)][int]$Rounds) {
     }
 }
 
-function Set-WinLibsPackagingProbe([string]$Stage, $Manifest, $Trial) {
+function Set-WinLibsPackagingProbe([string]$Stage, $Manifest, $Trial, [string]$Source) {
     if ($Manifest.variant -cne 'winlibs-no-fonts' -or $Trial.Strategy -cnotin 'Grouped', 'Recursive') {
         throw 'Expected a verified WinLibs stage and a known benchmark strategy.'
     }
@@ -53,23 +52,44 @@ function Set-WinLibsPackagingProbe([string]$Stage, $Manifest, $Trial) {
     }
     $lines.Insert($files, '!appendfile "' + $prefix + '.files-start" "1"')
     [IO.File]::WriteAllLines($include, $lines, [Text.Encoding]::UTF8)
-    return (Join-Path $Stage $prefix)
+
+    # Put the last marker after the entire script, including the uninstall section.
+    # Copy the original bytes each time so markers cannot accumulate across trials.
+    $path = Join-Path $Stage $prefix
+    [IO.File]::Copy($Source, "$path.nsi")
+    $end = '!appendfile "' + $prefix + '.script-end" "1"'
+    [IO.File]::AppendAllText("$path.nsi", "`r`n$end`r`n", [Text.Encoding]::ASCII)
+    return $path
 }
 
-function Read-WinLibsPackagingProbe([string]$Prefix) {
-    $times = foreach ($suffix in 'files-start', 'files-end', 'delete-start', 'delete-end') {
+function Read-WinLibsPackagingProbe([string]$Prefix, $Compilation) {
+    $previous = $Compilation.StartedUtc
+    $times = foreach ($suffix in 'files-start', 'files-end', 'delete-start', 'delete-end', 'script-end') {
         $path = "$Prefix.$suffix"
         if (![IO.File]::Exists($path) -or [IO.File]::ReadAllText($path).Trim() -cne '1') {
             throw "Missing or repeated NSIS timing marker '$suffix'."
         }
-        [IO.File]::GetLastWriteTimeUtc($path)
+        $timestamp = [IO.File]::GetLastWriteTimeUtc($path)
+        if ($timestamp -lt $previous -or $timestamp -gt $Compilation.ExitedUtc) {
+            throw "NSIS timing marker '$suffix' is out of order or outside the compiler process."
+        }
+        $previous = $timestamp
+        $timestamp
     }
-    if ($times[0] -gt $times[1] -or $times[1] -gt $times[2] -or $times[2] -gt $times[3]) {
-        throw 'NSIS timing markers are out of order.'
+    $file = ($times[1] - $times[0]).TotalSeconds
+    $delete = ($times[3] - $times[2]).TotalSeconds
+    $after = ($Compilation.ExitedUtc - $times[4]).TotalSeconds
+    # Keep the stopwatch as the compile total. Calculate the remainder before
+    # rounding each sample, since the medians can come from different rounds.
+    $other = $Compilation.Seconds - $file - $delete - $after
+    if ($other -lt 0) {
+        throw 'NSIS timing intervals exceed the measured compilation time.'
     }
     [pscustomobject]@{
-        FileSeconds = [math]::Round(($times[1] - $times[0]).TotalSeconds, 3)
-        DeleteSeconds = [math]::Round(($times[3] - $times[2]).TotalSeconds, 3)
+        FileSeconds = [math]::Round($file, 3)
+        DeleteSeconds = [math]::Round($delete, 3)
+        AfterScriptSeconds = [math]::Round($after, 3)
+        OtherCompileSeconds = [math]::Round($other, 3)
     }
 }
 
@@ -90,13 +110,14 @@ function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [
     "## WinLibs packaging — $($Samples[0].Variant)"
     ''
     "Each strategy packages $($Samples[0].CompilerFiles) compiler files without compression."
-    'File and Delete estimate NSIS macro processing time. Both are included in compilation.'
+    'File and Delete estimate macro processing time. After script runs from the last script marker to compiler exit, including output generation and shutdown. Other is the remaining compile time.'
+    'Each column has its own median, so the median intervals may not add up to the median compile time.'
     ''
-    '| Round | Strategy | File (s) | Delete (s) | Compile (s) | Verified iteration (s) | Installer bytes |'
-    '| --- | --- | ---: | ---: | ---: | ---: | ---: |'
+    '| Round | Strategy | File (s) | Delete (s) | After script (s) | Other (s) | Compile (s) | Verified iteration (s) | Installer bytes |'
+    '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |'
     foreach ($row in $Samples + $Medians) {
         $round = if ($row.PSObject.Properties['Iteration']) { $row.Iteration } else { 'Median' }
-        "| $round | $($row.Strategy) | $($row.FileSeconds) | $($row.DeleteSeconds) | $($row.CompileSeconds) | $($row.IterationSeconds) | $($row.InstallerBytes) |"
+        "| $round | $($row.Strategy) | $($row.FileSeconds) | $($row.DeleteSeconds) | $($row.AfterScriptSeconds) | $($row.OtherCompileSeconds) | $($row.CompileSeconds) | $($row.IterationSeconds) | $($row.InstallerBytes) |"
     }
     ''
     if ($saved -gt 0) { "Recursive packaging reduced median compilation time by $saved s." }

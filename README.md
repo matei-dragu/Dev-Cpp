@@ -614,21 +614,27 @@ and release builds keep their existing settings.
 
 Each round compares the current **Grouped** strategy (one NSIS `File` command
 per directory) with **Recursive** (one `File /r` for the verified WinLibs tree).
-The strategies alternate which runs first. Only the disposable include changes.
+The strategies alternate which runs first. Each trial instruments a disposable
+copy of the NSIS script and its generated include.
 Both retain the explicit uninstall list, repair index and directory checks.
 Each sample must pass version and size checks, 7-Zip extraction, asset checks
 and full compiler manifest verification. The workflow never runs or uploads
 the installers.
 
-Read the sample times and medians in each job summary or log. **File** and
-**Delete** estimate the time NSIS spends processing the file commands and
-per-file uninstall instructions, using timestamps written during macro
-expansion. These intervals are part of **Compile**. They exclude final output
-writing and do not measure live installation or removal. **Verified iteration**
-also includes preparation of NSIS inputs, binary checks, extraction, file
-verification and cleanup. The under-15-second target applies to median
-compilation only. A faster result requires separate lifecycle validation
-before adopting a change to production packaging.
+Each job summary and log breaks **Compile** into four intervals.
+
+- **File** and **Delete** estimate the time spent processing the compiler file
+  commands and per-file uninstall instructions during macro expansion.
+- **After script** measures time from the last script marker to compiler exit.
+  It includes final output generation and shutdown, so it cannot isolate disk writes.
+- **Other** covers the remaining compile time, including startup and other script
+  processing. The benchmark calculates it separately for each sample.
+
+Each column has its own median. The interval medians may therefore add up to a
+different value than the median compile time. **Verified iteration** also includes
+preparing NSIS inputs, binary checks, extraction, file verification and cleanup.
+The under-15-second target applies to median compilation only. A faster result
+requires separate lifecycle validation before adopting a change to production packaging.
 
 #### Check validation rules locally
 
