@@ -604,6 +604,32 @@ run, record elapsed workflow time, the duration of the slowest WinLibs installer
 job and the sum of all Windows job durations. Compare the medians for each
 layout to weigh time saved against extra runner minutes.
 
+#### Profile WinLibs packaging on GitHub Actions
+
+Under **Actions → Benchmark WinLibs packaging → Run workflow**, choose one
+round for a smoke test or three rounds for a comparison. The manual workflow
+runs one Windows job per font variant. It uses uncompressed PR packaging and
+stops if the verified inputs exceed the NSIS size budget. Ordinary PRs, pushes
+and release builds keep their existing settings.
+
+Each round compares the current **Grouped** strategy (one NSIS `File` command
+per directory) with **Recursive** (one `File /r` for the verified WinLibs tree).
+The strategies alternate which runs first. Only the disposable include changes.
+Both retain the explicit uninstall list, repair index and directory checks.
+Each sample must pass version and size checks, 7-Zip extraction, asset checks
+and full compiler manifest verification. The workflow never runs or uploads
+the installers.
+
+Read the sample times and medians in each job summary or log. **File** and
+**Delete** estimate the time NSIS spends processing the file commands and
+per-file uninstall instructions, using timestamps written during macro
+expansion. These intervals are part of **Compile**. They exclude final output
+writing and do not measure live installation or removal. **Verified iteration**
+also includes preparation of NSIS inputs, binary checks, extraction, file
+verification and cleanup. The under-15-second target applies to median
+compilation only. A faster result requires separate lifecycle validation
+before adopting a change to production packaging.
+
 #### Check validation rules locally
 
 Use PowerShell 7 to test the rules or preview changes locally.

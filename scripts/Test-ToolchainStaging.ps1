@@ -391,6 +391,51 @@ try {
     [IO.File]::WriteAllText($missing, $runtime)
     Write-Host '[OK] NSIS groups verified directories, preserves exact removal paths and rejects changes to the file list.'
 
+    # Probe copies of the real generated include. No compiler or installer runs here.
+    Import-Module "$PSScriptRoot/WinLibsPackaging.psm1" -Scope Local -Force
+    $trials = @(Get-WinLibsPackagingTrials 3)
+    if (($trials.Strategy -join ',') -cne 'Grouped,Recursive,Recursive,Grouped,Grouped,Recursive' -or
+        ($trials.Iteration -join ',') -cne '1,1,2,2,3,3') { throw 'Incorrect paired benchmark order.' }
+    $probeStage = Join-Path $test 'probe'
+    $null = [IO.Directory]::CreateDirectory("$probeStage/installer")
+    $include = "$probeStage/installer/ToolchainFiles.nsh"
+    foreach ($trial in Get-WinLibsPackagingTrials 1) {
+        Copy-Item -LiteralPath "$test/installer/ToolchainFiles.nsh" -Destination $include -Force
+        $prefix = Set-WinLibsPackagingProbe $probeStage $shared $trial
+        $marked = [IO.File]::ReadAllLines($include)
+        $plain = [string[]]($marked -cnotmatch '^!appendfile ')
+        $expected = [string[]]$lines
+        if ($trial.Strategy -eq 'Recursive') {
+            $start = [array]::IndexOf($expected, '!macro InstallBundledFiles')
+            $end = [array]::IndexOf($expected, '!macroend')
+            $expected = $expected[0..$start] + '  SetOutPath "$INSTDIR\toolchains\winlibs"' +
+                '  File /r "${DEVCPP_PAYLOAD}\toolchains\winlibs\*"' + $expected[$end..($expected.Count - 1)]
+        }
+        if (![Linq.Enumerable]::SequenceEqual([string[]]$expected, $plain, [StringComparer]::Ordinal)) {
+            throw "Unexpected changes to the $($trial.Strategy) include."
+        }
+        Assert-Rejected { Read-WinLibsPackagingProbe $prefix } 'Missing or repeated'
+        $time = [datetime]::new(2026, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
+        foreach ($marker in $marked -cmatch '^!appendfile ') {
+            if ($marker -cnotmatch '^!appendfile "([^"\\/]+)" "1"$') { throw 'Invalid timing marker.' }
+            $path = Join-Path $probeStage $Matches[1]
+            [IO.File]::WriteAllText($path, '1')
+            [IO.File]::SetLastWriteTimeUtc($path, $time)
+            $time = $time.AddSeconds(2)
+        }
+        $probe = Read-WinLibsPackagingProbe $prefix
+        if ($probe.FileSeconds -ne 2 -or $probe.DeleteSeconds -ne 2) { throw 'Incorrect NSIS probe durations.' }
+        [IO.File]::SetLastWriteTimeUtc("$prefix.files-start", $time)
+        Assert-Rejected { Read-WinLibsPackagingProbe $prefix } 'out of order'
+        [IO.File]::AppendAllText("$prefix.files-start", '1')
+        Assert-Rejected { Read-WinLibsPackagingProbe $prefix } 'Missing or repeated'
+    }
+    $changed = [string[]]$lines.Clone()
+    $changed[[array]::IndexOf($changed, '!macro InstallBundledFiles') + 1] = '  ClearErrors'
+    [IO.File]::WriteAllLines($include, $changed)
+    Assert-Rejected { Set-WinLibsPackagingProbe $probeStage $shared $trials[1] } 'Unexpected WinLibs file group'
+    Write-Host '[OK] WinLibs comparisons preserve exact removal paths and reject invalid timing markers.'
+
     if ($NativeRepair) {
         if (!$IsWindows) { throw 'Native NSIS repair tests require Windows.' }
         $nsis = (Read-DistributionYaml -Path "$repo/installer/dependencies.yaml" -Offline).dependencies.nsis
