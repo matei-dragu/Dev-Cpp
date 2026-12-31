@@ -503,6 +503,43 @@ try {
     Assert-Rejected $readOutput 'out of order'
     Write-Host '[OK] WinLibs output profiling handles growth, preallocation, missed observations and exit races.'
 
+    # CPU and net bytes must use the first observation and the last increase.
+    # The later truncation and post-exit poll must affect neither rate.
+    $compilation.OutputSizes = @(
+        @{ Utc = $endUtc; Bytes = 1MB; CpuSeconds = 4.0 }
+        @{ Utc = $endUtc.AddSeconds(2); Bytes = 101MB; CpuSeconds = 6.5 }
+        @{ Utc = $endUtc.AddSeconds(3); Bytes = 80MB; CpuSeconds = 6.9 }
+        @{ Utc = $endUtc.AddSeconds(4); Bytes = 150MB; CpuSeconds = 7.5 }
+    )
+    $observed = & $readOutput
+    if ($observed.GrowthCpuSeconds -ne 2.5 -or $observed.GrowthCpuPercent -ne 125 -or
+        $observed.GrowthMiBPerSecond -ne 50) { throw 'Incorrect CPU or throughput during output growth.' }
+    $compilation.OutputSizes[1].CpuSeconds = 4.0
+    if ((& $readOutput).GrowthCpuPercent -ne 0) { throw 'Lost a valid zero CPU delta.' }
+    $compilation.OutputSizes[1].CpuSeconds = 3.5
+    Assert-Rejected $readOutput 'CPU time went backwards'
+    $compilation.OutputSizes[1].CpuSeconds = $null
+    $observed = & $readOutput
+    if ($null -ne $observed.GrowthCpuSeconds -or $null -ne $observed.GrowthCpuPercent -or
+        $observed.GrowthMiBPerSecond -ne 50) { throw 'Missing CPU counter affected the growth rate.' }
+    $compilation.OutputSizes[1].Utc = $endUtc
+    $compilation.OutputSizes[1].CpuSeconds = 4.0
+    $observed = & $readOutput
+    if ($null -ne $observed.GrowthMiBPerSecond -or $null -ne $observed.GrowthCpuPercent) {
+        throw 'Unexpected rates with no elapsed time.'
+    }
+
+    $writeStage = Join-Path $test 'write reference'
+    $null = [IO.Directory]::CreateDirectory($writeStage)
+    $write = Measure-WinLibsSequentialWrite $writeStage (1MB + 17) 2
+    if ($write.Iteration -ne 2 -or $write.Bytes -ne (1MB + 17) -or $write.WriteSeconds -le 0 -or
+        $write.FlushSeconds -lt 0 -or $write.FlushedMiBPerSecond -le 0 -or
+        $write.BufferedMiBPerSecond -lt $write.FlushedMiBPerSecond -or
+        (Get-ChildItem -LiteralPath $writeStage -Force)) {
+        throw 'Incorrect sequential write size, timing or cleanup.'
+    }
+    Write-Host '[OK] WinLibs CPU and growth rates, missing counters and partial-block sequential writes.'
+
     if ($NativeRepair) {
         if (!$IsWindows) { throw 'Native NSIS repair tests require Windows.' }
         $nsis = (Read-DistributionYaml -Path "$repo/installer/dependencies.yaml" -Offline).dependencies.nsis

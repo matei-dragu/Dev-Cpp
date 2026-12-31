@@ -15,9 +15,9 @@ By default the benchmark uses release compression.
 Compare eligible compression settings against each kit's release mode.
 Writes separate reports in build/benchmarks/nsis/comparison/.
 .PARAMETER WinLibsPackaging
-Manual GitHub Actions only. Compare grouped and recursive NSIS File commands,
-sampling output size and timing finalization through compiler exit. Both
-strategies use the same verified WinLibs payload and uncompressed PR packaging.
+Manual GitHub Actions only. Compare grouped and recursive NSIS File commands
+with the same verified inputs and uncompressed PR packaging. Sample compiler
+CPU and output growth, then time sequential writes on the same runner.
 #>
 [CmdletBinding(DefaultParameterSetName = 'Policy')]
 param(
@@ -86,15 +86,19 @@ function Measure-Compiler([string]$Stage, [string[]]$Arguments, [string]$OutputP
         $stdout = $process.StandardOutput.ReadToEndAsync()
         $stderr = $process.StandardError.ReadToEndAsync()
         while (!$process.WaitForExit(50)) {
+            $process.Refresh()
             if ($WinLibsPackaging) {
                 # Sample metadata on the existing polling cycle without opening the file.
                 # Keep the first observation and each change, including zero-length files.
                 $outputFile.Refresh()
                 if ($outputFile.Exists -and (!$sizes.Count -or $outputFile.Length -ne $sizes[-1].Bytes)) {
-                    $sizes.Add(@{ Utc = [datetime]::UtcNow; Bytes = $outputFile.Length })
+                    $point = @{ Utc = [datetime]::UtcNow; Bytes = $outputFile.Length; CpuSeconds = $null }
+                    # Keep the size observation even if NSIS exits during the counter read.
+                    try { $point.CpuSeconds = $process.TotalProcessorTime.TotalSeconds }
+                    catch { if (!$process.HasExited) { throw } }
+                    $sizes.Add($point)
                 }
             }
-            $process.Refresh()
             # The process can exit between the wait and the counter read.
             try { $peak = [math]::Max($peak, $process.PeakWorkingSet64) }
             catch { if (!$process.HasExited) { throw } }
@@ -293,7 +297,7 @@ function Get-Median([double[]]$Values) {
     return ($Values[$middle - 1] + $Values[$middle]) / 2
 }
 
-function Write-BenchmarkReports([object[]]$Samples, [switch]$Partial) {
+function Write-BenchmarkReports([object[]]$Samples, [switch]$Partial, [object[]]$Writes) {
     $keys = 'Variant', 'Mode'
     if ($WinLibsPackaging) { $keys += 'Strategy' }
     $medians = @(foreach ($group in $Samples | Group-Object -Property $keys) {
@@ -320,7 +324,8 @@ function Write-BenchmarkReports([object[]]$Samples, [switch]$Partial) {
             $median.OtherCompileSeconds = Get-Median $rows.OtherCompileSeconds
             # Avoid converting a missed observation to zero or mixing sample counts.
             foreach ($key in 'OutputFirstSeenSeconds', 'OutputGrowthSeconds', 'OutputFinalSizeToExitSeconds',
-                'OutputLastWriteToExitSeconds', 'OutputFirstBytes', 'OutputLastBytes', 'OutputIncreases') {
+                'OutputLastWriteToExitSeconds', 'OutputFirstBytes', 'OutputLastBytes', 'OutputIncreases',
+                'GrowthCpuSeconds', 'GrowthCpuPercent', 'GrowthMiBPerSecond') {
                 $values = @($rows.$key)
                 $median[$key] = if ($values.Count -eq $rows.Count -and $values -notcontains $null) {
                     Get-Median $values
@@ -353,7 +358,15 @@ function Write-BenchmarkReports([object[]]$Samples, [switch]$Partial) {
         }
     }
     $summary = if ($WinLibsPackaging) {
-        Format-WinLibsPackagingReport $Samples $medians $Iterations
+        $report.SequentialWrites = $Writes
+        $report.SequentialWriteMedian = [pscustomobject]@{
+            Bytes = Get-Median $Writes.Bytes
+            WriteSeconds = Get-Median $Writes.WriteSeconds
+            FlushSeconds = Get-Median $Writes.FlushSeconds
+            BufferedMiBPerSecond = Get-Median $Writes.BufferedMiBPerSecond
+            FlushedMiBPerSecond = Get-Median $Writes.FlushedMiBPerSecond
+        }
+        Format-WinLibsPackagingReport $Samples $medians $Iterations $Writes $report.SequentialWriteMedian
     } else {
         '# NSIS installer benchmark'
         ''
@@ -407,6 +420,7 @@ function Write-BenchmarkReports([object[]]$Samples, [switch]$Partial) {
     $Samples | Export-Csv -LiteralPath "$output/results.csv" -Encoding utf8
     $summary | Set-Content -LiteralPath "$output/summary.md" -Encoding utf8
     if ($WinLibsPackaging) {
+        $Writes | Export-Csv -LiteralPath "$output/sequential-writes.csv" -Encoding utf8
         $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
         $summary | Write-Host
         return
@@ -443,7 +457,18 @@ try {
             if ($Compare) { Write-BenchmarkReports $samples -Partial }
         }
     }
-    Write-BenchmarkReports $samples
+    # The manual benchmark accepts one variant per job. Run one reference per
+    # pair in that same directory, after all verified builds and their timers.
+    $writes = @()
+    if ($WinLibsPackaging) {
+        $writes = @(foreach ($sample in $samples) {
+            if ($sample.Strategy -eq 'Grouped') {
+                Write-Host "Sequential write for round $($sample.Iteration) ($($sample.InstallerBytes) bytes)."
+                Measure-WinLibsSequentialWrite $stage $sample.InstallerBytes $sample.Iteration
+            }
+        })
+    }
+    Write-BenchmarkReports $samples -Writes $writes
 } finally {
     Remove-BuildStage $work $build
 }
