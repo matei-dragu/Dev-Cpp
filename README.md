@@ -646,6 +646,27 @@ delay size updates. A dash marks an unavailable observation, including growth
 when no increase was seen. A median is shown only if every round for that
 strategy has a value. Zero is a valid measurement.
 
+**CPU and throughput during observed output growth** uses the same first
+sighting and last size increase. CPU seconds are the change in `makensis`
+process CPU time. Dividing by elapsed time gives CPU usage, where 100% means
+one logical processor and higher values are possible. Growth in MiB/s uses
+the net change in file length. A missed CPU reading leaves the growth rate
+available.
+
+After all builds pass, the **Sequential write reference** writes one temporary
+data file per paired round in the same runner directory. Each file matches
+that round's Grouped installer size (about 1.95 GB) and is deleted on close.
+The benchmark reuses a 1 MiB block of pseudorandom data. Buffered throughput
+includes flushing the stream buffer. Flushed throughput also includes the
+time for an explicit OS flush. Both measurements are outside the build timers.
+Three rounds write about 5.86 GB of extra data per runner, one file at a time.
+
+Compare growth with both reference rates on the same runner. High compiler
+CPU usage alongside much faster sequential writes suggests investigating
+compiler processing. Similar rates with low CPU usage warrant a closer look
+at storage. Caching, concurrent activity and sampling can affect both rates,
+so this comparison alone cannot identify the bottleneck.
+
 Each column has its own median. The interval medians may therefore add up to a
 different value than the median compile time. **Verified iteration** also includes
 preparing NSIS inputs, binary checks, extraction, file verification and cleanup.

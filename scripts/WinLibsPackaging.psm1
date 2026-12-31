@@ -104,6 +104,9 @@ function Get-WinLibsOutputProfile($Compilation, [datetime]$ScriptEndUtc, $Instal
         OutputFirstBytes = $null
         OutputLastBytes = $null
         OutputIncreases = $null
+        GrowthCpuSeconds = $null
+        GrowthCpuPercent = $null
+        GrowthMiBPerSecond = $null
     }
     # The file can be preallocated or rewritten without changing its length.
     # Keep the filesystem's last write separate from the sampled size changes.
@@ -115,6 +118,7 @@ function Get-WinLibsOutputProfile($Compilation, [datetime]$ScriptEndUtc, $Instal
     # NSIS may exit between WaitForExit and Refresh. Never use a post-exit
     # observation (including the final binary check) to fill in a missed poll.
     $previous = $null
+    $lastIncrease = $null
     foreach ($point in $Compilation.OutputSizes) {
         if ($point.Utc -gt $exitUtc) { continue }
         if ($point.Utc -lt $Compilation.StartedUtc -or ($previous -and $point.Utc -lt $previous.Utc)) {
@@ -129,9 +133,25 @@ function Get-WinLibsOutputProfile($Compilation, [datetime]$ScriptEndUtc, $Instal
             }
         } elseif ($point.Bytes -gt $previous.Bytes) {
             $metrics.OutputIncreases++
-            $metrics.OutputGrowthSeconds = [math]::Round(($point.Utc - $first.Utc).TotalSeconds, 3)
+            $lastIncrease = $point
         }
         $previous = $point
+    }
+    # Use the same two observations for elapsed time, net growth and process CPU.
+    # A later truncation or a post-exit size check must not extend this interval.
+    if ($lastIncrease) {
+        $seconds = ($lastIncrease.Utc - $first.Utc).TotalSeconds
+        $metrics.OutputGrowthSeconds = [math]::Round($seconds, 3)
+        $bytes = $lastIncrease.Bytes - $first.Bytes
+        if ($seconds -gt 0 -and $bytes -gt 0) {
+            $metrics.GrowthMiBPerSecond = [math]::Round($bytes / 1MB / $seconds, 2)
+        }
+        if ($seconds -gt 0 -and $null -ne $first['CpuSeconds'] -and $null -ne $lastIncrease['CpuSeconds']) {
+            $cpu = $lastIncrease.CpuSeconds - $first.CpuSeconds
+            if ($cpu -lt 0) { throw 'NSIS cumulative CPU time went backwards.' }
+            $metrics.GrowthCpuSeconds = [math]::Round($cpu, 3)
+            $metrics.GrowthCpuPercent = [math]::Round(100 * $cpu / $seconds, 1)
+        }
     }
     if ($previous) {
         $metrics.OutputLastBytes = $previous.Bytes
@@ -144,15 +164,60 @@ function Get-WinLibsOutputProfile($Compilation, [datetime]$ScriptEndUtc, $Instal
     return $metrics
 }
 
-function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [int]$Rounds) {
+function Measure-WinLibsSequentialWrite([string]$Stage, [ValidateRange('Positive')][long]$Bytes, [int]$Iteration) {
+    # Prepare a nonzero block once, outside the timed loop. Only the new file is
+    # deleted on close, including when a write, flush or length check fails.
+    $block = [byte[]]::new(1MB)
+    [Random]::new(42).NextBytes($block)
+    $path = Join-Path $Stage ([IO.Path]::GetRandomFileName() + '.dat')
+    $options = [IO.FileOptions]::SequentialScan -bor [IO.FileOptions]::DeleteOnClose
+    $stream = [IO.FileStream]::new($path, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write,
+        [IO.FileShare]::None, 4096, $options)
+    try {
+        $left = $Bytes
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        while ($left -gt 0) {
+            $count = [int][math]::Min([long]$block.Length, $left)
+            $stream.Write($block, 0, $count)
+            $left -= $count
+        }
+        $stream.Flush()
+        $buffered = $timer.Elapsed.TotalSeconds
+        $stream.Flush($true)
+        $timer.Stop()
+        $total = $timer.Elapsed.TotalSeconds
+        if ($stream.Length -ne $Bytes -or $buffered -le 0) { throw 'Invalid sequential write measurement.' }
+        [pscustomobject]@{
+            Iteration = $Iteration
+            Bytes = $stream.Length
+            WriteSeconds = [math]::Round($buffered, 6)
+            FlushSeconds = [math]::Round($total - $buffered, 6)
+            BufferedMiBPerSecond = [math]::Round($Bytes / 1MB / $buffered, 2)
+            FlushedMiBPerSecond = [math]::Round($Bytes / 1MB / $total, 2)
+        }
+    } finally {
+        $stream.Dispose()
+    }
+}
+
+function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [int]$Rounds,
+    [object[]]$Writes, $WriteMedian) {
     $expected = @(Get-WinLibsPackagingTrials $Rounds)
-    if ($Samples.Count -ne $expected.Count -or $Medians.Count -ne 2) { throw 'Incomplete packaging comparison.' }
+    if ($Samples.Count -ne $expected.Count -or $Medians.Count -ne 2 -or $Writes.Count -ne $Rounds) {
+        throw 'Incomplete packaging comparison.'
+    }
     for ($i = 0; $i -lt $Samples.Count; $i++) {
         $row = $Samples[$i]
         if ($row.Iteration -ne $expected[$i].Iteration -or $row.Strategy -cne $expected[$i].Strategy -or
             $row.Mode -cne 'store' -or $row.Variant -cne $Samples[0].Variant -or
             $row.CompilerFiles -ne $Samples[0].CompilerFiles -or $row.InputBytes -ne $Samples[0].InputBytes) {
             throw 'Mismatched WinLibs packaging samples.'
+        }
+        if ($row.Strategy -ceq 'Grouped') {
+            $reference = $Writes[$row.Iteration - 1]
+            if ($reference.Iteration -ne $row.Iteration -or $reference.Bytes -ne $row.InstallerBytes) {
+                throw 'Mismatched WinLibs sequential write reference.'
+            }
         }
     }
     $grouped = $Medians | Where-Object Strategy -eq Grouped
@@ -194,6 +259,31 @@ function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [
         $values = foreach ($cell in $cells) { $cell ?? '—' }
         "| $round | $($row.Strategy) | $($values -join ' | ') |"
     }
+    ''
+    '### CPU and throughput during observed output growth'
+    ''
+    'CPU is makensis process time. 100% means one logical processor. Growth rate uses the observed change in length.'
+    ''
+    '| Round | Strategy | Growth (s) | CPU (s) | CPU (%) | Growth (MiB/s) |'
+    '| --- | --- | ---: | ---: | ---: | ---: |'
+    foreach ($row in $Samples + $Medians) {
+        $round = if ($row.PSObject.Properties['Iteration']) { $row.Iteration } else { 'Median' }
+        $cells = $row.OutputGrowthSeconds, $row.GrowthCpuSeconds, $row.GrowthCpuPercent, $row.GrowthMiBPerSecond
+        $values = foreach ($cell in $cells) { $cell ?? '—' }
+        "| $round | $($row.Strategy) | $($values -join ' | ') |"
+    }
+    ''
+    '### Sequential write reference'
+    ''
+    'One file per round, sized to the Grouped installer, written on the same runner after all builds. Flushed throughput includes the extra OS flush.'
+    ''
+    '| Round | Bytes | Buffered write (s) | Extra flush (s) | Buffered (MiB/s) | Flushed (MiB/s) |'
+    '| --- | ---: | ---: | ---: | ---: | ---: |'
+    foreach ($row in $Writes + $WriteMedian) {
+        $round = if ($row.PSObject.Properties['Iteration']) { $row.Iteration } else { 'Median' }
+        "| $round | $($row.Bytes) | $($row.WriteSeconds) | $($row.FlushSeconds) | $($row.BufferedMiBPerSecond) | $($row.FlushedMiBPerSecond) |"
+    }
 }
 
-Export-ModuleMember -Function Get-WinLibsPackagingTrials, Set-WinLibsPackagingProbe, Read-WinLibsPackagingProbe, Get-WinLibsOutputProfile, Format-WinLibsPackagingReport
+Export-ModuleMember -Function Get-WinLibsPackagingTrials, Set-WinLibsPackagingProbe, Read-WinLibsPackagingProbe,
+    Get-WinLibsOutputProfile, Measure-WinLibsSequentialWrite, Format-WinLibsPackagingReport
