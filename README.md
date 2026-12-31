@@ -390,11 +390,9 @@ To replace older stages after installing all toolchains, run
 
 The adjacent `manifest.json` records the product version, package versions, runtimes,
 hosts, targets, source URLs and archive hashes, plus the relative path, size and SHA-256
-of each payload file. PowerShell compiles [PayloadInventory.cs](scripts/PayloadInventory.cs)
-in memory on the first scan. It checks the directory tree for links and conflicting
-Windows paths, then hashes every file with up to six workers. The manifest stays
-in sorted path order regardless of which worker finishes first. After editing
-the C# source, start a new PowerShell session to load the updated scanner.
+of each payload file. PowerShell checks the directory tree for links and conflicting
+Windows paths, then hashes every file with up to six parallel workers. The manifest
+stays in sorted path order regardless of which worker finishes first.
 Rerunning the command verifies an existing stage against that inventory and
 the current metadata. `-CheckOnly` requires an existing stage
 and never downloads or writes files. Use `-Force` to rebuild a managed stage
@@ -565,6 +563,15 @@ Select **Use pull request packaging** (`fast_packaging`) on a manual Full run
 to match PR builds across all six kits. Both policies run the same checks.
 Each installer job reports the selected kit's compression mode, size in bytes
 and NSIS compile time separately from the total test duration.
+
+The **Installer packaging** table in the job summary and log times shared test
+fixtures, preparation of the selected kit's NSIS inputs, compilation, and
+installer size and version checks. Input preparation includes the compiler
+file list, repair index and scanner for bundled kits. The table excludes
+the companion installer. A failed operation shows its elapsed time and later
+operations are omitted. Payload staging and the live installer lifecycle
+have separate timings. The installer test duration already includes packaging
+and the lifecycle, so avoid adding those times to it.
 
 The four required check names stay the same. The three compiler checks report
 their results individually. `Windows x64` is the final check for mode selection,

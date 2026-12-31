@@ -105,20 +105,48 @@ function New-PayloadManifest($Release, $Kit, [string]$Root, [switch]$Packaged) {
     }
 }
 
-function Get-PayloadInventory([string]$Root, $Paths, [ValidateRange('Positive')][int]$BatchSize = 5000) {
-    # Get-PayloadFiles has loaded the in-memory scanner and validated all paths.
+function Get-PayloadInventory([string]$Root, $Paths, [ValidateRange('Positive')][int]$BatchSize = 500) {
+    # Each batch owns separate slots so completion order cannot change the manifest.
     $files = [object[]]::new($Paths.Count)
+    $starts = @(for ($i = 0; $i -lt $Paths.Count; $i += $BatchSize) { $i })
     $workers = [math]::Min(6, [Environment]::ProcessorCount)
     $total = 0L
-    if ($Paths.Count -ge 5000) { Write-Host "  Checking $($Paths.Count) compiler files in $Root" }
-    for ($first = 0; $first -lt $Paths.Count; $first += $BatchSize) {
-        $end = [math]::Min($first + $BatchSize, $Paths.Count)
-        $total += [DevCpp.Build.PayloadInventory]::HashRange($Root, $Paths, $files, $first, $end, $workers)
-        if ($end % 5000 -eq 0) {
-            Write-Host "  Computed SHA-256 for $end of $($Paths.Count) files"
+    $checked = 0
+    $nextReport = 5000
+    if ($Paths.Count -ge $nextReport) { Write-Host "  Checking $($Paths.Count) compiler files in $Root" }
+    $starts | ForEach-Object -ThrottleLimit $workers -Parallel {
+        Set-StrictMode -Version 3.0
+        $ErrorActionPreference = 'Stop'
+        $names = $using:Paths
+        $records = $using:files
+        $first = $_
+        $end = [math]::Min($first + $using:BatchSize, $names.Count)
+        $bytes = 0L
+        $sha = [Security.Cryptography.SHA256]::Create()
+        try {
+            for ($i = $first; $i -lt $end; $i++) {
+                $relative = $names[$i]
+                $stream = [IO.File]::OpenRead([IO.Path]::Combine($using:Root, $relative))
+                try {
+                    $hash = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '').ToLowerInvariant()
+                    $size = $stream.Length
+                    $records[$i] = [ordered]@{ path = $relative; size = $size; sha256 = $hash }
+                    $bytes += $size
+                } finally { $stream.Dispose() }
+            }
+        } finally { $sha.Dispose() }
+        [pscustomobject]@{ Files = $end - $first; Bytes = $bytes }
+    } | ForEach-Object {
+        $total += $_.Bytes
+        $checked += $_.Files
+        if ($checked -ge $nextReport) {
+            Write-Host "  Computed SHA-256 for $checked of $($Paths.Count) files"
+            $nextReport += 5000
         }
     }
-    if ([array]::IndexOf($files, $null) -ge 0) { throw "Incomplete SHA-256 inventory in $Root." }
+    if ($checked -ne $Paths.Count -or [array]::IndexOf($files, $null) -ge 0) {
+        throw "Incomplete SHA-256 inventory in $Root."
+    }
     return @{ Files = $files; TotalBytes = $total }
 }
 
