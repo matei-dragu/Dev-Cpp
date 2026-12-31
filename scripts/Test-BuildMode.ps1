@@ -191,6 +191,13 @@ if (!$invocation.Contains('-LifecycleMetrics $lifecycle') -or
     !$report.Contains('>> $env:GITHUB_STEP_SUMMARY')) {
     throw 'Report installer operations, outcomes, run times and verification times even on failure.'
 }
+if (!$report.Contains("if (`$metrics['Timings'])") -or
+    !$report.Contains('foreach ($entry in $metrics.Timings.GetEnumerator())') -or
+    !$report.Contains('| $($entry.Key) | $($entry.Value.Result) | $duration |') -or
+    !$report.Contains('$packagingSummary >> $env:GITHUB_STEP_SUMMARY')) {
+    throw 'Report completed and failed packaging operations separately from the installer lifecycle.'
+}
+& "$PSScriptRoot/tests/Test-InstallerTimings.ps1"
 
 # The core job covers both compiler-free kits. Bundle jobs still need the
 # default kit to test upgrades and rejection of incompatible downgrades.

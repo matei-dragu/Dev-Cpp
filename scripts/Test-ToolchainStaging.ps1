@@ -175,12 +175,12 @@ try {
     }
     Write-Host '[OK] Repeatable combined stage, split hosts, licenses, runtime files and Clang fixture.'
 
-    # Use small batches to cover concurrent workers and a partial last batch.
+    # A trailing separator and partial last batch must leave the inventory unchanged.
     $hashBatches = {
         & (Get-Module ToolchainStaging) {
             param($root)
             Get-PayloadInventory $root (Get-PayloadFiles $root) -BatchSize 5
-        } "$stage/payload"
+        } "$stage/payload/"
     }
     $locked = [IO.File]::Open("$stage/payload/toolchains/test-clang/COPYING", 'Open', 'Read', 'None')
     try {

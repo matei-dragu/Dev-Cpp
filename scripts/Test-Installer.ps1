@@ -19,7 +19,8 @@ Optional hashtable for preparation status and timings.
 .PARAMETER FastPackaging
 Store disposable test payloads without compression when they fit safely in NSIS.
 .PARAMETER PackagingMetrics
-Optional hashtable for the selected kit's compression mode, bytes and NSIS seconds.
+Optional hashtable for shared fixture timing and the selected kit's packaging
+timings, compression mode, bytes and NSIS seconds. Excludes companion builds.
 .PARAMETER LifecycleMetrics
 Optional list of live installer operations, results and timings in execution order.
 Compile-only runs leave this list empty.
@@ -520,7 +521,9 @@ $stage = Join-Path $parent ('.installer-test-' + [IO.Path]::GetRandomFileName())
 $companion = $null
 $null = New-Item -ItemType Directory -Path $stage
 try {
-    New-InstallerTestInputs $stage $selected $makeNsis
+    Measure-InstallerPackagingStep $PackagingMetrics 'Prepare test fixtures' {
+        New-InstallerTestInputs $stage $selected $makeNsis
+    }
     if ($BundleOnly -and $FastPackaging) {
         # Both kits read the same fixtures and write distinct installers. Only
         # the bundle generates the scanner and repair files in this stage.

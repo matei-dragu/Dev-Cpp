@@ -161,11 +161,31 @@ function Get-InstallerPayload([string]$Stage, $Layout) {
 }
 
 function Get-PayloadFiles([string]$Root) {
-    # Use one scanner for the entire PowerShell process, even across module reloads.
-    if (!('DevCpp.Build.PayloadInventory' -as [type])) {
-        Add-Type -LiteralPath "$PSScriptRoot/PayloadInventory.cs"
+    # Inspect each directory before descending, including empty directories.
+    $directory = [IO.DirectoryInfo]::new($Root)
+    if ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Link in compiler payload: $Root" }
+    $prefix = $directory.FullName.Length
+    if (![IO.Path]::EndsInDirectorySeparator($directory.FullName)) { $prefix++ }
+    $pending = [Collections.Generic.Stack[IO.DirectoryInfo]]::new()
+    $pending.Push($directory)
+    $paths = [Collections.Generic.List[string]]::new()
+    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    while ($pending.Count) {
+        foreach ($entry in $pending.Pop().EnumerateFileSystemInfos()) {
+            if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw "Link in compiler payload: $($entry.FullName)"
+            }
+            $relative = $entry.FullName.Substring($prefix).Replace('\', '/')
+            if (!$seen.Add($relative)) { throw "Conflicting Windows payload path '$relative'." }
+            if ($entry -is [IO.DirectoryInfo]) {
+                $pending.Push($entry)
+            } else {
+                $paths.Add($relative)
+            }
+        }
     }
-    return ,([DevCpp.Build.PayloadInventory]::GetPaths($Root))
+    $paths.Sort([StringComparer]::Ordinal)
+    return ,$paths
 }
 
 function Write-ToolchainRepairIndex([string]$Path, $Manifest, [string]$Digest, [string]$Prefix) {
@@ -369,28 +389,50 @@ function Get-InstallerCompilerPlan([string]$Stage, $Layout, $Manifest, [switch]$
     }
 }
 
+function Measure-InstallerPackagingStep([hashtable]$Metrics, [string]$Operation, [scriptblock]$Action) {
+    # Pass the action's output and errors through unchanged. Only started steps
+    # get a timing, including partial time when an operation throws.
+    $result = 'failure'
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    try {
+        & $Action
+        $result = 'success'
+    } finally {
+        $timer.Stop()
+        if ($null -ne $Metrics) {
+            $Metrics['Timings'] ??= [ordered]@{}
+            $Metrics.Timings[$Operation] = [pscustomobject]@{ Result = $result; Duration = $timer.Elapsed }
+        }
+    }
+}
+
 function Invoke-InstallerCompiler([string]$Stage, $Layout, [string]$Compiler, $Manifest,
     [switch]$FastPackaging, [hashtable]$Metrics) {
-    $plan = Get-InstallerCompilerPlan $Stage $Layout $Manifest -FastPackaging:$FastPackaging
+    $Metrics ??= @{}
+    $plan = Measure-InstallerPackagingStep $Metrics 'Prepare NSIS inputs' {
+        Get-InstallerCompilerPlan $Stage $Layout $Manifest -FastPackaging:$FastPackaging
+    }
     $options = $plan.Arguments
     $mode = $plan.Mode
     Write-Host "Compiling $($Layout.FileName) with NSIS ($mode)"
-    $timer = [Diagnostics.Stopwatch]::StartNew()
-    & $Compiler @options | Out-Host
-    $timer.Stop()
-    if ($LASTEXITCODE -ne 0) { throw "NSIS compilation failed with exit code $LASTEXITCODE." }
-    $metadata = $Layout.Metadata
-    $package = Get-Item -LiteralPath (Join-Path $Stage $Layout.FileName)
-    if (!$package.Length) { throw "Empty installer $package." }
-    Assert-ReleaseBinary $package.FullName $metadata.Name $metadata.FileVersion $metadata.Version
-    $seconds = [math]::Round($timer.Elapsed.TotalSeconds, 1)
-    if ($null -ne $Metrics) {
-        $Metrics.Mode = $mode
-        $Metrics.Bytes = $package.Length
-        $Metrics.Seconds = $seconds
+    Measure-InstallerPackagingStep $Metrics 'Compile installer' {
+        & $Compiler @options | Out-Host
+        if ($LASTEXITCODE -ne 0) { throw "NSIS compilation failed with exit code $LASTEXITCODE." }
     }
+    $metadata = $Layout.Metadata
+    $package = Measure-InstallerPackagingStep $Metrics 'Verify installer size and version' {
+        $file = Get-Item -LiteralPath (Join-Path $Stage $Layout.FileName)
+        if (!$file.Length) { throw "Empty installer $file." }
+        Assert-ReleaseBinary $file.FullName $metadata.Name $metadata.FileVersion $metadata.Version
+        $file
+    }
+    # Keep the existing summary's seconds scoped to NSIS alone.
+    $seconds = [math]::Round($Metrics.Timings['Compile installer'].Duration.TotalSeconds, 1)
+    $Metrics.Mode = $mode
+    $Metrics.Bytes = $package.Length
+    $Metrics.Seconds = $seconds
     Write-Host "[OK] $($package.Name) version $($metadata.Version), $($package.Length) bytes, NSIS ${seconds}s ($mode)"
     return $package.FullName
 }
 
-Export-ModuleMember -Function Remove-BuildStage, Set-InstallerRelease, Get-NsisScripts, Get-InstallerOptions, Get-InstallerLayout, Copy-InstallerInputs, Copy-InstallerFonts, New-InstallerTestInputs, Assert-NoLegacyLaunchers, Get-InstallerPayload, Get-PayloadFiles, Get-InstallerCompression, Get-InstallerCompilerPlan, Invoke-InstallerCompiler
+Export-ModuleMember -Function Remove-BuildStage, Set-InstallerRelease, Get-NsisScripts, Get-InstallerOptions, Get-InstallerLayout, Copy-InstallerInputs, Copy-InstallerFonts, New-InstallerTestInputs, Assert-NoLegacyLaunchers, Get-InstallerPayload, Get-PayloadFiles, Get-InstallerCompression, Get-InstallerCompilerPlan, Measure-InstallerPackagingStep, Invoke-InstallerCompiler

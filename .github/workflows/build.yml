@@ -225,6 +225,22 @@ jobs:
             if ($metrics['Mode']) {
               "packaging=$($metrics.Mode), $($metrics.Bytes) bytes, $($metrics.Seconds)s" >> $env:GITHUB_OUTPUT
             }
+            if ($metrics['Timings']) {
+              $packagingSummary = @(
+                "### Installer packaging — $env:VARIANT"
+                'Fixtures are shared. The remaining times cover the selected kit only.'
+                ''
+                '| Operation | Result | Duration |'
+                '| --- | --- | ---: |'
+                foreach ($entry in $metrics.Timings.GetEnumerator()) {
+                  $duration = $entry.Value.Duration.ToString('hh\:mm\:ss\.fff')
+                  "| $($entry.Key) | $($entry.Value.Result) | $duration |"
+                }
+                ''
+              )
+              $packagingSummary >> $env:GITHUB_STEP_SUMMARY
+              $packagingSummary | Write-Host
+            }
             if ($lifecycle.Count) {
               @(
                 '### Installer lifecycle'
