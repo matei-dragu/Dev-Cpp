@@ -609,8 +609,9 @@ layout to weigh time saved against extra runner minutes.
 Under **Actions → Benchmark WinLibs packaging → Run workflow**, choose one
 round for a smoke test or three rounds for a comparison. The manual workflow
 uses uncompressed PR packaging and stops if the verified inputs exceed the
-NSIS size budget. Choose at most one of the font, uninstall and buffer
-comparisons. Ordinary PRs, pushes and release builds keep their existing settings.
+NSIS size budget. Choose at most one comparison (fonts, uninstall commands,
+output buffers or version readers). Ordinary PRs, pushes and release builds
+keep their existing settings.
 
 By default, each font variant runs on a separate Windows runner. Each round
 compares **Grouped** (one NSIS `File` command per directory) with **Recursive**
@@ -677,6 +678,32 @@ a candidate qualifies for follow-up on both kits if its median paired compile
 time drops by at least 0.5 seconds and its median paired verified iteration
 time does not increase. A single round only checks that the benchmark works.
 
+To isolate the cost of reading Windows version information, enable **Compare
+PowerShell and direct .NET version reads on fresh builds without fonts**.
+
+```powershell
+gh workflow run benchmark-winlibs.yml --repo matei-dragu/Dev-Cpp --ref master -f rounds=3 -f compare_version_readers=true
+```
+
+Three rounds produce six fresh `winlibs-no-fonts` builds on one Windows
+runner. Both readers use DirectInclude and a fixed 32 MiB output buffer.
+PowerShell goes first in rounds 1 and 3. Direct goes first in round 2.
+Each trial reads version information once, after checking the installer size
+and before extraction. The comparison rejects differences in installer size.
+
+- **PowerShell** repeats `Get-Item` and reads the file's `.VersionInfo` property.
+- **Direct** reuses the absolute path from the size check and calls
+  `[System.Diagnostics.FileVersionInfo]::GetVersionInfo()`. Its extra lookup
+  time is zero. PowerShell's property can call this same .NET method.
+
+The report separates **Lookup**, **Read** and **Compare** in seconds. Both
+readers check the product name, file and product version strings and both
+numeric versions. The existing **Version check** timer includes these steps
+and call overhead. Paired differences are **Direct minus PowerShell** within
+each round. Compare the median difference in **Version check** with **Exit
+to extraction** and **Verified iteration** to see whether any savings carry
+through the full build. A slow read alone cannot identify the cause of a wait.
+
 Each trial instruments a disposable copy of the NSIS script and its generated
 include. All comparisons retain the explicit uninstall list, repair index
 and directory checks.
@@ -700,7 +727,7 @@ counts toward the verified iteration and falls outside the compile timer.
 - **Read markers** reads and validates the timing files. **Output analysis**
   processes the file size and CPU samples collected during compilation.
 - **Size check** looks up the installer and checks that it is nonempty. **Version check**
-  measures the complete release metadata check, including its own file lookup.
+  measures the complete release metadata check, including any additional lookup.
   **Size + version** is the subtotal for these two steps. Count it only once.
 - **Other** includes process bookkeeping, disposal and logging.
 
