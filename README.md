@@ -480,6 +480,13 @@ a string loaded from the compiled resource. GDB must hit a C++ breakpoint,
 read the expected argument and continue to a normal exit. A separate build
 with `-pg` must produce profiling data that gprof can read.
 
+The script runs the WinLibs x86 and x64 tests concurrently, each in its own
+temporary project. Other toolchains run one target at a time. The script
+groups output by target and reports the elapsed time for each toolchain.
+For staged and installed kits, it verifies all compiler files before and
+after the tests, outside that timing. Use `-SequentialTargets` to run the
+same WinLibs checks one at a time for comparison.
+
 The script removes its temporary projects under `build/` and returns a
 nonzero exit code if any check fails. The [Windows workflow](.github/workflows/build.yml)
 tests w64devkit in every validation mode. In Fast and Full modes, WinLibs,
