@@ -241,20 +241,25 @@ Write-Host "[OK] $($standard.Count) bundle jobs by default and $($split.Count) f
 
 $profiling = Read-DistributionYaml -Path "$PSScriptRoot/../.github/workflows/benchmark-winlibs.yml" -Offline
 $probe = $profiling.jobs.benchmark
-foreach ($option in 'compare_fonts','compare_uninstall','compare_buffers') {
+foreach ($option in 'compare_fonts','compare_uninstall','compare_buffers','compare_version_readers') {
     $setting = $profiling.on.workflow_dispatch.inputs[$option]
     if ($setting.type -cne 'boolean' -or $setting.default -isnot [bool] -or $setting.default) {
         throw "Benchmark option $option must be disabled by default."
     }
 }
-$variantMatrix = '${{ fromJSON((inputs.compare_fonts || inputs.compare_uninstall || inputs.compare_buffers) && ''["winlibs-no-fonts"]'' || ''["winlibs-no-fonts","winlibs-fonts"]'') }}'
-$conflicts = '(inputs.compare_fonts && inputs.compare_uninstall) || (inputs.compare_buffers && (inputs.compare_fonts || inputs.compare_uninstall))'
+$variantMatrix = '${{ fromJSON((inputs.compare_fonts || inputs.compare_uninstall || inputs.compare_buffers || inputs.compare_version_readers) && ''["winlibs-no-fonts"]'' || ''["winlibs-no-fonts","winlibs-fonts"]'') }}'
+$conflicts = '(inputs.compare_fonts && inputs.compare_uninstall) || ' +
+    '(inputs.compare_buffers && (inputs.compare_fonts || inputs.compare_uninstall)) || ' +
+    '(inputs.compare_version_readers && (inputs.compare_fonts || inputs.compare_uninstall || inputs.compare_buffers))'
 $benchmarkStep = @'
 $variants = @($env:VARIANT)
 if ($env:COMPARE_FONTS -eq 'true') { $variants += 'winlibs-fonts' }
-$uninstall = $env:COMPARE_UNINSTALL -eq 'true'
-$buffers = $env:COMPARE_BUFFERS -eq 'true'
-./scripts/Benchmark-InstallerCompression.ps1 -WinLibsPackaging -Variant $variants -Iterations $env:ROUNDS -CompareUninstall:$uninstall -CompareBuffers:$buffers
+$comparison = @{
+  CompareUninstall = $env:COMPARE_UNINSTALL -eq 'true'
+  CompareBuffers = $env:COMPARE_BUFFERS -eq 'true'
+  CompareVersionReaders = $env:COMPARE_VERSION_READERS -eq 'true'
+}
+./scripts/Benchmark-InstallerCompression.ps1 -WinLibsPackaging -Variant $variants -Iterations $env:ROUNDS @comparison
 '@
 if ($profiling.on.Count -ne 1 -or !$profiling.on.Contains('workflow_dispatch') -or
     $profiling.permissions.Count -ne 1 -or $profiling.permissions.contents -cne 'read' -or
@@ -271,6 +276,7 @@ if ($profiling.on.Count -ne 1 -or !$profiling.on.Contains('workflow_dispatch') -
     $probe.steps[-1].env.COMPARE_FONTS -cne '${{ inputs.compare_fonts }}' -or
     $probe.steps[-1].env.COMPARE_UNINSTALL -cne '${{ inputs.compare_uninstall }}' -or
     $probe.steps[-1].env.COMPARE_BUFFERS -cne '${{ inputs.compare_buffers }}' -or
+    $probe.steps[-1].env.COMPARE_VERSION_READERS -cne '${{ inputs.compare_version_readers }}' -or
     ($probe.steps[-1].run.Trim() -replace '\r') -cne ($benchmarkStep -replace '\r')) {
     throw 'The standalone NSIS benchmark must be manual, read-only and cover both WinLibs kits.'
 }

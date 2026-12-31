@@ -174,11 +174,39 @@ function Get-ReleaseMetadata {
 
 function Assert-ReleaseBinary([string]$Path, [string]$Name, [string]$FileVersion, [string]$ProductVersion) {
     $info = (Get-Item -LiteralPath $Path).VersionInfo
+    Assert-ReleaseVersionInfo $info $Path $Name $FileVersion $ProductVersion
+}
+
+function Assert-ReleaseVersionInfo($Info, [string]$Path, [string]$Name, [string]$FileVersion, [string]$ProductVersion) {
     $numeric = $info.FileMajorPart, $info.FileMinorPart, $info.FileBuildPart, $info.FilePrivatePart -join '.'
     $numericProduct = $info.ProductMajorPart, $info.ProductMinorPart, $info.ProductBuildPart, $info.ProductPrivatePart -join '.'
     if ($info.ProductName -cne $Name -or $info.FileVersion -cne $FileVersion -or
         $numeric -cne $FileVersion -or $numericProduct -cne $FileVersion -or $info.ProductVersion -cne $ProductVersion) {
         throw "Expected $Name $ProductVersion (file $FileVersion) at $Path. Found '$($info.ProductName)' '$($info.ProductVersion)' (file '$($info.FileVersion)', numeric $numeric, product $numericProduct)."
+    }
+}
+
+# Only the manual benchmark calls this. Read each fresh output exactly once.
+function Measure-ReleaseBinaryVersion([IO.FileInfo]$File, $Metadata,
+    [Parameter(Mandatory)][ValidateSet('PowerShell','Direct')][string]$Reader) {
+    $path = $File.FullName
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    if ($Reader -eq 'PowerShell') {
+        $item = Get-Item -LiteralPath $path
+        $lookup = $timer.Elapsed
+        $info = $item.VersionInfo
+    } else {
+        # Reuse the absolute path from the size check. No second Get-Item.
+        $lookup = [timespan]::Zero
+        $info = [Diagnostics.FileVersionInfo]::GetVersionInfo($path)
+    }
+    $readEnd = $timer.Elapsed
+    Assert-ReleaseVersionInfo $info $path $Metadata.Name $Metadata.FileVersion $Metadata.Version
+    $timer.Stop()
+    [ordered]@{
+        VersionLookupSeconds = [math]::Round($lookup.TotalSeconds, 6)
+        VersionReadSeconds = [math]::Round(($readEnd - $lookup).TotalSeconds, 6)
+        VersionCompareSeconds = [math]::Round(($timer.Elapsed - $readEnd).TotalSeconds, 6)
     }
 }
 
@@ -190,4 +218,4 @@ function Set-ReleaseFile([string]$Path, [string]$Content, [switch]$CheckOnly) {
     [IO.File]::WriteAllText($Path, $expected.Replace("`n", [Environment]::NewLine))
 }
 
-Export-ModuleMember -Function Get-ReleaseMetadata, Assert-ReleaseBinary, Set-ReleaseFile
+Export-ModuleMember -Function Get-ReleaseMetadata, Assert-ReleaseBinary, Measure-ReleaseBinaryVersion, Set-ReleaseFile

@@ -3,6 +3,7 @@
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 Import-Module "$PSScriptRoot/../WinLibsPackaging.psm1" -Scope Local
+$metadataModule = Import-Module "$PSScriptRoot/../ReleaseMetadata.psm1" -Scope Local -PassThru
 
 function Assert-Rejected([scriptblock]$Action, [string]$Reason) {
     try { & $Action }
@@ -131,6 +132,78 @@ if (!($smoke -match 'single round is a smoke test') -or ($smoke -match 'the targ
     throw 'A single uninstall comparison must only report a smoke test.'
 }
 Write-Host '[OK] Paired uninstall strategy order, differences, target reporting and incompatible comparisons.'
+
+# Check the same release assertions used by both readers, including numeric
+# versions that disagree with otherwise correct version strings.
+$info = @{
+    ProductName = 'Fixture'; FileVersion = '1.2.3.4'; ProductVersion = '1.2.3-dev'
+    FileMajorPart = 1; FileMinorPart = 2; FileBuildPart = 3; FilePrivatePart = 4
+    ProductMajorPart = 1; ProductMinorPart = 2; ProductBuildPart = 3; ProductPrivatePart = 4
+}
+$checkInfo = { param($data) Assert-ReleaseVersionInfo $data 'fixture' 'Fixture' '1.2.3.4' '1.2.3-dev' }
+& $metadataModule $checkInfo $info
+foreach ($field in $info.Keys) {
+    $wrong = $info.Clone()
+    $wrong[$field] = '99'
+    Assert-Rejected { & $metadataModule $checkInfo $wrong } 'Expected Fixture'
+}
+$textFile = Get-Item -LiteralPath $PSCommandPath
+$metadata = @{ Name = 'Fixture'; FileVersion = '1.2.3.4'; Version = '1.2.3-dev' }
+foreach ($reader in 'PowerShell','Direct') {
+    Assert-Rejected { Measure-ReleaseBinaryVersion $textFile $metadata -Reader $reader } 'Expected Fixture'
+}
+
+$readers = @(Get-WinLibsPackagingTrials 3 $plain -CompareVersionReaders)
+if (($readers.VersionReader -join ',') -cne 'PowerShell,Direct,Direct,PowerShell,PowerShell,Direct' -or
+    ($readers.Iteration -join ',') -cne '1,1,2,2,3,3' -or ($readers.Strategy -cne 'DirectInclude') -or
+    ($readers.Variant -cne $plain) -or ($readers.BufferMiB -ne 32) -or ($readers.InlineUninstall -contains $true)) {
+    throw 'Expected alternating version readers on fresh builds with identical packaging.'
+}
+Assert-Rejected { Get-WinLibsPackagingTrials 1 $fonts -CompareVersionReaders } 'requires only winlibs-no-fonts'
+Assert-Rejected { Get-WinLibsPackagingTrials 1 $plain,$fonts -CompareVersionReaders } 'requires only winlibs-no-fonts'
+Assert-Rejected { Get-WinLibsPackagingTrials 1 -CompareVersionReaders -CompareBuffers } 'cannot be combined'
+Assert-Rejected { Get-WinLibsPackagingTrials 1 -CompareVersionReaders -CompareUninstall } 'cannot be combined'
+
+# The paired median read difference is 0.2 s, while the two read medians
+# differ by 0.1 s. Keep sub-millisecond lookup and comparison differences.
+$readerRows = @(foreach ($trial in $readers) {
+    $i = $trial.Iteration - 1
+    $direct = $trial.VersionReader -ceq 'Direct'
+    $read = if ($direct) { @(1.5,1.3,2.2)[$i] } else { @(1,1.4,2)[$i] }
+    $row = $samples[0].PSObject.Copy()
+    $row.Iteration = $trial.Iteration
+    $row.Strategy = $trial.Strategy
+    $row | Add-Member BufferMiB $trial.BufferMiB
+    $row | Add-Member VersionReader $trial.VersionReader
+    $row | Add-Member VersionLookupSeconds $(if ($direct) { 0 } else { 0.000021 })
+    $row | Add-Member VersionReadSeconds $read
+    $row | Add-Member VersionCompareSeconds $(if ($direct) { 0.000004 } else { 0.000003 })
+    $row.VersionCheckSeconds = $read + 0.001
+    $row.BinaryCheckSeconds = $row.VersionCheckSeconds + $row.SizeCheckSeconds
+    $row.ExitToExtractionSeconds = $row.BinaryCheckSeconds + 0.5
+    $row.IterationSeconds = $row.CompileSeconds + $row.ExitToExtractionSeconds + 3
+    $row
+})
+$readerMedians = @($readerRows[3,1] | Select-Object * -ExcludeProperty Iteration)
+$readerReport = { Format-WinLibsPackagingReport $readerRows $readerMedians 3 $writes $writeMedian -CompareVersionReaders }
+$summary = & $readerReport
+if (!($summary -cmatch 'Direct minus PowerShell') -or ($summary -cmatch 'Recursive|qualifies for confirmation') -or
+    $summary -cnotcontains '| Median | -0.000021 | 0.2 | 0.000001 | 0.2 | 0.2 | 0 | 0.2 |' -or
+    $summary -cnotcontains '| Median | Direct | 0 | 1.5 | 0.000004 | 1.501 |') {
+    throw 'Incorrect version reader timings or paired differences.'
+}
+$single = $readerRows[0,1]
+$smoke = Format-WinLibsPackagingReport $single ($single | Select-Object * -ExcludeProperty Iteration) 1 $writes[0] $writeMedian -CompareVersionReaders
+if (!($smoke -match 'single round is a smoke test') -or ($smoke -match 'the target')) {
+    throw 'A single version reader comparison must only report a smoke test.'
+}
+foreach ($field in 'InstallerBytes','BufferMiB','VersionReader') {
+    $saved = $readerRows[1].$field
+    $readerRows[1].$field = if ($field -eq 'VersionReader') { 'PowerShell' } else { $saved + 1 }
+    Assert-Rejected $readerReport 'Mismatched version reader'
+    $readerRows[1].$field = $saved
+}
+Write-Host '[OK] Version assertions, reader order, fixed inputs, paired medians and sub-millisecond timings.'
 
 $buffers = @(Get-WinLibsPackagingTrials 3 $plain -CompareBuffers)
 if (($buffers.BufferMiB -join ',') -cne '32,4,64,16,4,16,32,64,16,64,4,32' -or

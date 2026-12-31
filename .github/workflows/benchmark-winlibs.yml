@@ -21,20 +21,24 @@ on:
         description: Compare 4, 16, 32 and 64 MiB NSIS output buffers on one runner without fonts
         type: boolean
         default: false
+      compare_version_readers:
+        description: Compare PowerShell and direct .NET version reads on fresh builds without fonts
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   benchmark:
-    name: NSIS (${{ inputs.compare_buffers && 'output buffers' || inputs.compare_uninstall && 'uninstall include' || inputs.compare_fonts && 'paired fonts' || matrix.variant }})
+    name: NSIS (${{ inputs.compare_version_readers && 'version readers' || inputs.compare_buffers && 'output buffers' || inputs.compare_uninstall && 'uninstall include' || inputs.compare_fonts && 'paired fonts' || matrix.variant }})
     runs-on: windows-2022
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         # Each opt-in comparison needs just one runner and one compiler stage.
-        variant: ${{ fromJSON((inputs.compare_fonts || inputs.compare_uninstall || inputs.compare_buffers) && '["winlibs-no-fonts"]' || '["winlibs-no-fonts","winlibs-fonts"]') }}
+        variant: ${{ fromJSON((inputs.compare_fonts || inputs.compare_uninstall || inputs.compare_buffers || inputs.compare_version_readers) && '["winlibs-no-fonts"]' || '["winlibs-no-fonts","winlibs-fonts"]') }}
     defaults:
       run:
         shell: pwsh
@@ -58,8 +62,11 @@ jobs:
             Templates
 
       - name: Reject conflicting comparisons
-        if: (inputs.compare_fonts && inputs.compare_uninstall) || (inputs.compare_buffers && (inputs.compare_fonts || inputs.compare_uninstall))
-        run: throw 'Choose only one comparison (fonts, uninstall or buffers).'
+        if: >-
+          (inputs.compare_fonts && inputs.compare_uninstall) ||
+          (inputs.compare_buffers && (inputs.compare_fonts || inputs.compare_uninstall)) ||
+          (inputs.compare_version_readers && (inputs.compare_fonts || inputs.compare_uninstall || inputs.compare_buffers))
+        run: throw 'Choose only one comparison (fonts, uninstall, buffers or version readers).'
 
       - name: Restore NSIS and YAML parser downloads
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -91,9 +98,13 @@ jobs:
           COMPARE_FONTS: ${{ inputs.compare_fonts }}
           COMPARE_UNINSTALL: ${{ inputs.compare_uninstall }}
           COMPARE_BUFFERS: ${{ inputs.compare_buffers }}
+          COMPARE_VERSION_READERS: ${{ inputs.compare_version_readers }}
         run: |
           $variants = @($env:VARIANT)
           if ($env:COMPARE_FONTS -eq 'true') { $variants += 'winlibs-fonts' }
-          $uninstall = $env:COMPARE_UNINSTALL -eq 'true'
-          $buffers = $env:COMPARE_BUFFERS -eq 'true'
-          ./scripts/Benchmark-InstallerCompression.ps1 -WinLibsPackaging -Variant $variants -Iterations $env:ROUNDS -CompareUninstall:$uninstall -CompareBuffers:$buffers
+          $comparison = @{
+            CompareUninstall = $env:COMPARE_UNINSTALL -eq 'true'
+            CompareBuffers = $env:COMPARE_BUFFERS -eq 'true'
+            CompareVersionReaders = $env:COMPARE_VERSION_READERS -eq 'true'
+          }
+          ./scripts/Benchmark-InstallerCompression.ps1 -WinLibsPackaging -Variant $variants -Iterations $env:ROUNDS @comparison
