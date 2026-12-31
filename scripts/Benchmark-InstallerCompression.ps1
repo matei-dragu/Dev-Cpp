@@ -15,9 +15,9 @@ By default the benchmark uses release compression.
 Compare eligible compression settings against each kit's release mode.
 Writes separate reports in build/benchmarks/nsis/comparison/.
 .PARAMETER WinLibsPackaging
-Manual GitHub Actions only. Compare grouped and recursive NSIS File commands
-and measure time from the end of the script to compiler exit. Both strategies
-use the same verified WinLibs payload and uncompressed PR packaging.
+Manual GitHub Actions only. Compare grouped and recursive NSIS File commands,
+sampling output size and timing finalization through compiler exit. Both
+strategies use the same verified WinLibs payload and uncompressed PR packaging.
 #>
 [CmdletBinding(DefaultParameterSetName = 'Policy')]
 param(
@@ -63,7 +63,7 @@ foreach ($layout in $layouts) {
     }
 }
 
-function Measure-Compiler([string]$Stage, [string[]]$Arguments) {
+function Measure-Compiler([string]$Stage, [string[]]$Arguments, [string]$OutputPath) {
     # The root makensis.exe is a launcher. Measure the actual compiler process.
     $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $nsisRoot 'Bin/makensis.exe'))
     $start.WorkingDirectory = $Stage
@@ -74,6 +74,11 @@ function Measure-Compiler([string]$Stage, [string[]]$Arguments) {
     $start.RedirectStandardError = $true
     foreach ($arg in $Arguments) { $start.ArgumentList.Add($arg) }
 
+    if ($WinLibsPackaging) {
+        $outputFile = [IO.FileInfo]::new($OutputPath)
+        if ($outputFile.Exists) { throw "Unexpected output before NSIS compilation: $OutputPath" }
+        $sizes = [Collections.Generic.List[object]]::new()
+    }
     $peak = 0L
     $timer = [Diagnostics.Stopwatch]::StartNew()
     $process = [Diagnostics.Process]::Start($start)
@@ -81,6 +86,14 @@ function Measure-Compiler([string]$Stage, [string[]]$Arguments) {
         $stdout = $process.StandardOutput.ReadToEndAsync()
         $stderr = $process.StandardError.ReadToEndAsync()
         while (!$process.WaitForExit(50)) {
+            if ($WinLibsPackaging) {
+                # Sample metadata on the existing polling cycle without opening the file.
+                # Keep the first observation and each change, including zero-length files.
+                $outputFile.Refresh()
+                if ($outputFile.Exists -and (!$sizes.Count -or $outputFile.Length -ne $sizes[-1].Bytes)) {
+                    $sizes.Add(@{ Utc = [datetime]::UtcNow; Bytes = $outputFile.Length })
+                }
+            }
             $process.Refresh()
             # The process can exit between the wait and the counter read.
             try { $peak = [math]::Max($peak, $process.PeakWorkingSet64) }
@@ -96,6 +109,7 @@ function Measure-Compiler([string]$Stage, [string[]]$Arguments) {
             # Match the marker files' UTC timestamps to the actual compiler process.
             $measurement.StartedUtc = $process.StartTime.ToUniversalTime()
             $measurement.ExitedUtc = $process.ExitTime.ToUniversalTime()
+            $measurement.OutputSizes = $sizes
         }
         [pscustomobject]$measurement
     } finally {
@@ -200,14 +214,18 @@ function Measure-InstallerKit($Layout, [string]$Stage, [string]$Reader) {
             }
             $planSeconds = [math]::Round($iteration.Elapsed.TotalSeconds, 3)
             Write-Host "[$i/$Iterations] $($kit.Id) with $label, $files input files."
-            $compilation = Measure-Compiler $Stage $plan.Arguments
+            $compilation = Measure-Compiler $Stage $plan.Arguments $setup
             if ($WinLibsPackaging) { $timings = Read-WinLibsPackagingProbe $probe $compilation }
             $plan = $null
             $binaryCheck = [Diagnostics.Stopwatch]::StartNew()
-            $size = (Get-Item -LiteralPath $setup).Length
+            $installer = Get-Item -LiteralPath $setup
+            $size = $installer.Length
             if (!$size) { throw "Empty installer $setup." }
             Assert-ReleaseBinary $setup $release.Name $release.FileVersion $release.Version
             $binaryCheck.Stop()
+            if ($WinLibsPackaging) {
+                $outputProfile = Get-WinLibsOutputProfile $compilation $timings.ScriptEndUtc $installer
+            }
             Write-Host "  NSIS finished in $([math]::Round($compilation.Seconds, 3))s. Extracting $size bytes."
 
             $extraction = [Diagnostics.Stopwatch]::StartNew()
@@ -261,6 +279,7 @@ function Measure-InstallerKit($Layout, [string]$Stage, [string]$Reader) {
                 $sample.AfterScriptSeconds = $timings.AfterScriptSeconds
                 $sample.OtherCompileSeconds = $timings.OtherCompileSeconds
                 $sample.CompilerFiles = $manifest.fileCount
+                $sample += $outputProfile
             }
             [pscustomobject]$sample
         }
@@ -299,6 +318,14 @@ function Write-BenchmarkReports([object[]]$Samples, [switch]$Partial) {
             $median.DeleteSeconds = Get-Median $rows.DeleteSeconds
             $median.AfterScriptSeconds = Get-Median $rows.AfterScriptSeconds
             $median.OtherCompileSeconds = Get-Median $rows.OtherCompileSeconds
+            # Avoid converting a missed observation to zero or mixing sample counts.
+            foreach ($key in 'OutputFirstSeenSeconds', 'OutputGrowthSeconds', 'OutputFinalSizeToExitSeconds',
+                'OutputLastWriteToExitSeconds', 'OutputFirstBytes', 'OutputLastBytes', 'OutputIncreases') {
+                $values = @($rows.$key)
+                $median[$key] = if ($values.Count -eq $rows.Count -and $values -notcontains $null) {
+                    Get-Median $values
+                }
+            }
         }
         [pscustomobject]$median
     })

@@ -630,6 +630,22 @@ Each job summary and log breaks **Compile** into four intervals.
 - **Other** covers the remaining compile time, including startup and other script
   processing. The benchmark calculates it separately for each sample.
 
+The **NSIS output observations** table helps explain the time after the script.
+The benchmark checks the output file's size about every 50 ms while NSIS runs.
+
+- **First seen** measures the delay from the last script marker to the first
+  sighting of the file. **Growth** runs from that sighting to the last observed
+  size increase. Compare **First bytes** and **Last bytes** with **Installer bytes**
+  to see how much of the file was visible during polling.
+- **Final size to exit** starts when the last observed size change reaches the
+  verified installer size. **Last write to exit** uses the filesystem's last
+  write timestamp instead. NSIS can keep writing after the size stops changing.
+
+These intervals overlap. A short write can fall between polls, and Windows can
+delay size updates. A dash marks an unavailable observation, including growth
+when no increase was seen. A median is shown only if every round for that
+strategy has a value. Zero is a valid measurement.
+
 Each column has its own median. The interval medians may therefore add up to a
 different value than the median compile time. **Verified iteration** also includes
 preparing NSIS inputs, binary checks, extraction, file verification and cleanup.

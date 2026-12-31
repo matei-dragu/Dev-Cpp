@@ -438,7 +438,7 @@ try {
         [IO.File]::WriteAllText("$prefix.script-end", '1')
         [IO.File]::SetLastWriteTimeUtc("$prefix.script-end", $time)
         $probe = & $readProbe
-        if ($probe.FileSeconds -ne 2 -or $probe.DeleteSeconds -ne 2 -or
+        if ($probe.ScriptEndUtc -ne $time -or $probe.FileSeconds -ne 2 -or $probe.DeleteSeconds -ne 2 -or
             $probe.AfterScriptSeconds -ne 3.5 -or $probe.OtherCompileSeconds -ne 5.5) {
             throw 'Incorrect NSIS probe durations.'
         }
@@ -463,6 +463,45 @@ try {
     [IO.File]::WriteAllLines($include, $changed)
     Assert-Rejected { Set-WinLibsPackagingProbe $probeStage $shared $trials[1] $source } 'Unexpected WinLibs file group'
     Write-Host '[OK] WinLibs comparisons preserve removal paths, measure time to compiler exit and reject invalid markers.'
+
+    # Reproduce size observations independently of filesystem caching and process scheduling.
+    $endUtc = $probe.ScriptEndUtc
+    $binary = @{ Length = 100L; LastWriteTimeUtc = $endUtc.AddSeconds(3.25) }
+    $readOutput = { Get-WinLibsOutputProfile $compilation $endUtc $binary }
+    $compilation.OutputSizes = @(
+        @{ Utc = $endUtc.AddSeconds(0.5); Bytes = 0L }
+        @{ Utc = $endUtc.AddSeconds(1); Bytes = 50L }
+        @{ Utc = $endUtc.AddSeconds(2); Bytes = 100L }
+    )
+    $observed = & $readOutput
+    if ($observed.OutputFirstSeenSeconds -ne 0.5 -or $observed.OutputGrowthSeconds -ne 1.5 -or
+        $observed.OutputFirstBytes -ne 0 -or $observed.OutputLastBytes -ne 100 -or
+        $observed.OutputIncreases -ne 2 -or $observed.OutputFinalSizeToExitSeconds -ne 1.5 -or
+        $observed.OutputLastWriteToExitSeconds -ne 0.25) {
+        throw 'Incorrect output growth or compiler exit timing.'
+    }
+    # A preallocated file can shrink and regain its final size before the last write.
+    $compilation.OutputSizes += @{ Utc = $endUtc.AddSeconds(2.5); Bytes = 90L }
+    $compilation.OutputSizes += @{ Utc = $endUtc.AddSeconds(3); Bytes = 100L }
+    if ((& $readOutput).OutputFinalSizeToExitSeconds -ne 0.5) { throw 'Stale final size observation.' }
+    $compilation.OutputSizes = @($compilation.OutputSizes[2])
+    $observed = & $readOutput
+    if ($null -ne $observed.OutputGrowthSeconds -or $observed.OutputIncreases -ne 0 -or
+        $observed.OutputFinalSizeToExitSeconds -ne 1.5) { throw 'Unexpected growth for a single visible size.' }
+    $compilation.OutputSizes = @(
+        @{ Utc = $endUtc.AddSeconds(1); Bytes = 20L }
+        @{ Utc = $compilation.ExitedUtc.AddMilliseconds(1); Bytes = 100L }
+    )
+    $observed = & $readOutput
+    if ($observed.OutputLastBytes -ne 20 -or $null -ne $observed.OutputFinalSizeToExitSeconds) {
+        throw 'A post-exit sample contributed to output timings.'
+    }
+    $compilation.OutputSizes = @()
+    $binary.LastWriteTimeUtc = $endUtc.AddSeconds(-1)
+    if ((& $readOutput).Values.Where({ $null -ne $_ }).Count) { throw 'Missing observations must stay unavailable.' }
+    $compilation.OutputSizes = @(@{ Utc = $endUtc; Bytes = 2L }, @{ Utc = $endUtc.AddSeconds(-1); Bytes = 3L })
+    Assert-Rejected $readOutput 'out of order'
+    Write-Host '[OK] WinLibs output profiling handles growth, preallocation, missed observations and exit races.'
 
     if ($NativeRepair) {
         if (!$IsWindows) { throw 'Native NSIS repair tests require Windows.' }

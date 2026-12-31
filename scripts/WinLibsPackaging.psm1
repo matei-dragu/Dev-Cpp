@@ -86,11 +86,62 @@ function Read-WinLibsPackagingProbe([string]$Prefix, $Compilation) {
         throw 'NSIS timing intervals exceed the measured compilation time.'
     }
     [pscustomobject]@{
+        ScriptEndUtc = $times[4]
         FileSeconds = [math]::Round($file, 3)
         DeleteSeconds = [math]::Round($delete, 3)
         AfterScriptSeconds = [math]::Round($after, 3)
         OtherCompileSeconds = [math]::Round($other, 3)
     }
+}
+
+function Get-WinLibsOutputProfile($Compilation, [datetime]$ScriptEndUtc, $Installer) {
+    $exitUtc = $Compilation.ExitedUtc
+    $metrics = [ordered]@{
+        OutputFirstSeenSeconds = $null
+        OutputGrowthSeconds = $null
+        OutputFinalSizeToExitSeconds = $null
+        OutputLastWriteToExitSeconds = $null
+        OutputFirstBytes = $null
+        OutputLastBytes = $null
+        OutputIncreases = $null
+    }
+    # The file can be preallocated or rewritten without changing its length.
+    # Keep the filesystem's last write separate from the sampled size changes.
+    $writeUtc = $Installer.LastWriteTimeUtc
+    if ($writeUtc -ge $ScriptEndUtc -and $writeUtc -le $exitUtc) {
+        $metrics.OutputLastWriteToExitSeconds = [math]::Round(($exitUtc - $writeUtc).TotalSeconds, 3)
+    }
+
+    # NSIS may exit between WaitForExit and Refresh. Never use a post-exit
+    # observation (including the final binary check) to fill in a missed poll.
+    $previous = $null
+    foreach ($point in $Compilation.OutputSizes) {
+        if ($point.Utc -gt $exitUtc) { continue }
+        if ($point.Utc -lt $Compilation.StartedUtc -or ($previous -and $point.Utc -lt $previous.Utc)) {
+            throw 'NSIS output samples are out of order or precede compiler startup.'
+        }
+        if (!$previous) {
+            $first = $point
+            $metrics.OutputFirstBytes = $first.Bytes
+            $metrics.OutputIncreases = 0
+            if ($first.Utc -ge $ScriptEndUtc) {
+                $metrics.OutputFirstSeenSeconds = [math]::Round(($first.Utc - $ScriptEndUtc).TotalSeconds, 3)
+            }
+        } elseif ($point.Bytes -gt $previous.Bytes) {
+            $metrics.OutputIncreases++
+            $metrics.OutputGrowthSeconds = [math]::Round(($point.Utc - $first.Utc).TotalSeconds, 3)
+        }
+        $previous = $point
+    }
+    if ($previous) {
+        $metrics.OutputLastBytes = $previous.Bytes
+        # The sampler retains only changes, so this is the start of the final
+        # observed plateau, even if the file reached this size once before.
+        if ($previous.Bytes -eq $Installer.Length -and $previous.Utc -ge $ScriptEndUtc) {
+            $metrics.OutputFinalSizeToExitSeconds = [math]::Round(($exitUtc - $previous.Utc).TotalSeconds, 3)
+        }
+    }
+    return $metrics
 }
 
 function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [int]$Rounds) {
@@ -128,6 +179,21 @@ function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [
         $target = if ($recursive.CompileSeconds -lt 15) { 'met' } else { 'missed' }
         "Recursive packaging $target the target of compiling in under 15 seconds."
     }
+    ''
+    '### NSIS output observations'
+    ''
+    'NSIS output size is sampled about every 50 ms. First seen is relative to script end. Growth spans the first sighting to the last observed increase.'
+    'Final size and last write are separate estimates of time remaining until compiler exit. These times overlap. A dash means the observation was unavailable in one or more rounds.'
+    ''
+    '| Round | Strategy | First seen (s) | Growth (s) | Final size to exit (s) | Last write to exit (s) | First bytes | Last bytes | Increases |'
+    '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |'
+    foreach ($row in $Samples + $Medians) {
+        $round = if ($row.PSObject.Properties['Iteration']) { $row.Iteration } else { 'Median' }
+        $cells = $row.OutputFirstSeenSeconds, $row.OutputGrowthSeconds, $row.OutputFinalSizeToExitSeconds,
+            $row.OutputLastWriteToExitSeconds, $row.OutputFirstBytes, $row.OutputLastBytes, $row.OutputIncreases
+        $values = foreach ($cell in $cells) { $cell ?? '—' }
+        "| $round | $($row.Strategy) | $($values -join ' | ') |"
+    }
 }
 
-Export-ModuleMember -Function Get-WinLibsPackagingTrials, Set-WinLibsPackagingProbe, Read-WinLibsPackagingProbe, Format-WinLibsPackagingReport
+Export-ModuleMember -Function Get-WinLibsPackagingTrials, Set-WinLibsPackagingProbe, Read-WinLibsPackagingProbe, Get-WinLibsOutputProfile, Format-WinLibsPackagingReport
