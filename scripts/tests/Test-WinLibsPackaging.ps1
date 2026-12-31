@@ -1,0 +1,85 @@
+#requires -Version 7.0
+# Exercise the manual benchmark schedule and summary with synthetic measurements.
+Set-StrictMode -Version 3.0
+$ErrorActionPreference = 'Stop'
+Import-Module "$PSScriptRoot/../WinLibsPackaging.psm1" -Scope Local
+
+function Assert-Rejected([scriptblock]$Action, [string]$Reason) {
+    try { & $Action }
+    catch {
+        if ($_.Exception.Message -notlike "*$Reason*") { throw }
+        return
+    }
+    throw "Expected rejection for '$Reason'."
+}
+
+$plain = 'winlibs-no-fonts'
+$fonts = 'winlibs-fonts'
+$trials = @(Get-WinLibsPackagingTrials 3 $plain,$fonts)
+if (($trials.Variant -join ',') -cne "$plain,$fonts,$fonts,$plain,$plain,$fonts" -or
+    ($trials.Iteration -join ',') -cne '1,1,2,2,3,3' -or ($trials.Strategy -cne 'Grouped')) {
+    throw 'Expected alternating pairs of Grouped builds.'
+}
+Assert-Rejected { Get-WinLibsPackagingTrials 3 $plain,$plain } 'Choose one WinLibs variant'
+Assert-Rejected { Get-WinLibsPackagingTrials 1 $plain,'w64devkit-no-fonts' } 'Choose one WinLibs variant'
+
+# Without fonts 10, 14, 20. With fonts 15, 13, 22. The median paired
+# difference is 2 seconds, while the difference of the two medians is 1.
+$samples = @(foreach ($trial in $trials) {
+    $i = $trial.Iteration - 1
+    $withFonts = $trial.Variant -ceq $fonts
+    $compile = if ($withFonts) { @(15,13,22)[$i] } else { @(10,14,20)[$i] }
+    $file = if ($withFonts) { 4 } else { 3 }
+    [pscustomobject]@{
+        Variant = $trial.Variant; Iteration = $trial.Iteration; Strategy = 'Grouped'; Mode = 'store'
+        CompilerFiles = 4; InputBytes = 100 + $file; InstallerBytes = 200 + $file
+        CompileSeconds = $compile; IterationSeconds = $compile + 3
+        FileSeconds = $file; DeleteSeconds = 2; OtherCompileSeconds = 1
+        AfterScriptSeconds = $compile - $file - 3
+        OutputFirstSeenSeconds = 1; OutputGrowthSeconds = $compile - $file - 4
+        OutputFinalSizeToExitSeconds = $null; OutputLastWriteToExitSeconds = 0
+        OutputFirstBytes = 0; OutputLastBytes = 200; OutputIncreases = 1
+        GrowthCpuSeconds = 1; GrowthCpuPercent = 50; GrowthMiBPerSecond = 1
+    }
+})
+$writes = @(foreach ($i in 1..3) {
+    [pscustomobject]@{ Iteration = $i; Bytes = 203; WriteSeconds = 1; FlushSeconds = 0
+        BufferedMiBPerSecond = 1; FlushedMiBPerSecond = 1 }
+})
+$writeMedian = $writes[0] | Select-Object * -ExcludeProperty Iteration
+$medians = @($samples[3,1] | Select-Object * -ExcludeProperty Iteration)
+$report = { Format-WinLibsPackagingReport $samples $medians 3 $writes $writeMedian -CompareFonts }
+$summary = & $report
+if ($summary -cnotcontains '| 2 | 1 | 0 | -2 | -2 | 0 | -1 | -1 |' -or
+    $summary -cnotcontains '| Median | 1 | 0 | 1 | 1 | 0 | 2 | 2 |' -or
+    !($summary -cmatch '^winlibs-fonts missed ') -or !($summary -cmatch '^winlibs-no-fonts met ') -or
+    @($summary -cmatch '^\| Round \| Variant \|').Count -ne 3 -or ($summary -cmatch 'Recursive')) {
+    throw 'Incorrect paired differences, column labels or per-variant compile targets.'
+}
+$samples[5].OutputGrowthSeconds = $null
+if ((& $report) -cnotcontains '| Median | 1 | 0 | 1 | — | 0 | 2 | 2 |') {
+    throw 'Missing growth should affect only its own median.'
+}
+$writes[1].Bytes = 204
+Assert-Rejected $report 'Mismatched WinLibs sequential write'
+$writes[1].Bytes = 203
+$samples[2].InputBytes++
+Assert-Rejected $report 'Mismatched WinLibs packaging'
+$samples[2].InputBytes--
+$samples[2], $samples[3] = $samples[3], $samples[2]
+Assert-Rejected $report 'Mismatched WinLibs packaging'
+
+$pair = $samples[0,1]
+$smoke = Format-WinLibsPackagingReport $pair ($pair | Select-Object * -ExcludeProperty Iteration) 1 $writes[0] $writeMedian -CompareFonts
+if (!($smoke -match 'single round is a smoke test') -or ($smoke -match 'the target')) {
+    throw 'A single paired round must only report a smoke test.'
+}
+$pair[1].Variant = $plain
+$pair[1].Strategy = 'Recursive'
+$pair[1].InputBytes = $pair[0].InputBytes
+$normal = Format-WinLibsPackagingReport $pair ($pair | Select-Object * -ExcludeProperty Iteration) 1 $writes[0] $writeMedian
+if (!($normal -match 'Recursive packaging increased median compilation time by 5 s') -or
+    @($normal -cmatch '^\| Round \| Strategy \|').Count -ne 3 -or ($normal -match 'Paired differences')) {
+    throw 'The default packaging comparison must still compare both strategies.'
+}
+Write-Host '[OK] WinLibs strategy and font comparisons, paired medians, missing observations and write sizes.'

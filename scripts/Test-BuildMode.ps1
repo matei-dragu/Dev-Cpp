@@ -241,15 +241,27 @@ Write-Host "[OK] $($standard.Count) bundle jobs by default and $($split.Count) f
 
 $profiling = Read-DistributionYaml -Path "$PSScriptRoot/../.github/workflows/benchmark-winlibs.yml" -Offline
 $probe = $profiling.jobs.benchmark
+$fontOption = $profiling.on.workflow_dispatch.inputs.compare_fonts
+$variantMatrix = '${{ fromJSON(inputs.compare_fonts && ''["winlibs-no-fonts"]'' || ''["winlibs-no-fonts","winlibs-fonts"]'') }}'
+$benchmarkStep = @'
+$variants = @($env:VARIANT)
+if ($env:COMPARE_FONTS -eq 'true') { $variants += 'winlibs-fonts' }
+./scripts/Benchmark-InstallerCompression.ps1 -WinLibsPackaging -Variant $variants -Iterations $env:ROUNDS
+'@
 if ($profiling.on.Count -ne 1 -or !$profiling.on.Contains('workflow_dispatch') -or
     $profiling.permissions.Count -ne 1 -or $profiling.permissions.contents -cne 'read' -or
     $profiling.jobs.Count -ne 1 -or $probe.'runs-on' -cne 'windows-2022' -or
     $probe.steps[0].uses -cne $checkout.uses -or $probe.steps[0].with.'persist-credentials' -ne $false -or
     (Compare-Object $inputs ($probe.steps[0].with.'sparse-checkout'.Trim() -split '\r?\n') -CaseSensitive) -or
-    (Compare-Object @('winlibs-fonts','winlibs-no-fonts') $probe.strategy.matrix.variant -CaseSensitive) -or
+    $probe.strategy.matrix.variant -cne $variantMatrix -or $probe.strategy.matrix.Count -ne 1 -or
+    $fontOption.type -cne 'boolean' -or $fontOption.default -isnot [bool] -or $fontOption.default -or
+    $release.Installers['winlibs-fonts'].StageId -cne 'winlibs-no-fonts' -or
     (Compare-Object @('1','3') $profiling.on.workflow_dispatch.inputs.rounds.options) -or
     $probe.env.VARIANT -cne '${{ matrix.variant }}' -or $probe.env.ROUNDS -cne '${{ inputs.rounds }}' -or
-    $probe.steps[-1].run -cne './scripts/Benchmark-InstallerCompression.ps1 -WinLibsPackaging -Variant $env:VARIANT -Iterations $env:ROUNDS') {
+    !$probe.steps[-2].run.Contains('./scripts/Stage-Toolchains.ps1 -Variant $env:VARIANT') -or
+    $probe.steps[-1].env.COMPARE_FONTS -cne '${{ inputs.compare_fonts }}' -or
+    ($probe.steps[-1].run.Trim() -replace '\r') -cne ($benchmarkStep -replace '\r')) {
     throw 'The standalone NSIS benchmark must be manual, read-only and cover both WinLibs kits.'
 }
 Write-Host '[OK] Manual WinLibs packaging benchmark isolated from normal validation.'
+& "$PSScriptRoot/tests/Test-WinLibsPackaging.ps1"
