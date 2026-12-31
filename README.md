@@ -645,10 +645,15 @@ The default test command, `Build-Installer.ps1` and `Build-All.ps1` use release
 compression (solid LZMA for smaller kits and non-solid zlib for WinLibs).
 
 Use `-BundleOnly` with a compiler variant to compile just the selected kit
-and the current compiler-free installer. Each matrix job needs both to test
-upgrading to a bundle and rejecting a compiler-free downgrade. It still checks
-the installed compiler, repair, removal and preservation of user files. Omit
-`-BundleOnly` to include shared checks in a standalone run.
+and the current compiler-free installer. With `-FastPackaging`, the same
+runner builds both installers in parallel. It checks both files and their
+embedded versions before starting any installation. The packaging metrics
+report NSIS time and output size for the selected kit only.
+
+Each matrix job tests upgrading to a bundle, rejecting a compiler-free
+downgrade, running the installed compiler, repairing and removing the bundle,
+and preserving user files. Omit `-BundleOnly` to include shared checks in a
+standalone run.
 
 By default, [Test-Installer.ps1](scripts/Test-Installer.ps1) compiles
 [`devcppnocompilerNoFonts.nsi`](devcppnocompilerNoFonts.nsi) with the real assets.
