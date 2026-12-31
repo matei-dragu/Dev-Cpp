@@ -103,6 +103,71 @@ if (!($smoke -match 'single round is a smoke test') -or ($smoke -match 'the targ
 }
 Write-Host '[OK] Paired uninstall strategy order, differences, target reporting and incompatible comparisons.'
 
+$buffers = @(Get-WinLibsPackagingTrials 3 $plain -CompareBuffers)
+if (($buffers.BufferMiB -join ',') -cne '32,4,64,16,4,16,32,64,16,64,4,32' -or
+    ($buffers.Iteration -join ',') -cne '1,1,1,1,2,2,2,2,3,3,3,3' -or
+    ($buffers.Variant -cne $plain) -or ($buffers.Strategy -cne 'DirectInclude') -or
+    ($buffers.InlineUninstall -contains $true)) {
+    throw 'Expected four rotating DirectInclude buffer sizes on the no-fonts kit.'
+}
+Assert-Rejected { Get-WinLibsPackagingTrials 1 $fonts -CompareBuffers } 'requires only winlibs-no-fonts'
+Assert-Rejected { Get-WinLibsPackagingTrials 1 $plain,$fonts -CompareBuffers } 'requires only winlibs-no-fonts'
+Assert-Rejected { Get-WinLibsPackagingTrials 1 $plain -CompareBuffers -CompareUninstall } 'cannot be combined'
+
+# The 4 MiB paired median differs from the difference of medians. 16 MiB
+# meets both thresholds exactly. 64 MiB compiles faster but takes longer overall.
+$bufferRows = @(foreach ($trial in $buffers) {
+    $i = $trial.Iteration - 1
+    $row = $samples[0].PSObject.Copy()
+    $row.Iteration = $trial.Iteration
+    $row.Strategy = 'DirectInclude'
+    $row | Add-Member BufferMiB $trial.BufferMiB
+    $row | Add-Member PeakWorkingSetBytes (100MB + $trial.BufferMiB * 1MB)
+    $base = @(10,14,20)[$i]
+    $delta = switch ($trial.BufferMiB) {
+        32 { 0 }
+        4  { @(5,-1,2)[$i] }
+        16 { -0.5 }
+        64 { -1 }
+    }
+    $row.CompileSeconds = $base + $delta
+    $row.AfterScriptSeconds = $row.CompileSeconds - 6
+    $row.IterationSeconds = $base + 3
+    if ($trial.BufferMiB -eq 64) { $row.IterationSeconds += 0.1 }
+    $row
+})
+$bufferMedians = @($bufferRows[1,5,6,7] | Select-Object * -ExcludeProperty Iteration)
+$bufferReport = { Format-WinLibsPackagingReport $bufferRows $bufferMedians 3 $writes $writeMedian -CompareBuffers }
+$summary = & $bufferReport
+if (@($summary -cmatch '^### (4|16|64) MiB minus 32 MiB').Count -ne 3 -or
+    $summary -cnotcontains '| Median | 0 | 0 | 2 | 0 | 0 | 2 | 0 |' -or
+    $summary -cnotcontains '| Median | 0 | 0 | -1 | 0 | 0 | -1 | 0.1 |' -or
+    @($summary -cmatch 'qualifies for confirmation').Count -ne 1 -or
+    !($summary -cmatch '^16 MiB qualifies') -or !($summary -cmatch '^4 MiB missed the target') -or
+    !($summary -cmatch '^32 MiB met the target') -or !($summary -cmatch 'Peak working set') -or
+    $summary -cnotcontains '| Median | 32 | 3 | 1 | 50 | 1 | 132 |') {
+    throw 'Incorrect per-buffer summaries, paired timings, peak memory or confirmation criteria.'
+}
+$smoke = Format-WinLibsPackagingReport $bufferRows[0..3] ($bufferRows[0..3] | Select-Object * -ExcludeProperty Iteration) 1 $writes[0] $writeMedian -CompareBuffers
+if (!($smoke -match 'single round is a smoke test') -or ($smoke -match 'the target|qualifies for confirmation')) {
+    throw 'A single buffer round must only report a smoke test.'
+}
+Assert-Rejected { Format-WinLibsPackagingReport $bufferRows[0..10] $bufferMedians 3 $writes $writeMedian -CompareBuffers } 'Incomplete'
+$bufferRows[3].OutputGrowthSeconds = $null
+if ((& $bufferReport) -cnotcontains '| Median | 0 | 0 | -0.5 | — | 0 | -0.5 | 0 |') {
+    throw 'A missed growth observation must leave the paired compilation times available.'
+}
+$bufferRows[3].IterationSeconds = $null
+if ((& $bufferReport) -cmatch 'qualifies for confirmation') {
+    throw 'Missing verified iteration time must prevent qualification.'
+}
+$bufferRows[1].InstallerBytes++
+Assert-Rejected $bufferReport 'Mismatched NSIS buffer'
+$bufferRows[1].InstallerBytes--
+$bufferRows[0], $bufferRows[1] = $bufferRows[1], $bufferRows[0]
+Assert-Rejected $bufferReport 'Mismatched NSIS buffer'
+Write-Host '[OK] Rotating output buffers, paired medians, compiler memory and full-iteration timing criteria.'
+
 $samples[5].OutputGrowthSeconds = $null
 if ((& $report) -cnotcontains '| Median | 1 | 0 | 1 | — | 0 | 2 | 2 |') {
     throw 'Missing growth should affect only its own median.'

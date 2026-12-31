@@ -428,15 +428,18 @@ try {
     $startUtc = [datetime]::new(2026, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
     $compilation = @{ StartedUtc = $startUtc; ExitedUtc = $startUtc.AddSeconds(12.5); Seconds = 13.0 }
     $uninstallTrials = @(Get-WinLibsPackagingTrials 1 -CompareUninstall)
+    $bufferTrials = @(Get-WinLibsPackagingTrials 1 -CompareBuffers)
     $probeRemoval = "$probeStage/installer/WinLibsUninstall.nsh"
     Copy-Item -LiteralPath $removal -Destination $probeRemoval
-    foreach ($trial in @(Get-WinLibsPackagingTrials 1) + $uninstallTrials) {
+    foreach ($trial in @(Get-WinLibsPackagingTrials 1) + $uninstallTrials + $bufferTrials) {
         Copy-Item -LiteralPath "$test/installer/ToolchainFiles.nsh" -Destination $include -Force
         $prefix = Set-WinLibsPackagingProbe $probeStage $shared $trial $source
         $lastMarker = '!appendfile "' + [IO.Path]::GetFileName($prefix) + '.script-end" "1"'
+        $expectedScript = "$original`r`n"
+        if ($trial -in $bufferTrials) { $expectedScript += "FileBufSize $($trial.BufferMiB)`r`n" }
         if ([IO.File]::ReadAllText($source) -cne $original -or
-            [IO.File]::ReadAllText("$prefix.nsi") -cne "$original`r`n$lastMarker`r`n") {
-            throw 'Expected one final marker in a private copy of the staged script.'
+            [IO.File]::ReadAllText("$prefix.nsi") -cne "$expectedScript$lastMarker`r`n") {
+            throw 'Unexpected script changes, buffer directive or final marker in the private script copy.'
         }
         $marked = [IO.File]::ReadAllLines($include)
         $plain = [string[]]($marked -cnotmatch '^!appendfile ')
@@ -497,6 +500,12 @@ try {
         [IO.File]::AppendAllText("$prefix.files-start", '1')
         Assert-Rejected $readProbe 'Missing or repeated'
     }
+    $badBuffer = $bufferTrials[0].PSObject.Copy()
+    foreach ($invalid in 0,128,"32`r`nFileBufSize 1") {
+        $badBuffer.BufferMiB = $invalid
+        Assert-Rejected { Set-WinLibsPackagingProbe $probeStage $shared $badBuffer $source } 'Invalid WinLibs output buffer trial'
+    }
+    Write-Host '[OK] Only buffer trials set FileBufSize after the last section and before the final marker.'
     $changed = [string[]]$lines.Clone()
     $changed[[array]::IndexOf($changed, '!macro InstallBundledFiles') + 1] = '  ClearErrors'
     [IO.File]::WriteAllLines($include, $changed)

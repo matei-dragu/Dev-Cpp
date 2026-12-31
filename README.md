@@ -609,8 +609,8 @@ layout to weigh time saved against extra runner minutes.
 Under **Actions → Benchmark WinLibs packaging → Run workflow**, choose one
 round for a smoke test or three rounds for a comparison. The manual workflow
 uses uncompressed PR packaging and stops if the verified inputs exceed the
-NSIS size budget. Ordinary PRs, pushes and release builds keep their existing
-settings.
+NSIS size budget. Choose at most one of the font, uninstall and buffer
+comparisons. Ordinary PRs, pushes and release builds keep their existing settings.
 
 By default, each font variant runs on a separate Windows runner. Each round
 compares **Grouped** (one NSIS `File` command per directory) with **Recursive**
@@ -635,7 +635,7 @@ speed between rounds. The under-15-second target is evaluated per variant.
 
 To measure how NSIS processes the uninstall list, leave the font comparison
 off and select **Compare the uninstall macro and a direct include on one
-runner without fonts**. The two options are mutually exclusive.
+runner without fonts**.
 
 ```powershell
 gh workflow run benchmark-winlibs.yml --ref master -f rounds=3 -f compare_uninstall=true
@@ -656,6 +656,26 @@ defining the macro contributes to **Other**. **Prepare inputs** includes
 generating and checking the list for both strategies and restoring the inline
 commands for the baseline. It counts toward the verified iteration and is
 excluded from compilation time.
+
+To compare NSIS output buffers, enable **Compare 4, 16, 32 and 64 MiB NSIS
+output buffers on one runner without fonts** or run the following command.
+
+```powershell
+gh workflow run benchmark-winlibs.yml --repo matei-dragu/Dev-Cpp --ref master -f rounds=3 -f compare_buffers=true
+```
+
+Each round builds `winlibs-no-fonts` four times with DirectInclude. Three
+rounds rotate the order across 12 builds on one Windows runner. Each disposable
+script sets `FileBufSize` after the last section and before the final timing
+marker so the earlier `File` commands keep their usual settings. The workflow
+rejects differences in installer size.
+
+The summary compares each candidate with 32 MiB in the same round. Negative
+differences mean less time. Check **After script**, **Growth** and the
+compiler's peak working set alongside the total timings. After three rounds,
+a candidate qualifies for follow-up on both kits if its median paired compile
+time drops by at least 0.5 seconds and its median paired verified iteration
+time does not increase. A single round only checks that the benchmark works.
 
 Each trial instruments a disposable copy of the NSIS script and its generated
 include. All comparisons retain the explicit uninstall list, repair index
@@ -697,9 +717,10 @@ the net change in file length. A missed CPU reading leaves the growth rate
 available.
 
 After all builds pass, the **Sequential write reference** writes one temporary
-data file per paired round in the same runner directory. Each file matches
-that round's Grouped installer size (about 1.95 GB) and is deleted on close.
-The font comparison uses the Grouped installer without fonts as the reference.
+data file per round in the same runner directory. Each file matches the
+baseline installer size (about 1.95 GB) and is deleted on close. The buffer
+comparison uses the 32 MiB build. The other comparisons use Grouped, without
+fonts when comparing the two font variants.
 The benchmark reuses a 1 MiB block of pseudorandom data. Buffered throughput
 includes flushing the stream buffer. Flushed throughput also includes the
 time for an explicit OS flush. Both measurements are outside the build timers.

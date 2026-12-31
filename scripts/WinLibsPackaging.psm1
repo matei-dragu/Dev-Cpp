@@ -4,7 +4,27 @@ Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 
 function Get-WinLibsPackagingTrials([ValidateSet(1, 3)][int]$Rounds, [string[]]$Variant = @('winlibs-no-fonts'),
-    [switch]$CompareUninstall) {
+    [switch]$CompareUninstall, [switch]$CompareBuffers) {
+    if ($CompareBuffers) {
+        if ($CompareUninstall -or $Variant.Count -ne 1 -or $Variant[0] -cne 'winlibs-no-fonts') {
+            throw 'The buffer comparison requires only winlibs-no-fonts and cannot be combined with other comparisons.'
+        }
+        # Each size occupies three different positions. Every candidate runs
+        # both before and after the 32 MiB baseline across the three rounds.
+        $orders = (32,4,64,16), (4,16,32,64), (16,64,4,32)
+        for ($round = 1; $round -le $Rounds; $round++) {
+            foreach ($size in $orders[$round - 1]) {
+                [pscustomobject]@{
+                    Iteration = $round
+                    Variant = $Variant[0]
+                    Strategy = 'DirectInclude'
+                    InlineUninstall = $false
+                    BufferMiB = $size
+                }
+            }
+        }
+        return
+    }
     if ($CompareUninstall -and ($Variant.Count -ne 1 -or $Variant[0] -cne 'winlibs-no-fonts')) {
         throw 'The uninstall comparison requires only winlibs-no-fonts.'
     }
@@ -56,6 +76,15 @@ function Set-WinLibsPackagingProbe([string]$Stage, $Manifest, $Trial, [string]$S
     if ($Manifest.variant -cne 'winlibs-no-fonts' -or $Trial.Strategy -cnotin 'Grouped', 'Recursive', 'DirectInclude') {
         throw 'Expected a verified WinLibs stage and a known benchmark strategy.'
     }
+    $bufferDirective = ''
+    if ($Trial.PSObject.Properties['BufferMiB']) {
+        if ($Trial.BufferMiB -isnot [int] -or $Trial.BufferMiB -notin 4,16,32,64 -or
+            $Trial.Variant -cne 'winlibs-no-fonts' -or $Trial.Strategy -cne 'DirectInclude' -or $Trial.InlineUninstall) {
+            throw 'Invalid WinLibs output buffer trial.'
+        }
+        # Set the buffer only after all File commands, just before the script-end marker.
+        $bufferDirective = "FileBufSize $($Trial.BufferMiB)`r`n"
+    }
     $include = Join-Path $Stage 'installer/ToolchainFiles.nsh'
     $lines = [Collections.Generic.List[string]]::new([IO.File]::ReadAllLines($include))
     $files = $lines.IndexOf('!macro InstallBundledFiles') + 1
@@ -105,7 +134,7 @@ function Set-WinLibsPackagingProbe([string]$Stage, $Manifest, $Trial, [string]$S
     $path = Join-Path $Stage $prefix
     [IO.File]::Copy($Source, "$path.nsi")
     $end = '!appendfile "' + $prefix + '.script-end" "1"'
-    [IO.File]::AppendAllText("$path.nsi", "`r`n$end`r`n", [Text.Encoding]::ASCII)
+    [IO.File]::AppendAllText("$path.nsi", "`r`n$bufferDirective$end`r`n", [Text.Encoding]::ASCII)
     return $path
 }
 
@@ -248,9 +277,13 @@ function Measure-WinLibsSequentialWrite([string]$Stage, [ValidateRange('Positive
 }
 
 function Format-WinLibsPairedDifferences([object[]]$Samples, [int]$Rounds, [string]$Column, $Baseline, $Candidate) {
-    '### Paired differences in seconds'
-    ''
-    "Each difference is $Candidate minus $Baseline in the same round. A positive value means more time for $Candidate. The median uses the paired differences."
+    if ($Column -ceq 'BufferMiB') {
+        "### $Candidate MiB minus $Baseline MiB in seconds"
+    } else {
+        '### Paired differences in seconds'
+        ''
+        "Each difference is $Candidate minus $Baseline in the same round. A positive value means more time for $Candidate. The median uses the paired differences."
+    }
     ''
     $columns = [ordered]@{
         'File' = 'FileSeconds'
@@ -290,15 +323,28 @@ function Format-WinLibsPairedDifferences([object[]]$Samples, [int]$Rounds, [stri
         $cells = foreach ($key in $keys) { $row.$key ?? '—' }
         "| $($row.Round) | $($cells -join ' | ') |"
     }
+    if ($Column -ceq 'BufferMiB' -and $Rounds -gt 1) {
+        ''
+        if ($null -ne $median.CompileSeconds -and $null -ne $median.IterationSeconds -and
+            $median.CompileSeconds -le -0.5 -and $median.IterationSeconds -le 0) {
+            "$Candidate MiB qualifies for confirmation on both WinLibs kits."
+        } else {
+            "$Candidate MiB missed the paired timing criteria."
+        }
+    }
 }
 
 function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [int]$Rounds,
-    [object[]]$Writes, $WriteMedian, [switch]$CompareFonts, [switch]$CompareUninstall) {
-    if ($Samples.Count -ne 2 * $Rounds -or $Medians.Count -ne 2 -or $Writes.Count -ne $Rounds) {
+    [object[]]$Writes, $WriteMedian, [switch]$CompareFonts, [switch]$CompareUninstall, [switch]$CompareBuffers) {
+    $perRound = if ($CompareBuffers) { 4 } else { 2 }
+    if ($Samples.Count -ne $perRound * $Rounds -or $Medians.Count -ne $perRound -or $Writes.Count -ne $Rounds) {
         throw 'Incomplete packaging comparison.'
     }
     $variants = if ($CompareFonts) { 'winlibs-no-fonts', 'winlibs-fonts' } else { $Samples[0].Variant }
-    $expected = @(Get-WinLibsPackagingTrials $Rounds $variants -CompareUninstall:$CompareUninstall)
+    $expected = @(Get-WinLibsPackagingTrials $Rounds $variants -CompareUninstall:$CompareUninstall -CompareBuffers:$CompareBuffers)
+    if ($CompareBuffers -and (Compare-Object @(4,16,32,64) $Medians.BufferMiB)) {
+        throw 'Expected one median per NSIS buffer size.'
+    }
     $inputBytes = @{}
     for ($i = 0; $i -lt $Samples.Count; $i++) {
         $row = $Samples[$i]
@@ -308,14 +354,24 @@ function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [
             $row.CompilerFiles -ne $Samples[0].CompilerFiles -or $row.InputBytes -ne $inputBytes[$row.Variant]) {
             throw 'Mismatched WinLibs packaging samples.'
         }
-        if ($row.Strategy -ceq 'Grouped' -and $row.Variant -ceq $expected[0].Variant) {
+        if ($CompareBuffers -and ($row.BufferMiB -ne $expected[$i].BufferMiB -or
+            $row.InstallerBytes -ne $Samples[0].InstallerBytes)) {
+            throw 'Mismatched NSIS buffer order or installer size.'
+        }
+        if (($CompareBuffers -and $row.BufferMiB -eq 32) -or
+            ($row.Strategy -ceq 'Grouped' -and $row.Variant -ceq $expected[0].Variant)) {
             $reference = $Writes[$row.Iteration - 1]
             if ($reference.Iteration -ne $row.Iteration -or $reference.Bytes -ne $row.InstallerBytes) {
                 throw 'Mismatched WinLibs sequential write reference.'
             }
         }
     }
-    if ($CompareFonts) {
+    if ($CompareBuffers) {
+        $column = 'BufferMiB'
+        '## WinLibs packaging — NSIS output buffers'
+        ''
+        "Each build uses DirectInclude and the same $($Samples[0].CompilerFiles) uncompressed compiler files without fonts. FileBufSize is set after all input files."
+    } elseif ($CompareFonts) {
         $column = 'Variant'
         '## WinLibs packaging — paired fonts on one runner'
         ''
@@ -333,14 +389,23 @@ function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [
     'File and Delete estimate command processing time. After script runs from the last script marker to compiler exit, including output generation and shutdown. Other is the remaining compile time.'
     'Each column has its own median, so the median intervals may not add up to the median compile time.'
     ''
-    "| Round | $column | File (s) | Delete (s) | After script (s) | Other (s) | Compile (s) | Verified iteration (s) | Installer bytes |"
+    $heading = if ($CompareBuffers) { 'Buffer (MiB)' } else { $column }
+    "| Round | $heading | File (s) | Delete (s) | After script (s) | Other (s) | Compile (s) | Verified iteration (s) | Installer bytes |"
     '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |'
     foreach ($row in $Samples + $Medians) {
         $round = if ($row.PSObject.Properties['Iteration']) { $row.Iteration } else { 'Median' }
         "| $round | $($row.$column) | $($row.FileSeconds) | $($row.DeleteSeconds) | $($row.AfterScriptSeconds) | $($row.OtherCompileSeconds) | $($row.CompileSeconds) | $($row.IterationSeconds) | $($row.InstallerBytes) |"
     }
     ''
-    if ($CompareFonts -or $CompareUninstall) {
+    if ($CompareBuffers) {
+        'Each difference compares against 32 MiB in the same round. Negative values mean less time. The median uses the paired differences.'
+        if ($Rounds -gt 1) { 'Confirmation requires at least 0.5 s saved in compilation and no increase in verified iteration time.' }
+        ''
+        foreach ($candidate in 4,16,64) {
+            Format-WinLibsPairedDifferences $Samples $Rounds $column 32 $candidate
+            ''
+        }
+    } elseif ($CompareFonts -or $CompareUninstall) {
         Format-WinLibsPairedDifferences $Samples $Rounds $column $expected[0].$column $expected[1].$column
         ''
     } else {
@@ -352,10 +417,11 @@ function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [
         else { 'Median compilation time was the same for both strategies.' }
     }
     if ($Rounds -eq 1) { 'This single round is a smoke test.' }
-    elseif ($CompareFonts -or $CompareUninstall) {
+    elseif ($CompareFonts -or $CompareUninstall -or $CompareBuffers) {
         foreach ($row in $Medians) {
             $target = if ($row.CompileSeconds -lt 15) { 'met' } else { 'missed' }
-            "$($row.$column) $target the target of compiling in under 15 seconds."
+            $label = if ($CompareBuffers) { "$($row.BufferMiB) MiB" } else { $row.$column }
+            "$label $target the target of compiling in under 15 seconds."
         }
     } else {
         $target = if ($recursive.CompileSeconds -lt 15) { 'met' } else { 'missed' }
@@ -367,7 +433,7 @@ function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [
     'NSIS output size is sampled about every 50 ms. First seen is relative to script end. Growth spans the first sighting to the last observed increase.'
     'Final size and last write are separate estimates of time remaining until compiler exit. These times overlap. A dash means the observation was unavailable in one or more rounds.'
     ''
-    "| Round | $column | First seen (s) | Growth (s) | Final size to exit (s) | Last write to exit (s) | First bytes | Last bytes | Increases |"
+    "| Round | $heading | First seen (s) | Growth (s) | Final size to exit (s) | Last write to exit (s) | First bytes | Last bytes | Increases |"
     '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |'
     foreach ($row in $Samples + $Medians) {
         $round = if ($row.PSObject.Properties['Iteration']) { $row.Iteration } else { 'Median' }
@@ -380,19 +446,25 @@ function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [
     '### CPU and throughput during observed output growth'
     ''
     'CPU is makensis process time. 100% means one logical processor. Growth rate uses the observed change in length.'
+    if ($CompareBuffers) { 'Peak working set covers the entire compiler process.' }
     ''
-    "| Round | $column | Growth (s) | CPU (s) | CPU (%) | Growth (MiB/s) |"
-    '| --- | --- | ---: | ---: | ---: | ---: |'
+    $metrics = 'Growth (s)', 'CPU (s)', 'CPU (%)', 'Growth (MiB/s)'
+    if ($CompareBuffers) { $metrics += 'Peak working set (MiB)' }
+    "| Round | $heading | $($metrics -join ' | ') |"
+    '| --- | --- |' + (' ---: |' * $metrics.Count)
     foreach ($row in $Samples + $Medians) {
         $round = if ($row.PSObject.Properties['Iteration']) { $row.Iteration } else { 'Median' }
         $cells = $row.OutputGrowthSeconds, $row.GrowthCpuSeconds, $row.GrowthCpuPercent, $row.GrowthMiBPerSecond
+        if ($CompareBuffers) { $cells += [math]::Round($row.PeakWorkingSetBytes / 1MB, 2) }
         $values = foreach ($cell in $cells) { $cell ?? '—' }
         "| $round | $($row.$column) | $($values -join ' | ') |"
     }
     ''
     '### Sequential write reference'
     ''
-    $referenceKit = if ($CompareFonts) { 'Grouped installer without fonts' } else { 'Grouped installer' }
+    $referenceKit = if ($CompareBuffers) { '32 MiB baseline installer' }
+                    elseif ($CompareFonts) { 'Grouped installer without fonts' }
+                    else { 'Grouped installer' }
     "One file per round, sized to the $referenceKit, written on the same runner after all builds. Flushed throughput includes the extra OS flush."
     ''
     '| Round | Bytes | Buffered write (s) | Extra flush (s) | Buffered (MiB/s) | Flushed (MiB/s) |'

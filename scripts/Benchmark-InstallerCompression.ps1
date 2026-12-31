@@ -21,6 +21,9 @@ Both use uncompressed PR packaging, CPU and output sampling, and sequential writ
 .PARAMETER CompareUninstall
 With -WinLibsPackaging and winlibs-no-fonts, compare the generated uninstall
 macro with a direct include of the same commands. Both use Grouped installation.
+.PARAMETER CompareBuffers
+With -WinLibsPackaging and winlibs-no-fonts, compare 4, 16, 32 and 64 MiB
+FileBufSize settings at the end of the script using DirectInclude.
 #>
 [CmdletBinding(DefaultParameterSetName = 'Policy')]
 param(
@@ -29,19 +32,20 @@ param(
     [Parameter(ParameterSetName = 'Policy')][switch]$FastPackaging,
     [Parameter(ParameterSetName = 'Comparison', Mandatory)][switch]$Compare,
     [Parameter(ParameterSetName = 'WinLibs', Mandatory)][switch]$WinLibsPackaging,
-    [Parameter(ParameterSetName = 'WinLibs')][switch]$CompareUninstall
+    [Parameter(ParameterSetName = 'WinLibs')][switch]$CompareUninstall,
+    [Parameter(ParameterSetName = 'WinLibs')][switch]$CompareBuffers
 )
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
-if ($CompareUninstall -and !$WinLibsPackaging) { throw '-CompareUninstall requires -WinLibsPackaging.' }
+if (($CompareUninstall -or $CompareBuffers) -and !$WinLibsPackaging) { throw 'WinLibs comparisons require -WinLibsPackaging.' }
 if ($WinLibsPackaging) {
     if ($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
         $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or !$env:GITHUB_STEP_SUMMARY) {
         throw 'WinLibs packaging measurements require a manual GitHub-hosted Windows run.'
     }
     Import-Module "$PSScriptRoot/WinLibsPackaging.psm1" -Scope Local
-    $packagingTrials = @(Get-WinLibsPackagingTrials $Iterations $Variant -CompareUninstall:$CompareUninstall)
+    $packagingTrials = @(Get-WinLibsPackagingTrials $Iterations $Variant -CompareUninstall:$CompareUninstall -CompareBuffers:$CompareBuffers)
     $FastPackaging = $true
 }
 if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw 'Use 64-bit PowerShell 7 on Windows.' }
@@ -238,6 +242,7 @@ function Measure-InstallerKit($Prepared, [string]$Reader, $PackagingTrial) {
                 $probe = Set-WinLibsPackagingProbe $Stage $manifest $trial $plan.Arguments[-1]
                 $plan.Arguments[-1] = "$probe.nsi"
                 $label = "$mode / $($trial.Strategy)"
+                if ($CompareBuffers) { $label += " / $($trial.BufferMiB) MiB" }
             }
             $planSeconds = [math]::Round($iteration.Elapsed.TotalSeconds, 3)
             Write-Host "[$i/$Iterations] $($kit.Id) with $label, $files input files."
@@ -301,6 +306,7 @@ function Measure-InstallerKit($Prepared, [string]$Reader, $PackagingTrial) {
             }
             if ($WinLibsPackaging) {
                 $sample.Strategy = $trial.Strategy
+                if ($CompareBuffers) { $sample.BufferMiB = $trial.BufferMiB }
                 $sample.FileSeconds = $timings.FileSeconds
                 $sample.DeleteSeconds = $timings.DeleteSeconds
                 $sample.AfterScriptSeconds = $timings.AfterScriptSeconds
@@ -323,6 +329,7 @@ function Get-Median([double[]]$Values) {
 function Write-BenchmarkReports([object[]]$Samples, [switch]$Partial, [object[]]$Writes) {
     $keys = 'Variant', 'Mode'
     if ($WinLibsPackaging) { $keys += 'Strategy' }
+    if ($CompareBuffers) { $keys += 'BufferMiB' }
     $medians = @(foreach ($group in $Samples | Group-Object -Property $keys) {
         $rows = $group.Group
         $median = [ordered]@{
@@ -341,6 +348,7 @@ function Write-BenchmarkReports([object[]]$Samples, [switch]$Partial, [object[]]
         }
         if ($WinLibsPackaging) {
             $median.Strategy = $rows[0].Strategy
+            if ($CompareBuffers) { $median.BufferMiB = $rows[0].BufferMiB }
             $median.FileSeconds = Get-Median $rows.FileSeconds
             $median.DeleteSeconds = Get-Median $rows.DeleteSeconds
             $median.AfterScriptSeconds = Get-Median $rows.AfterScriptSeconds
@@ -390,7 +398,7 @@ function Write-BenchmarkReports([object[]]$Samples, [switch]$Partial, [object[]]
             FlushedMiBPerSecond = Get-Median $Writes.FlushedMiBPerSecond
         }
         Format-WinLibsPackagingReport $Samples $medians $Iterations $Writes $report.SequentialWriteMedian `
-            -CompareFonts:($Variant.Count -eq 2) -CompareUninstall:$CompareUninstall
+            -CompareFonts:($Variant.Count -eq 2) -CompareUninstall:$CompareUninstall -CompareBuffers:$CompareBuffers
     } else {
         '# NSIS installer benchmark'
         ''
@@ -493,11 +501,11 @@ try {
         foreach ($trial in $packagingTrials) {
             $samples.Add((Measure-InstallerKit $kits[$trial.Variant] $reader $trial))
         }
-        # One reference per round after all builds. In a font comparison the
-        # first requested variant is always the no-fonts baseline.
+        # One reference per round after all builds, sized to that round's baseline.
         $baseline = $kits[$Variant[0]]
         $writes = @(foreach ($sample in $samples) {
-            if ($sample.Strategy -eq 'Grouped' -and $sample.Variant -ceq $Variant[0]) {
+            if (($CompareBuffers -and $sample.BufferMiB -eq 32) -or
+                ($sample.Strategy -eq 'Grouped' -and $sample.Variant -ceq $Variant[0])) {
                 Write-Host "Sequential write for round $($sample.Iteration) ($($sample.InstallerBytes) bytes)."
                 Measure-WinLibsSequentialWrite $baseline.Stage $sample.InstallerBytes $sample.Iteration
             }
