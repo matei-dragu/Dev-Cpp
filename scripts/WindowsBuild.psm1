@@ -161,29 +161,11 @@ function Get-InstallerPayload([string]$Stage, $Layout) {
 }
 
 function Get-PayloadFiles([string]$Root) {
-    # Enumerate one level at a time so we can reject links before following them.
-    $pending = [Collections.Generic.Stack[IO.DirectoryInfo]]::new()
-    $directory = [IO.DirectoryInfo]::new($Root)
-    if ($directory.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Link in compiler payload: $Root" }
-    $pending.Push($directory)
-    $paths = [Collections.Generic.List[string]]::new()
-    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    while ($pending.Count) {
-        foreach ($entry in $pending.Pop().EnumerateFileSystemInfos()) {
-            if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-                throw "Link in compiler payload: $($entry.FullName)"
-            }
-            $relative = $entry.FullName.Substring($Root.Length + 1).Replace('\','/')
-            if (!$seen.Add($relative)) { throw "Conflicting Windows payload path '$relative'." }
-            if ($entry -is [IO.DirectoryInfo]) {
-                $pending.Push($entry)
-            } else {
-                $paths.Add($relative)
-            }
-        }
+    # Use one scanner for the entire PowerShell process, even across module reloads.
+    if (!('DevCpp.Build.PayloadInventory' -as [type])) {
+        Add-Type -LiteralPath "$PSScriptRoot/PayloadInventory.cs"
     }
-    $paths.Sort([StringComparer]::Ordinal)
-    return ,$paths
+    return ,([DevCpp.Build.PayloadInventory]::GetPaths($Root))
 }
 
 function Write-ToolchainRepairIndex([string]$Path, $Manifest, [string]$Digest, [string]$Prefix) {

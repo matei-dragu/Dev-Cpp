@@ -162,9 +162,16 @@ try {
     if ($original -cne [IO.File]::ReadAllText($record)) { throw 'Non-deterministic manifest.' }
     $checked = Invoke-ToolchainStaging @options -CheckOnly -PassThru
     foreach ($manifest in $created, $checked) {
-        if ((ConvertTo-Json -InputObject $manifest -Depth 8 -Compress) -cne $original) {
-            throw 'Staging must return the exact inventory it verified.'
+        # Keep the original PowerShell encoding as an independent reference.
+        $reference = ConvertTo-Json -InputObject $manifest -Depth 8 -Compress
+        if (![string]::Equals($reference, $original, [StringComparison]::Ordinal)) {
+            throw 'Staging must preserve the exact manifest encoding and file order.'
         }
+    }
+    $sorted = [string[]]$inventory.files.path
+    [array]::Sort($sorted, [StringComparer]::Ordinal)
+    if (![Linq.Enumerable]::SequenceEqual($sorted, [string[]]$inventory.files.path, [StringComparer]::Ordinal)) {
+        throw 'Inventory paths are not in ordinal order.'
     }
     Write-Host '[OK] Repeatable combined stage, split hosts, licenses, runtime files and Clang fixture.'
 
@@ -191,12 +198,18 @@ try {
     Copy-Item -LiteralPath "$stage/payload" -Destination $installed -Recurse
     [IO.File]::WriteAllText("$installed/devcpp.exe", 'application')
     Assert-PackagedToolchains $release $combined $installed $test
+    # Even a logically equivalent JSON document must fail the exact comparison.
+    [IO.File]::WriteAllText($record, $original + ' ')
+    try {
+        Assert-Rejected { Invoke-ToolchainStaging @options -CheckOnly } 'Stale metadata'
+        Assert-Rejected { Assert-PackagedToolchains $release $combined $installed $test } 'differ'
+    } finally { [IO.File]::WriteAllText($record, $original) }
     $extraTool = "$installed/toolchains/unexpected.dll"
     [IO.File]::WriteAllText($extraTool, 'extra')
     Assert-Rejected { Assert-PackagedToolchains $release $combined $installed $test } 'differ'
     [IO.File]::Delete($extraTool)
     $notice = "$installed/toolchains/test-clang/COPYING"
-    [IO.File]::WriteAllText($notice, 'changed')
+    [IO.File]::WriteAllText($notice, 'kit/copying') # Same length as kit/COPYING.
     Assert-Rejected { Assert-PackagedToolchains $release $combined $installed $test } 'differ'
     [IO.File]::Delete($notice)
     Assert-Rejected { Assert-PackagedToolchains $release $combined $installed $test } 'differ'
@@ -219,6 +232,7 @@ try {
     $kind = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
     $link = New-Item -ItemType $kind -Path "$stage/payload/linked" -Target $cache
     try {
+        Assert-Rejected { Get-PayloadFiles $link.FullName } 'Link in compiler payload'
         Assert-Rejected { Invoke-ToolchainStaging @options -CheckOnly } 'Link in compiler payload'
         Assert-Rejected { Invoke-ToolchainStaging @options -Force } 'Link in compiler payload'
     } finally { $link.Delete() }
@@ -271,9 +285,11 @@ try {
     Assert-Rejected { Invoke-ToolchainStaging @options -Force } 'unmanaged'
     [IO.Directory]::Delete($empty)
     Invoke-ToolchainStaging @options
-    Invoke-ToolchainStaging @options -CheckOnly
-    if ([IO.Directory]::GetFileSystemEntries("$empty/payload").Count -ne 0) {
-        throw 'Compiler-free payload must be empty.'
+    $emptyManifest = Invoke-ToolchainStaging @options -CheckOnly -PassThru
+    $reference = ConvertTo-Json -InputObject $emptyManifest -Depth 8 -Compress
+    if ([IO.Directory]::GetFileSystemEntries("$empty/payload").Count -ne 0 -or
+        ![string]::Equals($reference, [IO.File]::ReadAllText("$empty/manifest.json"), [StringComparison]::Ordinal)) {
+        throw 'Compiler-free payload must be empty and preserve the original manifest encoding.'
     }
     $options.Variant = 'winlibs-fonts'
     $shared = Invoke-ToolchainStaging @options -PassThru

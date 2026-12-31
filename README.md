@@ -390,8 +390,11 @@ To replace older stages after installing all toolchains, run
 
 The adjacent `manifest.json` records the product version, package versions, runtimes,
 hosts, targets, source URLs and archive hashes, plus the relative path, size and SHA-256
-of each payload file. Staging and installer verification use up to four workers
-to hash every compiler file, preserving the sorted order of the manifest.
+of each payload file. PowerShell compiles [PayloadInventory.cs](scripts/PayloadInventory.cs)
+in memory on the first scan. It checks the directory tree for links and conflicting
+Windows paths, then hashes every file with up to six workers. The manifest stays
+in sorted path order regardless of which worker finishes first. After editing
+the C# source, start a new PowerShell session to load the updated scanner.
 Rerunning the command verifies an existing stage against that inventory and
 the current metadata. `-CheckOnly` requires an existing stage
 and never downloads or writes files. Use `-Force` to rebuild a managed stage

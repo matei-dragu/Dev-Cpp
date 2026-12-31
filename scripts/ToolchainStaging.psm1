@@ -105,49 +105,37 @@ function New-PayloadManifest($Release, $Kit, [string]$Root, [switch]$Packaged) {
     }
 }
 
-function Get-PayloadInventory([string]$Root, $Paths, [ValidateRange('Positive')][int]$BatchSize = 500) {
-    # Give each batch disjoint slots in the sorted inventory. Workers only read
-    # the validated list, and completion order cannot change the manifest.
+function Get-PayloadInventory([string]$Root, $Paths, [ValidateRange('Positive')][int]$BatchSize = 5000) {
+    # Get-PayloadFiles has loaded the in-memory scanner and validated all paths.
     $files = [object[]]::new($Paths.Count)
-    $starts = @(for ($i = 0; $i -lt $Paths.Count; $i += $BatchSize) { $i })
-    # One worker per ten batches limits contention on smaller extracted kits.
-    $limit = [math]::Min(4, [Environment]::ProcessorCount)
-    $workers = [math]::Clamp([int][math]::Ceiling($starts.Count / 10), 1, $limit)
+    $workers = [math]::Min(6, [Environment]::ProcessorCount)
     $total = 0L
-    $checked = 0
-    $nextReport = 5000
-    if ($Paths.Count -ge $nextReport) { Write-Host "  Checking $($Paths.Count) compiler files in $Root" }
-    $starts | ForEach-Object -ThrottleLimit $workers -Parallel {
-        Set-StrictMode -Version 3.0
-        $ErrorActionPreference = 'Stop'
-        $names = $using:Paths
-        $records = $using:files
-        $first = $_
-        $end = [math]::Min($first + $using:BatchSize, $names.Count)
-        $bytes = 0L
-        $sha = [Security.Cryptography.SHA256]::Create()
-        try {
-            for ($i = $first; $i -lt $end; $i++) {
-                $relative = $names[$i]
-                $stream = [IO.File]::OpenRead([IO.Path]::Combine($using:Root, $relative))
-                try {
-                    $hash = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '').ToLowerInvariant()
-                    $records[$i] = [ordered]@{ path = $relative; size = $stream.Length; sha256 = $hash }
-                    $bytes += $stream.Length
-                } finally { $stream.Dispose() }
-            }
-        } finally { $sha.Dispose() }
-        [pscustomobject]@{ Files = $end - $first; Bytes = $bytes }
-    } | ForEach-Object {
-        $total += $_.Bytes
-        $checked += $_.Files
-        if ($checked -ge $nextReport) {
-            Write-Host "  Computed SHA-256 for $checked of $($Paths.Count) files"
-            $nextReport += 5000
+    if ($Paths.Count -ge 5000) { Write-Host "  Checking $($Paths.Count) compiler files in $Root" }
+    for ($first = 0; $first -lt $Paths.Count; $first += $BatchSize) {
+        $end = [math]::Min($first + $BatchSize, $Paths.Count)
+        $total += [DevCpp.Build.PayloadInventory]::HashRange($Root, $Paths, $files, $first, $end, $workers)
+        if ($end % 5000 -eq 0) {
+            Write-Host "  Computed SHA-256 for $end of $($Paths.Count) files"
         }
     }
-    if ($checked -ne $Paths.Count) { throw "Incomplete SHA-256 inventory in $Root." }
+    if ([array]::IndexOf($files, $null) -ge 0) { throw "Incomplete SHA-256 inventory in $Root." }
     return @{ Files = $files; TotalBytes = $total }
+}
+
+function ConvertTo-PayloadJson($Manifest) {
+    # Normalize PowerShell metadata with the original serializer. The inventory
+    # already consists of plain ordered .NET records, so PowerShell's JSON library
+    # can write them directly without recursively copying every file record.
+    $json = [ordered]@{}
+    foreach ($key in $Manifest.Keys) {
+        if ($key -eq 'files') {
+            $json[$key] = $Manifest.files
+        } else {
+            $value = ConvertTo-Json -InputObject $Manifest[$key] -Depth 8 -Compress
+            $json[$key] = [Newtonsoft.Json.Linq.JRaw]::new($value)
+        }
+    }
+    return [Newtonsoft.Json.JsonConvert]::SerializeObject($json)
 }
 
 function Move-StageDirectory([string]$From, [string]$To) {
@@ -247,7 +235,7 @@ function Invoke-ToolchainStaging {
             # Recompute the whole manifest, including current pins, from the tree.
             # Never open files based on paths read from a saved manifest.
             $manifest = New-PayloadManifest $Release $kit $payload
-            $actual = ConvertTo-Json -InputObject $manifest -Depth 8 -Compress
+            $actual = ConvertTo-PayloadJson $manifest
             if (![string]::Equals($actual, $saved, [StringComparison]::Ordinal)) {
                 throw "Stale metadata or changed payload for '$Variant'. Use -Force to rebuild."
             }
@@ -272,7 +260,7 @@ function Invoke-ToolchainStaging {
     try {
         Expand-CompilerPayload $kit (Join-Path $Build 'downloads') $work $root -Offline:$Offline
         $manifest = New-PayloadManifest $Release $kit $root
-        $json = ConvertTo-Json -InputObject $manifest -Depth 8 -Compress
+        $json = ConvertTo-PayloadJson $manifest
         [IO.File]::WriteAllText((Join-Path $candidate 'manifest.json'), $json)
 
         # Publish the inventory and its payload together only after all packages pass.
@@ -301,7 +289,7 @@ function Assert-PackagedToolchains($Release, [string]$Variant, [string]$Root, [s
     $Variant = $Release.Installers[$Variant].StageId
     $saved = [IO.File]::ReadAllText((Join-Path $Build "staging/$Variant/manifest.json"))
     $manifest = New-PayloadManifest $Release $Release.Installers[$Variant] $Root -Packaged
-    $actual = ConvertTo-Json -InputObject $manifest -Depth 8 -Compress
+    $actual = ConvertTo-PayloadJson $manifest
     if (![string]::Equals($actual, $saved, [StringComparison]::Ordinal)) {
         throw "Packaged toolchains differ from the verified '$Variant' stage."
     }
