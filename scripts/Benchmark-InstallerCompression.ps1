@@ -15,9 +15,9 @@ By default the benchmark uses release compression.
 Compare eligible compression settings against each kit's release mode.
 Writes separate reports in build/benchmarks/nsis/comparison/.
 .PARAMETER WinLibsPackaging
-Manual GitHub Actions only. Compare grouped and recursive NSIS File commands
-with the same verified inputs and uncompressed PR packaging. Sample compiler
-CPU and output growth, then time sequential writes on the same runner.
+Manual GitHub Actions only. Supply one WinLibs variant to compare Grouped and
+Recursive, or winlibs-no-fonts,winlibs-fonts to compare fonts using Grouped.
+Both use uncompressed PR packaging, CPU and output sampling, and sequential writes.
 #>
 [CmdletBinding(DefaultParameterSetName = 'Policy')]
 param(
@@ -35,10 +35,8 @@ if ($WinLibsPackaging) {
         $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or !$env:GITHUB_STEP_SUMMARY) {
         throw 'WinLibs packaging measurements require a manual GitHub-hosted Windows run.'
     }
-    if ($Variant.Count -ne 1 -or $Variant[0] -cnotin 'winlibs-fonts','winlibs-no-fonts' -or $Iterations -notin 1,3) {
-        throw 'Choose one WinLibs variant and one or three paired rounds.'
-    }
     Import-Module "$PSScriptRoot/WinLibsPackaging.psm1" -Scope Local
+    $packagingTrials = @(Get-WinLibsPackagingTrials $Iterations $Variant)
     $FastPackaging = $true
 }
 if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw 'Use 64-bit PowerShell 7 on Windows.' }
@@ -57,6 +55,9 @@ $nsisRoot = Join-Path $build "dependencies/nsis/$($nsis.version)"
 
 # Catch a missing second stage before spending minutes compiling the first kit.
 foreach ($layout in $layouts) {
+    if ($WinLibsPackaging -and $layout.Kit.StageId -cne 'winlibs-no-fonts') {
+        throw 'WinLibs measurements require the shared winlibs-no-fonts compiler stage.'
+    }
     if ($layout.Kit.Toolchains.Count -and
         !(Test-Path -LiteralPath "$build/staging/$($layout.Kit.StageId)/manifest.json" -PathType Leaf)) {
         throw "Stage $($layout.Kit.Id) first with scripts/Stage-Toolchains.ps1 -Variant $($layout.Kit.Id)."
@@ -163,7 +164,7 @@ function New-ComparisonScript([string]$Stage, [string]$Source, [string]$Mode) {
     return $copy
 }
 
-function Measure-InstallerKit($Layout, [string]$Stage, [string]$Reader) {
+function New-BenchmarkKit($Layout, [string]$Stage) {
     $kit = $Layout.Kit
     $manifest = $null
     $bytes = 0L
@@ -184,7 +185,24 @@ function Measure-InstallerKit($Layout, [string]$Stage, [string]$Reader) {
         $bytes += $inputFile.Length
         $hashes[$path] = (Get-FileHash -LiteralPath $inputFile.FullName -Algorithm SHA256).Hash
     }
-    $files += $hashes.Count
+    [pscustomobject]@{
+        Layout = $Layout
+        Stage = $Stage
+        Manifest = $manifest
+        Hashes = $hashes
+        Files = $files + $hashes.Count
+        AssetBytes = $bytes
+    }
+}
+
+function Measure-InstallerKit($Prepared, [string]$Reader, $PackagingTrial) {
+    $layout = $Prepared.Layout
+    $kit = $layout.Kit
+    $stage = $Prepared.Stage
+    $manifest = $Prepared.Manifest
+    $hashes = $Prepared.Hashes
+    $files = $Prepared.Files
+    $bytes = $Prepared.AssetBytes
     $setup = Join-Path $Stage $Layout.FileName
     $extracted = Join-Path $Stage 'Extracted kit'
     # Use the first measured plan to include the index and scanner in the
@@ -197,7 +215,7 @@ function Measure-InstallerKit($Layout, [string]$Stage, [string]$Reader) {
     $modes = if ($Compare) { Get-ComparisonModes $kit.Id $plan.ToolchainBytes $bytes }
              else { $plan.Mode }
     $bytes += $plan.ToolchainBytes
-    $trials = if ($WinLibsPackaging) { Get-WinLibsPackagingTrials $Iterations } else { 1..$Iterations }
+    $trials = if ($WinLibsPackaging) { $PackagingTrial } else { 1..$Iterations }
     foreach ($mode in $modes) {
         foreach ($trial in $trials) {
             $i = if ($WinLibsPackaging) { $trial.Iteration } else { $trial }
@@ -366,7 +384,7 @@ function Write-BenchmarkReports([object[]]$Samples, [switch]$Partial, [object[]]
             BufferedMiBPerSecond = Get-Median $Writes.BufferedMiBPerSecond
             FlushedMiBPerSecond = Get-Median $Writes.FlushedMiBPerSecond
         }
-        Format-WinLibsPackagingReport $Samples $medians $Iterations $Writes $report.SequentialWriteMedian
+        Format-WinLibsPackagingReport $Samples $medians $Iterations $Writes $report.SequentialWriteMedian -CompareFonts:($Variant.Count -eq 2)
     } else {
         '# NSIS installer benchmark'
         ''
@@ -449,22 +467,33 @@ $work = Join-Path $build ('.nsis-benchmark-' + [IO.Path]::GetRandomFileName())
 $null = New-Item -ItemType Directory -Path $work
 try {
     $reader = Get-ArchiveReader $tools.sevenZip "$build/downloads" $work -Offline
+    $kits = @{}
     foreach ($layout in $layouts) {
         $stage = Join-Path $work $layout.Kit.Id
         $null = New-Item -ItemType Directory -Path $stage
-        Measure-InstallerKit $layout $stage $reader | ForEach-Object {
+        $prepared = New-BenchmarkKit $layout $stage
+        if ($WinLibsPackaging) {
+            # Prepare both kits before timing either. Each keeps its own assets and probe files.
+            $kits[$layout.Kit.Id] = $prepared
+            continue
+        }
+        Measure-InstallerKit $prepared $reader | ForEach-Object {
             $samples.Add($_)
             if ($Compare) { Write-BenchmarkReports $samples -Partial }
         }
     }
-    # The manual benchmark accepts one variant per job. Run one reference per
-    # pair in that same directory, after all verified builds and their timers.
     $writes = @()
     if ($WinLibsPackaging) {
+        foreach ($trial in $packagingTrials) {
+            $samples.Add((Measure-InstallerKit $kits[$trial.Variant] $reader $trial))
+        }
+        # One reference per round after all builds. In a font comparison the
+        # first requested variant is always the no-fonts baseline.
+        $baseline = $kits[$Variant[0]]
         $writes = @(foreach ($sample in $samples) {
-            if ($sample.Strategy -eq 'Grouped') {
+            if ($sample.Strategy -eq 'Grouped' -and $sample.Variant -ceq $Variant[0]) {
                 Write-Host "Sequential write for round $($sample.Iteration) ($($sample.InstallerBytes) bytes)."
-                Measure-WinLibsSequentialWrite $stage $sample.InstallerBytes $sample.Iteration
+                Measure-WinLibsSequentialWrite $baseline.Stage $sample.InstallerBytes $sample.Iteration
             }
         })
     }

@@ -3,13 +3,25 @@
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 
-function Get-WinLibsPackagingTrials([ValidateSet(1, 3)][int]$Rounds) {
-    $strategies = 'Grouped', 'Recursive'
+function Get-WinLibsPackagingTrials([ValidateSet(1, 3)][int]$Rounds, [string[]]$Variant = @('winlibs-no-fonts')) {
+    if ($Variant.Count -eq 1 -and $Variant[0] -cin 'winlibs-no-fonts','winlibs-fonts') {
+        $pair = @(
+            @{ Variant = $Variant[0]; Strategy = 'Grouped' }
+            @{ Variant = $Variant[0]; Strategy = 'Recursive' }
+        )
+    } elseif ($Variant.Count -eq 2 -and $Variant[0] -ceq 'winlibs-no-fonts' -and $Variant[1] -ceq 'winlibs-fonts') {
+        $pair = @(
+            @{ Variant = $Variant[0]; Strategy = 'Grouped' }
+            @{ Variant = $Variant[1]; Strategy = 'Grouped' }
+        )
+    } else {
+        throw 'Choose one WinLibs variant or the pair winlibs-no-fonts,winlibs-fonts.'
+    }
     for ($round = 1; $round -le $Rounds; $round++) {
-        foreach ($strategy in $strategies) {
-            [pscustomobject]@{ Iteration = $round; Strategy = $strategy }
+        foreach ($entry in $pair) {
+            [pscustomobject]@{ Iteration = $round; Variant = $entry.Variant; Strategy = $entry.Strategy }
         }
-        [array]::Reverse($strategies)
+        [array]::Reverse($pair)
     }
 }
 
@@ -200,47 +212,104 @@ function Measure-WinLibsSequentialWrite([string]$Stage, [ValidateRange('Positive
     }
 }
 
+function Format-WinLibsFontDifferences([object[]]$Samples, [int]$Rounds) {
+    '### Paired differences in seconds'
+    ''
+    'Each difference is with fonts minus without fonts in the same round. A positive value means more time with fonts. The median uses the paired differences.'
+    ''
+    '| Round | File | Delete | After script | Growth | Other | Compile | Verified iteration |'
+    '| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |'
+    $keys = 'FileSeconds', 'DeleteSeconds', 'AfterScriptSeconds', 'OutputGrowthSeconds',
+        'OtherCompileSeconds', 'CompileSeconds', 'IterationSeconds'
+    $differences = foreach ($round in 1..$Rounds) {
+        $pair = $Samples | Where-Object Iteration -eq $round
+        $plain = $pair | Where-Object Variant -eq 'winlibs-no-fonts'
+        $fonts = $pair | Where-Object Variant -eq 'winlibs-fonts'
+        $row = [ordered]@{ Round = $round }
+        foreach ($key in $keys) {
+            $row[$key] = if ($null -ne $fonts.$key -and $null -ne $plain.$key) {
+                [math]::Round($fonts.$key - $plain.$key, 3)
+            }
+        }
+        [pscustomobject]$row
+    }
+    $median = [ordered]@{ Round = 'Median' }
+    foreach ($key in $keys) {
+        $values = @($differences.$key)
+        # Only one or three rounds are supported. Keep missed growth observations unavailable.
+        $median[$key] = if ($values.Count -eq $Rounds -and $values -notcontains $null) {
+            [array]::Sort($values)
+            $values[$Rounds -shr 1]
+        }
+    }
+    foreach ($row in @($differences) + [pscustomobject]$median) {
+        $cells = foreach ($key in $keys) { $row.$key ?? '—' }
+        "| $($row.Round) | $($cells -join ' | ') |"
+    }
+}
+
 function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [int]$Rounds,
-    [object[]]$Writes, $WriteMedian) {
-    $expected = @(Get-WinLibsPackagingTrials $Rounds)
-    if ($Samples.Count -ne $expected.Count -or $Medians.Count -ne 2 -or $Writes.Count -ne $Rounds) {
+    [object[]]$Writes, $WriteMedian, [switch]$CompareFonts) {
+    if ($Samples.Count -ne 2 * $Rounds -or $Medians.Count -ne 2 -or $Writes.Count -ne $Rounds) {
         throw 'Incomplete packaging comparison.'
     }
+    $variants = if ($CompareFonts) { 'winlibs-no-fonts', 'winlibs-fonts' } else { $Samples[0].Variant }
+    $expected = @(Get-WinLibsPackagingTrials $Rounds $variants)
+    $inputBytes = @{}
     for ($i = 0; $i -lt $Samples.Count; $i++) {
         $row = $Samples[$i]
+        $inputBytes[$row.Variant] ??= $row.InputBytes
         if ($row.Iteration -ne $expected[$i].Iteration -or $row.Strategy -cne $expected[$i].Strategy -or
-            $row.Mode -cne 'store' -or $row.Variant -cne $Samples[0].Variant -or
-            $row.CompilerFiles -ne $Samples[0].CompilerFiles -or $row.InputBytes -ne $Samples[0].InputBytes) {
+            $row.Mode -cne 'store' -or $row.Variant -cne $expected[$i].Variant -or
+            $row.CompilerFiles -ne $Samples[0].CompilerFiles -or $row.InputBytes -ne $inputBytes[$row.Variant]) {
             throw 'Mismatched WinLibs packaging samples.'
         }
-        if ($row.Strategy -ceq 'Grouped') {
+        if ($row.Strategy -ceq 'Grouped' -and $row.Variant -ceq $expected[0].Variant) {
             $reference = $Writes[$row.Iteration - 1]
             if ($reference.Iteration -ne $row.Iteration -or $reference.Bytes -ne $row.InstallerBytes) {
                 throw 'Mismatched WinLibs sequential write reference.'
             }
         }
     }
-    $grouped = $Medians | Where-Object Strategy -eq Grouped
-    $recursive = $Medians | Where-Object Strategy -eq Recursive
-    $saved = [math]::Round($grouped.CompileSeconds - $recursive.CompileSeconds, 3)
-    "## WinLibs packaging — $($Samples[0].Variant)"
-    ''
-    "Each strategy packages $($Samples[0].CompilerFiles) compiler files without compression."
+    if ($CompareFonts) {
+        $column = 'Variant'
+        '## WinLibs packaging — paired fonts on one runner'
+        ''
+        "Both variants use Grouped packaging and the same $($Samples[0].CompilerFiles) compiler files without compression."
+    } else {
+        $column = 'Strategy'
+        "## WinLibs packaging — $($Samples[0].Variant)"
+        ''
+        "Each strategy packages $($Samples[0].CompilerFiles) compiler files without compression."
+    }
     'File and Delete estimate macro processing time. After script runs from the last script marker to compiler exit, including output generation and shutdown. Other is the remaining compile time.'
     'Each column has its own median, so the median intervals may not add up to the median compile time.'
     ''
-    '| Round | Strategy | File (s) | Delete (s) | After script (s) | Other (s) | Compile (s) | Verified iteration (s) | Installer bytes |'
+    "| Round | $column | File (s) | Delete (s) | After script (s) | Other (s) | Compile (s) | Verified iteration (s) | Installer bytes |"
     '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |'
     foreach ($row in $Samples + $Medians) {
         $round = if ($row.PSObject.Properties['Iteration']) { $row.Iteration } else { 'Median' }
-        "| $round | $($row.Strategy) | $($row.FileSeconds) | $($row.DeleteSeconds) | $($row.AfterScriptSeconds) | $($row.OtherCompileSeconds) | $($row.CompileSeconds) | $($row.IterationSeconds) | $($row.InstallerBytes) |"
+        "| $round | $($row.$column) | $($row.FileSeconds) | $($row.DeleteSeconds) | $($row.AfterScriptSeconds) | $($row.OtherCompileSeconds) | $($row.CompileSeconds) | $($row.IterationSeconds) | $($row.InstallerBytes) |"
     }
     ''
-    if ($saved -gt 0) { "Recursive packaging reduced median compilation time by $saved s." }
-    elseif ($saved -lt 0) { "Recursive packaging increased median compilation time by $(-$saved) s." }
-    else { 'Median compilation time was the same for both strategies.' }
+    if ($CompareFonts) {
+        Format-WinLibsFontDifferences $Samples $Rounds
+        ''
+    } else {
+        $grouped = $Medians | Where-Object Strategy -eq Grouped
+        $recursive = $Medians | Where-Object Strategy -eq Recursive
+        $saved = [math]::Round($grouped.CompileSeconds - $recursive.CompileSeconds, 3)
+        if ($saved -gt 0) { "Recursive packaging reduced median compilation time by $saved s." }
+        elseif ($saved -lt 0) { "Recursive packaging increased median compilation time by $(-$saved) s." }
+        else { 'Median compilation time was the same for both strategies.' }
+    }
     if ($Rounds -eq 1) { 'This single round is a smoke test.' }
-    else {
+    elseif ($CompareFonts) {
+        foreach ($row in $Medians) {
+            $target = if ($row.CompileSeconds -lt 15) { 'met' } else { 'missed' }
+            "$($row.Variant) $target the target of compiling in under 15 seconds."
+        }
+    } else {
         $target = if ($recursive.CompileSeconds -lt 15) { 'met' } else { 'missed' }
         "Recursive packaging $target the target of compiling in under 15 seconds."
     }
@@ -250,32 +319,33 @@ function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [
     'NSIS output size is sampled about every 50 ms. First seen is relative to script end. Growth spans the first sighting to the last observed increase.'
     'Final size and last write are separate estimates of time remaining until compiler exit. These times overlap. A dash means the observation was unavailable in one or more rounds.'
     ''
-    '| Round | Strategy | First seen (s) | Growth (s) | Final size to exit (s) | Last write to exit (s) | First bytes | Last bytes | Increases |'
+    "| Round | $column | First seen (s) | Growth (s) | Final size to exit (s) | Last write to exit (s) | First bytes | Last bytes | Increases |"
     '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |'
     foreach ($row in $Samples + $Medians) {
         $round = if ($row.PSObject.Properties['Iteration']) { $row.Iteration } else { 'Median' }
         $cells = $row.OutputFirstSeenSeconds, $row.OutputGrowthSeconds, $row.OutputFinalSizeToExitSeconds,
             $row.OutputLastWriteToExitSeconds, $row.OutputFirstBytes, $row.OutputLastBytes, $row.OutputIncreases
         $values = foreach ($cell in $cells) { $cell ?? '—' }
-        "| $round | $($row.Strategy) | $($values -join ' | ') |"
+        "| $round | $($row.$column) | $($values -join ' | ') |"
     }
     ''
     '### CPU and throughput during observed output growth'
     ''
     'CPU is makensis process time. 100% means one logical processor. Growth rate uses the observed change in length.'
     ''
-    '| Round | Strategy | Growth (s) | CPU (s) | CPU (%) | Growth (MiB/s) |'
+    "| Round | $column | Growth (s) | CPU (s) | CPU (%) | Growth (MiB/s) |"
     '| --- | --- | ---: | ---: | ---: | ---: |'
     foreach ($row in $Samples + $Medians) {
         $round = if ($row.PSObject.Properties['Iteration']) { $row.Iteration } else { 'Median' }
         $cells = $row.OutputGrowthSeconds, $row.GrowthCpuSeconds, $row.GrowthCpuPercent, $row.GrowthMiBPerSecond
         $values = foreach ($cell in $cells) { $cell ?? '—' }
-        "| $round | $($row.Strategy) | $($values -join ' | ') |"
+        "| $round | $($row.$column) | $($values -join ' | ') |"
     }
     ''
     '### Sequential write reference'
     ''
-    'One file per round, sized to the Grouped installer, written on the same runner after all builds. Flushed throughput includes the extra OS flush.'
+    $referenceKit = if ($CompareFonts) { 'Grouped installer without fonts' } else { 'Grouped installer' }
+    "One file per round, sized to the $referenceKit, written on the same runner after all builds. Flushed throughput includes the extra OS flush."
     ''
     '| Round | Bytes | Buffered write (s) | Extra flush (s) | Buffered (MiB/s) | Flushed (MiB/s) |'
     '| --- | ---: | ---: | ---: | ---: | ---: |'
