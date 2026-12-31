@@ -298,9 +298,19 @@ function Write-ToolchainInclude([string]$Stage, $Kit, $Manifest, [string]$Payloa
     if (![Linq.Enumerable]::SequenceEqual([string[]]$paths, $actual, [StringComparer]::Ordinal)) {
         throw "Compiler payload file list differs from the verified '$($Kit.Id)' manifest."
     }
+    # Validate the repair records and byte total before writing either NSIS file.
+    $index = Join-Path $Stage 'installer/ToolchainRepair.dat'
+    Write-ToolchainRepairIndex $index $Manifest $digest $prefix
     $lines.Add('!macroend')
     $lines.Add('!macro RemoveBundledFiles')
-    $lines.AddRange($remove)
+    if ($id -eq 'winlibs') {
+        # Read the large list once at macro expansion instead of storing every
+        # command in the macro definition. Only the compiler reads this file.
+        [IO.File]::WriteAllLines("$Stage\installer\WinLibsUninstall.nsh", $remove, [Text.Encoding]::UTF8)
+        $lines.Add('!include "installer\WinLibsUninstall.nsh"')
+    } else {
+        $lines.AddRange($remove)
+    }
     $lines.Add('  IfErrors bundle_locked')
     foreach ($dir in ($dirs | Sort-Object -Descending)) { $lines.Add('  RMDir "$INSTDIR\' + $dir + '"') }
     $lines.Add('!macroend')
@@ -314,8 +324,6 @@ function Write-ToolchainInclude([string]$Stage, $Kit, $Manifest, [string]$Payloa
     $lines.Add('!macroend')
     # Bind the exact validated paths and hashes to the installer. The bundle
     # ownership token alone identifies a kit, not the contents of its index.
-    $index = Join-Path $Stage 'installer/ToolchainRepair.dat'
-    Write-ToolchainRepairIndex $index $Manifest $digest $prefix
     $lines.Add('!define REPAIR_SHA256 "' + (Get-FileHash -LiteralPath $index -Algorithm SHA256).Hash + '"')
     $lines.Add('!define REPAIR_COUNT ' + $Manifest.fileCount)
     $lines.Add('!define REPAIR_STAGE "' + $Manifest.variant + '"')

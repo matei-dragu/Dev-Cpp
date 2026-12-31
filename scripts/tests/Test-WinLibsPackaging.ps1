@@ -17,13 +17,20 @@ $plain = 'winlibs-no-fonts'
 $fonts = 'winlibs-fonts'
 $trials = @(Get-WinLibsPackagingTrials 3 $plain,$fonts)
 if (($trials.Variant -join ',') -cne "$plain,$fonts,$fonts,$plain,$plain,$fonts" -or
-    ($trials.Iteration -join ',') -cne '1,1,2,2,3,3' -or ($trials.Strategy -cne 'Grouped')) {
+    ($trials.Iteration -join ',') -cne '1,1,2,2,3,3' -or ($trials.Strategy -cne 'Grouped') -or
+    ($trials.InlineUninstall -contains $true)) {
     throw 'Expected alternating pairs of Grouped builds.'
+}
+foreach ($variant in $plain, $fonts) {
+    if ((Get-WinLibsPackagingTrials 3 $variant).InlineUninstall -contains $true) {
+        throw "Both packaging strategies must use the production uninstall include for $variant."
+    }
 }
 Assert-Rejected { Get-WinLibsPackagingTrials 3 $plain,$plain } 'Choose one WinLibs variant'
 Assert-Rejected { Get-WinLibsPackagingTrials 1 $plain,'w64devkit-no-fonts' } 'Choose one WinLibs variant'
 $uninstall = @(Get-WinLibsPackagingTrials 3 $plain -CompareUninstall)
 if (($uninstall.Strategy -join ',') -cne 'Grouped,DirectInclude,DirectInclude,Grouped,Grouped,DirectInclude' -or
+    ($uninstall.InlineUninstall -join ',') -cne 'True,False,False,True,True,False' -or
     ($uninstall.Iteration -join ',') -cne '1,1,2,2,3,3' -or ($uninstall.Variant -cne $plain)) {
     throw 'Expected alternating uninstall strategies on one kit.'
 }

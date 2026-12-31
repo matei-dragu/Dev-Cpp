@@ -615,7 +615,8 @@ settings.
 By default, each font variant runs on a separate Windows runner. Each round
 compares **Grouped** (one NSIS `File` command per directory) with **Recursive**
 (one `File /r` for the verified WinLibs tree). The strategies alternate which
-runs first.
+runs first. Both use the production WinLibs uninstall include, as does the
+font comparison.
 
 Enable **Compare both font variants on one runner using Grouped packaging**
 to measure the effect of bundling fonts. You can also dispatch it from the CLI.
@@ -642,17 +643,19 @@ gh workflow run benchmark-winlibs.yml --ref master -f rounds=3 -f compare_uninst
 
 This runs three alternating pairs on one Windows runner. Both strategies
 install the same verified `winlibs-no-fonts` files grouped by directory.
-**Grouped** keeps the exact per-file removal commands in the NSIS macro.
-**DirectInclude** moves the same directory assignments and deletions into
-a temporary `.nsh` file and reads it with `!include` inside that macro.
+For this comparison only, **Grouped** restores the previous baseline by
+placing the removal commands back inside the NSIS macro. **DirectInclude**
+uses the production `!include` directive to read the same commands from
+`installer/WinLibsUninstall.nsh` when NSIS expands the macro.
 The locked-file check and directory cleanup stay in place.
 
 Paired differences are **DirectInclude minus Grouped**. A negative value
 means the include was faster. Compare **Compile** and **Verified iteration**
 alongside **Delete**. Reading the include falls inside **Delete**, while
 defining the macro contributes to **Other**. **Prepare inputs** includes
-checking and writing the temporary list before NSIS starts. It counts toward
-the verified iteration and is excluded from compilation time.
+generating and checking the list for both strategies and restoring the inline
+commands for the baseline. It counts toward the verified iteration and is
+excluded from compilation time.
 
 Each trial instruments a disposable copy of the NSIS script and its generated
 include. All comparisons retain the explicit uninstall list, repair index
@@ -832,6 +835,13 @@ contains `DevCppRepair`, format version `1`, the compiler stage ID, the existing
 `BUNDLE_SHA256` ownership token, the file count and the total byte count.
 Each subsequent line holds a file's SHA-256, size in bytes and path relative
 to the bundle directory, using forward slashes in manifest order.
+
+Both WinLibs variants generate `installer/WinLibsUninstall.nsh` in the
+temporary build directory. Only NSIS reads this file, at compile time. This
+keeps thousands of commands out of the macro definition while preserving one
+exact deletion per verified file in manifest order. The uninstaller checks
+for locked files before removing empty directories. w64devkit keeps its
+inline removal commands.
 
 Run `./scripts/Test-ToolchainStaging.ps1` with the cached YAML parser and 7-Zip
 archive to check the format, repeatability and rejection of invalid inputs offline.

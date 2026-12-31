@@ -304,10 +304,13 @@ try {
     $root = "$test/staging/winlibs-no-fonts/payload"
     $null = [IO.Directory]::CreateDirectory("$test/installer")
     $index = "$test/installer/ToolchainRepair.dat"
+    $removal = "$test/installer/WinLibsUninstall.nsh"
+    $directive = '!include "installer\WinLibsUninstall.nsh"'
     foreach ($variant in 'no-compiler-no-fonts', 'no-compiler-fonts') {
         $null = Get-InstallerCompilerPlan $test (Get-InstallerLayout $release $variant)
-        if ((Test-Path -LiteralPath $index) -or (Test-Path -LiteralPath "$test/installer/ToolchainScan.dll")) {
-            throw "Unexpected repair files for $variant."
+        if ((Test-Path -LiteralPath $index) -or (Test-Path -LiteralPath $removal) -or
+            (Test-Path -LiteralPath "$test/installer/ToolchainScan.dll")) {
+            throw "Unexpected compiler files for $variant."
         }
     }
     $w64 = Invoke-ToolchainStaging -Release $release -Build $test -Offline -Variant w64devkit-no-fonts -PassThru
@@ -319,6 +322,21 @@ try {
             $kit = $release.Installers[$variant]
             & (Get-Module WindowsBuild) { Write-ToolchainInclude @args } $test $kit $manifest $payload
             Assert-RepairIndex "$test/installer" $manifest
+            $lines = [IO.File]::ReadAllLines("$test/installer/ToolchainFiles.nsh")
+            $first = [array]::IndexOf($lines, '!macro RemoveBundledFiles') + 1
+            if ($kit.StageId -ceq 'winlibs-no-fonts') {
+                if (!$first -or $lines[$first] -cne $directive -or $lines[$first + 1] -cne '  IfErrors bundle_locked' -or
+                    @($lines -ceq $directive).Count -ne 1 -or ($lines -match '^\s*Delete\b')) {
+                    throw "Expected the direct include before the locked-file check for $variant."
+                }
+                $hash = (Get-FileHash -LiteralPath $removal).Hash
+                if (!$kit.Fonts) { $removalHash = $hash }
+                elseif ($hash -cne $removalHash) { throw 'Fonts changed the WinLibs uninstall commands.' }
+                [IO.File]::Delete($removal)
+            } elseif ((Test-Path -LiteralPath $removal) -or $lines -ccontains $directive -or
+                @($lines -cmatch '^  Delete ').Count -ne $manifest.fileCount) {
+                throw "Expected inline removal for $variant."
+            }
             $hash = (Get-FileHash -LiteralPath $index).Hash
             if (!$kit.Fonts) { $indexHashes[$variant] = $hash }
             elseif ($hash -cne $indexHashes[$kit.StageId]) { throw "Fonts changed the repair index for $variant." }
@@ -353,7 +371,10 @@ try {
             Assert-Rejected $generate $bad.reason
         } finally { $bad.target[$bad.key] = $saved }
     }
-    if ((Get-FileHash -LiteralPath $index).Hash -cne $plainHash) { throw 'Rejected input replaced the repair index.' }
+    if ((Get-FileHash -LiteralPath $index).Hash -cne $plainHash -or
+        (Get-FileHash -LiteralPath $removal).Hash -cne $removalHash) {
+        throw 'Rejected input replaced the repair index or the uninstall list.'
+    }
     Write-Host '[OK] Invalid repair records, totals, unsafe paths and duplicates rejected.'
     $lines = Get-Content -LiteralPath "$test/installer/ToolchainFiles.nsh"
     $parents = $shared.files.path | ForEach-Object { [IO.Path]::GetDirectoryName($_).Replace('/', '\') } | Sort-Object -Unique
@@ -362,7 +383,8 @@ try {
     # separates two files in the same parent or both architectures use a name.
     $deletes = [Collections.Generic.List[string]]::new()
     $parent = $null
-    foreach ($line in $lines) {
+    $commands = [IO.File]::ReadAllLines($removal)
+    foreach ($line in $commands) {
         if ($line -cmatch '^  StrCpy \$BundleParent "\$INSTDIR\\([^"]+)"$') {
             if ($parent -ceq $Matches[1]) { throw "Repeated compiler directory assignment: $line" }
             $parent = $Matches[1]
@@ -371,7 +393,7 @@ try {
                 throw "Unexpected compiler removal instruction: $line"
             }
             $deletes.Add(($parent + '\' + $Matches[1]).Replace('\', '/'))
-        }
+        } else { throw "Unexpected command in the WinLibs uninstall list: $line" }
     }
     if ((Compare-Object $groups @($lines -cmatch '^  File ') -CaseSensitive) -or
         ![Linq.Enumerable]::SequenceEqual([string[]]$shared.files.path, $deletes, [StringComparer]::Ordinal) -or
@@ -389,7 +411,8 @@ try {
     [IO.File]::Delete($extra)
     Assert-Rejected $generate 'Compiler payload file list differs'
     [IO.File]::WriteAllText($missing, $runtime)
-    Write-Host '[OK] NSIS groups verified directories, preserves exact removal paths and rejects changes to the file list.'
+    Write-Host '[OK] Both WinLibs kits use the same exact removal paths. w64devkit retains inline removal.'
+    Write-Host '[OK] NSIS groups verified directories and rejects changes to the file list.'
 
     # Probe copies of the real generated include. No compiler or installer runs here.
     Import-Module "$PSScriptRoot/WinLibsPackaging.psm1" -Scope Local -Force
@@ -404,8 +427,10 @@ try {
     [IO.File]::WriteAllText($source, $original)
     $startUtc = [datetime]::new(2026, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
     $compilation = @{ StartedUtc = $startUtc; ExitedUtc = $startUtc.AddSeconds(12.5); Seconds = 13.0 }
-    $includeTrial = @(Get-WinLibsPackagingTrials 1 -CompareUninstall)[1]
-    foreach ($trial in @(Get-WinLibsPackagingTrials 1) + $includeTrial) {
+    $uninstallTrials = @(Get-WinLibsPackagingTrials 1 -CompareUninstall)
+    $probeRemoval = "$probeStage/installer/WinLibsUninstall.nsh"
+    Copy-Item -LiteralPath $removal -Destination $probeRemoval
+    foreach ($trial in @(Get-WinLibsPackagingTrials 1) + $uninstallTrials) {
         Copy-Item -LiteralPath "$test/installer/ToolchainFiles.nsh" -Destination $include -Force
         $prefix = Set-WinLibsPackagingProbe $probeStage $shared $trial $source
         $lastMarker = '!appendfile "' + [IO.Path]::GetFileName($prefix) + '.script-end" "1"'
@@ -421,24 +446,21 @@ try {
             $end = [array]::IndexOf($expected, '!macroend')
             $expected = $expected[0..$start] + '  SetOutPath "$INSTDIR\toolchains\winlibs"' +
                 '  File /r "${DEVCPP_PAYLOAD}\toolchains\winlibs\*"' + $expected[$end..($expected.Count - 1)]
-        } elseif ($trial.Strategy -eq 'DirectInclude') {
-            $name = [IO.Path]::GetFileName($prefix)
-            $directive = '!include "installer\' + $name + '.nsh"'
-            $position = [array]::IndexOf($marked, $directive)
-            if ($position -lt 1 -or $marked[$position - 1] -cne ('!appendfile "' + $name + '.delete-start" "1"') -or
-                $marked[$position + 1] -cne ('!appendfile "' + $name + '.delete-end" "1"') -or
-                $marked[$position + 2] -cne '  IfErrors bundle_locked') {
-                throw 'The uninstall timing markers must surround the direct include before the error check.'
-            }
-            # Reconstruct the full script to compare removal order, exact paths,
-            # nonrecursive directory cleanup and repair metadata.
-            $expanded = [Collections.Generic.List[string]]::new($plain)
-            $position = $expanded.IndexOf($directive)
-            $expanded.RemoveAt($position)
-            $expanded.InsertRange($position, [IO.File]::ReadAllLines("$probeStage/installer/$name.nsh"))
-            $plain = $expanded.ToArray()
+        } elseif ($trial.InlineUninstall) {
+            $position = [array]::IndexOf($expected, $directive)
+            $expected = $expected[0..($position - 1)] + $commands + $expected[($position + 1)..($expected.Count - 1)]
         }
-        if (![Linq.Enumerable]::SequenceEqual([string[]]$expected, $plain, [StringComparer]::Ordinal)) {
+        $name = [IO.Path]::GetFileName($prefix)
+        $start = [array]::IndexOf($marked, '!macro RemoveBundledFiles') + 1
+        $end = [array]::IndexOf($marked, '  IfErrors bundle_locked') - 1
+        $count = if ($trial.InlineUninstall) { $commands.Length } else { 1 }
+        if ($end - $start - 1 -ne $count -or
+            $marked[$start] -cne ('!appendfile "' + $name + '.delete-start" "1"') -or
+            $marked[$end] -cne ('!appendfile "' + $name + '.delete-end" "1"')) {
+            throw 'The uninstall timing markers must surround only the removal commands or their include.'
+        }
+        if (![Linq.Enumerable]::SequenceEqual([string[]]$expected, $plain, [StringComparer]::Ordinal) -or
+            (Get-FileHash -LiteralPath $probeRemoval).Hash -cne $removalHash) {
             throw "Unexpected changes to the $($trial.Strategy) include."
         }
         $readProbe = { Read-WinLibsPackagingProbe $prefix $compilation }
@@ -479,15 +501,21 @@ try {
     $changed[[array]::IndexOf($changed, '!macro InstallBundledFiles') + 1] = '  ClearErrors'
     [IO.File]::WriteAllLines($include, $changed)
     Assert-Rejected { Set-WinLibsPackagingProbe $probeStage $shared $trials[1] $source } 'Unexpected WinLibs file group'
-    $first = [array]::IndexOf($lines, '!macro RemoveBundledFiles') + 1
+    $changed = [string[]]$lines.Clone()
+    $changed[[array]::IndexOf($lines, $directive)] = '!include "installer\other.nsh"'
+    [IO.File]::WriteAllLines($include, $changed)
+    Assert-Rejected { Set-WinLibsPackagingProbe $probeStage $shared $uninstallTrials[0] $source } 'Unexpected WinLibs include'
+    [IO.File]::WriteAllLines($include, [string[]]$lines)
     foreach ($change in @(
-        @{ position = $first; line = '  ClearErrors' }
-        @{ position = $first + 1; line = '  Delete "$BundleParent\*"' }
+        @{ position = 0; line = '  ClearErrors' }
+        @{ position = 1; line = '  Delete "$BundleParent\*"' }
     )) {
-        $changed = [string[]]$lines.Clone()
+        $changed = $commands.Clone()
         $changed[$change.position] = $change.line
-        [IO.File]::WriteAllLines($include, $changed)
-        Assert-Rejected { Set-WinLibsPackagingProbe $probeStage $shared $includeTrial $source } 'Unexpected WinLibs uninstall instruction'
+        [IO.File]::WriteAllLines($probeRemoval, $changed)
+        foreach ($trial in $uninstallTrials) {
+            Assert-Rejected { Set-WinLibsPackagingProbe $probeStage $shared $trial $source } 'Unexpected WinLibs uninstall instruction'
+        }
     }
     Write-Host '[OK] WinLibs comparisons preserve removal paths, measure time to compiler exit and reject invalid markers.'
 
