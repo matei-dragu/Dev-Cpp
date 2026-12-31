@@ -238,3 +238,18 @@ foreach ($eventName in 'push', 'pull_request') {
 foreach ($mode in 'quick', 'fast') { Assert-InstallerMatrix workflow_dispatch $mode -SplitWinLibs }
 Write-Host "[OK] Four protected checks, $($available.Count) NSIS kits and one shared installer suite in Full validation."
 Write-Host "[OK] $($standard.Count) bundle jobs by default and $($split.Count) for the manual Full WinLibs benchmark."
+
+$profiling = Read-DistributionYaml -Path "$PSScriptRoot/../.github/workflows/benchmark-winlibs.yml" -Offline
+$probe = $profiling.jobs.benchmark
+if ($profiling.on.Count -ne 1 -or !$profiling.on.Contains('workflow_dispatch') -or
+    $profiling.permissions.Count -ne 1 -or $profiling.permissions.contents -cne 'read' -or
+    $profiling.jobs.Count -ne 1 -or $probe.'runs-on' -cne 'windows-2022' -or
+    $probe.steps[0].uses -cne $checkout.uses -or $probe.steps[0].with.'persist-credentials' -ne $false -or
+    (Compare-Object $inputs ($probe.steps[0].with.'sparse-checkout'.Trim() -split '\r?\n') -CaseSensitive) -or
+    (Compare-Object @('winlibs-fonts','winlibs-no-fonts') $probe.strategy.matrix.variant -CaseSensitive) -or
+    (Compare-Object @('1','3') $profiling.on.workflow_dispatch.inputs.rounds.options) -or
+    $probe.env.VARIANT -cne '${{ matrix.variant }}' -or $probe.env.ROUNDS -cne '${{ inputs.rounds }}' -or
+    $probe.steps[-1].run -cne './scripts/Benchmark-InstallerCompression.ps1 -WinLibsPackaging -Variant $env:VARIANT -Iterations $env:ROUNDS') {
+    throw 'The standalone NSIS benchmark must be manual, read-only and cover both WinLibs kits.'
+}
+Write-Host '[OK] Manual WinLibs packaging benchmark isolated from normal validation.'

@@ -14,17 +14,32 @@ By default the benchmark uses release compression.
 .PARAMETER Compare
 Compare eligible compression settings against each kit's release mode.
 Writes separate reports in build/benchmarks/nsis/comparison/.
+.PARAMETER WinLibsPackaging
+Manual GitHub Actions only. Compare grouped and recursive NSIS File commands
+using the same verified WinLibs payload and uncompressed PR packaging.
 #>
 [CmdletBinding(DefaultParameterSetName = 'Policy')]
 param(
     [ValidateNotNullOrEmpty()][string[]]$Variant = @('w64devkit-no-fonts', 'winlibs-no-fonts'),
     [ValidateRange('Positive')][int]$Iterations = 3,
     [Parameter(ParameterSetName = 'Policy')][switch]$FastPackaging,
-    [Parameter(ParameterSetName = 'Comparison', Mandatory)][switch]$Compare
+    [Parameter(ParameterSetName = 'Comparison', Mandatory)][switch]$Compare,
+    [Parameter(ParameterSetName = 'WinLibs', Mandatory)][switch]$WinLibsPackaging
 )
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
+if ($WinLibsPackaging) {
+    if ($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
+        $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or !$env:GITHUB_STEP_SUMMARY) {
+        throw 'WinLibs packaging measurements require a manual GitHub-hosted Windows run.'
+    }
+    if ($Variant.Count -ne 1 -or $Variant[0] -cnotin 'winlibs-fonts','winlibs-no-fonts' -or $Iterations -notin 1,3) {
+        throw 'Choose one WinLibs variant and one or three paired rounds.'
+    }
+    Import-Module "$PSScriptRoot/WinLibsPackaging.psm1" -Scope Local
+    $FastPackaging = $true
+}
 if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw 'Use 64-bit PowerShell 7 on Windows.' }
 if (@($Variant | Sort-Object -Unique).Count -ne $Variant.Count) { throw 'Specify each variant once.' }
 
@@ -151,11 +166,16 @@ function Measure-InstallerKit($Layout, [string]$Stage, [string]$Reader) {
     # NSIS size budget without building the scanner an extra time.
     $iteration = [Diagnostics.Stopwatch]::StartNew()
     $plan = Get-InstallerCompilerPlan $Stage $Layout $manifest -FastPackaging:$FastPackaging
+    if ($WinLibsPackaging -and $plan.Mode -ne 'store') {
+        throw 'WinLibs exceeds the uncompressed size budget. Cannot compare store builds.'
+    }
     $modes = if ($Compare) { Get-ComparisonModes $kit.Id $plan.ToolchainBytes $bytes }
              else { $plan.Mode }
     $bytes += $plan.ToolchainBytes
+    $trials = if ($WinLibsPackaging) { Get-WinLibsPackagingTrials $Iterations } else { 1..$Iterations }
     foreach ($mode in $modes) {
-        for ($i = 1; $i -le $Iterations; $i++) {
+        foreach ($trial in $trials) {
+            $i = if ($WinLibsPackaging) { $trial.Iteration } else { $trial }
             # Recheck files covered by NSIS wildcards for each subsequent build.
             if (!$plan) {
                 $iteration = [Diagnostics.Stopwatch]::StartNew()
@@ -165,9 +185,15 @@ function Measure-InstallerKit($Layout, [string]$Stage, [string]$Reader) {
                 if (!$Compare -or $mode -eq 'store') { throw "Unexpected fallback from $mode to $($plan.Mode)." }
                 $plan.Arguments[-1] = New-ComparisonScript $Stage $plan.Arguments[-1] $mode
             }
+            $label = $mode
+            if ($WinLibsPackaging) {
+                $probe = Set-WinLibsPackagingProbe $Stage $manifest $trial
+                $label = "$mode / $($trial.Strategy)"
+            }
             $planSeconds = [math]::Round($iteration.Elapsed.TotalSeconds, 3)
-            Write-Host "[$i/$Iterations] $($kit.Id) with $mode, $files input files."
+            Write-Host "[$i/$Iterations] $($kit.Id) with $label, $files input files."
             $compilation = Measure-Compiler $Stage $plan.Arguments
+            if ($WinLibsPackaging) { $timings = Read-WinLibsPackagingProbe $probe }
             $plan = $null
             $binaryCheck = [Diagnostics.Stopwatch]::StartNew()
             $size = (Get-Item -LiteralPath $setup).Length
@@ -203,7 +229,7 @@ function Measure-InstallerKit($Layout, [string]$Stage, [string]$Reader) {
             $verifySeconds = [math]::Round($verification.Elapsed.TotalSeconds, 3)
             $cleanupSeconds = [math]::Round($cleanup.Elapsed.TotalSeconds, 3)
             Write-Host "[OK] Verified $files files and the uninstaller in ${verifySeconds}s. Cleanup took ${cleanupSeconds}s."
-            [pscustomobject]@{
+            $sample = [ordered]@{
                 Variant = $kit.Id
                 Mode = $mode
                 Iteration = $i
@@ -220,6 +246,13 @@ function Measure-InstallerKit($Layout, [string]$Stage, [string]$Reader) {
                 IterationSeconds = [math]::Round($iteration.Elapsed.TotalSeconds, 3)
                 PeakWorkingSetBytes = $compilation.PeakBytes
             }
+            if ($WinLibsPackaging) {
+                $sample.Strategy = $trial.Strategy
+                $sample.FileSeconds = $timings.FileSeconds
+                $sample.DeleteSeconds = $timings.DeleteSeconds
+                $sample.CompilerFiles = $manifest.fileCount
+            }
+            [pscustomobject]$sample
         }
     }
 }
@@ -232,9 +265,11 @@ function Get-Median([double[]]$Values) {
 }
 
 function Write-BenchmarkReports([object[]]$Samples, [switch]$Partial) {
-    $medians = @(foreach ($group in $Samples | Group-Object Variant, Mode) {
+    $keys = 'Variant', 'Mode'
+    if ($WinLibsPackaging) { $keys += 'Strategy' }
+    $medians = @(foreach ($group in $Samples | Group-Object -Property $keys) {
         $rows = $group.Group
-        [pscustomobject]@{
+        $median = [ordered]@{
             Variant = $rows[0].Variant
             Mode = $rows[0].Mode
             PlanSeconds = Get-Median $rows.PlanSeconds
@@ -248,6 +283,12 @@ function Write-BenchmarkReports([object[]]$Samples, [switch]$Partial) {
             InstallerBytes = Get-Median $rows.InstallerBytes
             SizePercent = Get-Median $rows.SizePercent
         }
+        if ($WinLibsPackaging) {
+            $median.Strategy = $rows[0].Strategy
+            $median.FileSeconds = Get-Median $rows.FileSeconds
+            $median.DeleteSeconds = Get-Median $rows.DeleteSeconds
+        }
+        [pscustomobject]$median
     })
     $report = [ordered]@{
         StartedUtc = $started
@@ -272,7 +313,9 @@ function Write-BenchmarkReports([object[]]$Samples, [switch]$Partial) {
             $row | Add-Member CompileChangePercent ([math]::Round(100 * ($row.CompileSeconds / $baseline.CompileSeconds - 1), 2))
         }
     }
-    $summary = @(
+    $summary = if ($WinLibsPackaging) {
+        Format-WinLibsPackagingReport $Samples $medians $Iterations
+    } else {
         '# NSIS installer benchmark'
         ''
         "NSIS $($nsis.version), 7-Zip $($tools.sevenZip.version)."
@@ -316,13 +359,19 @@ function Write-BenchmarkReports([object[]]$Samples, [switch]$Partial) {
                 foreach ($skip in $skipped) { "- $($skip.Variant) / $($skip.Mode). $($skip.Reason)" }
             }
         }
-    )
+    }
     $output = Join-Path $build 'benchmarks/nsis'
     if ($Compare) { $output = Join-Path $output 'comparison' }
+    if ($WinLibsPackaging) { $output = Join-Path $output 'winlibs-packaging' }
     $null = [IO.Directory]::CreateDirectory($output)
     $report | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "$output/results.json" -Encoding utf8
-    $Samples | Export-Csv -LiteralPath "$output/results.csv" -NoTypeInformation -Encoding utf8
+    $Samples | Export-Csv -LiteralPath "$output/results.csv" -Encoding utf8
     $summary | Set-Content -LiteralPath "$output/summary.md" -Encoding utf8
+    if ($WinLibsPackaging) {
+        $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+        $summary | Write-Host
+        return
+    }
     if ($Partial) { return }
     $medians | Format-Table Variant, Mode, CompileSeconds, ExtractSeconds, VerifySeconds, CleanupSeconds, IterationSeconds -AutoSize
     Write-Host "[OK] Benchmark reports in $output"
