@@ -8,6 +8,9 @@ Check DevCpp (the default), Packman, or both projects.
 Return the selected Delphi installation path on success.
 .PARAMETER CheckOnly
 Report missing styles and missing or stale resources without changing anything.
+.PARAMETER CheckInputsOnly
+Check the AutoBuild tools, styles and resource inputs on a fresh checkout.
+Generated .res files are neither required nor written.
 .PARAMETER AcceptLicenses
 Accept the GetIt licenses for the missing packages listed below and install them.
 Without this switch only local resources are compiled.
@@ -21,6 +24,7 @@ installation's BDSCOMMONDIR.
 [CmdletBinding()]
 param(
     [switch]$CheckOnly,
+    [switch]$CheckInputsOnly,
     [switch]$AcceptLicenses,
     [string]$BdsRoot,
     [string]$BdsCommonDir,
@@ -31,6 +35,9 @@ param(
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 $source = Join-Path (Split-Path -Parent $PSScriptRoot) 'Source'
+if ($CheckInputsOnly -and ($CheckOnly -or $AcceptLicenses)) {
+    throw 'Use -CheckInputsOnly separately from -CheckOnly and -AcceptLicenses.'
+}
 
 # Only these VCL packages may be installed. Other styles ship with Delphi.
 $packages = @{
@@ -59,10 +66,15 @@ function Find-DelphiRoot {
 }
 
 function Get-ProjectStyles([string]$Path) {
+    if ($CheckInputsOnly) {
+        $main = [IO.Path]::ChangeExtension($Path, '.dpr')
+        Assert-InputFile "$source\$main" $main
+    }
     [xml]$definition = Get-Content -LiteralPath "$source\$Path" -Raw
     $nodes = $definition.SelectNodes("//*[local-name()='Custom_Styles']")
     if (!$nodes.Count) { throw "Missing Custom_Styles in $Path." }
 
+    $found = $false
     foreach ($node in $nodes) {
         foreach ($entry in $node.InnerText.Split(';')) {
             if (!$entry.Trim()) { continue }
@@ -71,8 +83,16 @@ function Get-ProjectStyles([string]$Path) {
                 $fields[2] -notmatch '^\$\(BDSCOMMONDIR\)\\Styles\\([^\\/:]+\.vsf)$') {
                 throw "Unexpected Custom_Styles entry '$entry'."
             }
+            $found = $true
             $Matches[1]
         }
+    }
+    if ($CheckInputsOnly -and !$found) { throw "Empty Custom_Styles in $Path." }
+}
+
+function Assert-InputFile([string]$Path, [string]$Name) {
+    if (!(Test-Path -LiteralPath $Path -PathType Leaf) -or !(Get-Item -LiteralPath $Path).Length) {
+        throw "Missing or empty build input $Name."
     }
 }
 
@@ -112,15 +132,26 @@ function Install-VclStyle([string]$Package) {
 }
 
 function Update-Resource([string]$RelativePath) {
+    if ($CheckInputsOnly) { Assert-InputFile "$source\$RelativePath" $RelativePath }
     $rc = Get-Item -LiteralPath "$source\$RelativePath"
     $output = [IO.Path]::ChangeExtension($rc.FullName, '.res')
     $latest = $rc.LastWriteTimeUtc
     # Include external assets referenced by the resource scripts.
     foreach ($line in Get-Content -LiteralPath $rc.FullName) {
         if ($line -match '^\s*\S+\s+(?:ICON|RT_MANIFEST|lng|RCDATA)\s+(.+?)\s*$') {
-            $asset = Get-Item -LiteralPath (Join-Path $rc.DirectoryName $Matches[1].Trim('"'))
+            $name = $Matches[1].Trim('"')
+            $assetPath = Join-Path $rc.DirectoryName $name
+            if ($CheckInputsOnly) {
+                Assert-InputFile $assetPath $name
+                continue
+            }
+            $asset = Get-Item -LiteralPath $assetPath
             if ($asset.LastWriteTimeUtc -gt $latest) { $latest = $asset.LastWriteTimeUtc }
         }
+    }
+    if ($CheckInputsOnly) {
+        Write-Host "[OK] $RelativePath and referenced assets"
+        return
     }
     if (Test-Path -LiteralPath $output -PathType Leaf) {
         $existing = Get-Item -LiteralPath $output
@@ -154,7 +185,12 @@ function Update-Resource([string]$RelativePath) {
 try {
     if (!$BdsRoot) { $BdsRoot = Find-DelphiRoot }
     $BdsRoot = (Get-Item -LiteralPath $BdsRoot).FullName.TrimEnd('\')
-    if (!(Test-Path -LiteralPath "$BdsRoot\bin\dcc32.exe" -PathType Leaf)) {
+    if ($CheckInputsOnly) {
+        foreach ($tool in 'bds.exe', 'dcc32.exe', 'brcc32.exe') {
+            Assert-InputFile "$BdsRoot\bin\$tool" $tool
+            Write-Host "[OK] $tool"
+        }
+    } elseif (!(Test-Path -LiteralPath "$BdsRoot\bin\dcc32.exe" -PathType Leaf)) {
         throw "Win32 Delphi compiler not found under $BdsRoot."
     }
     if (!$BdsCommonDir -and $env:BDS -and $env:BDS.TrimEnd('\') -eq $BdsRoot) {
@@ -181,9 +217,11 @@ try {
     $styles = @($styles | Sort-Object -Unique)
     if (!$styles.Count) { throw 'No VCL styles found.' }
     $ide = Get-Item -LiteralPath "$BdsRoot\bin\bds.exe" -ErrorAction SilentlyContinue
-    if ($ide) { Write-Host "RAD Studio version   $($ide.VersionInfo.ProductVersion)" }
-    Write-Host "Delphi installation  $BdsRoot"
-    Write-Host "VCL styles           $BdsCommonDir\Styles"
+    if ($ide -and $ide.VersionInfo.ProductVersion) { Write-Host "RAD Studio version   $($ide.VersionInfo.ProductVersion)" }
+    if (!$CheckInputsOnly) {
+        Write-Host "Delphi installation  $BdsRoot"
+        Write-Host "VCL styles           $BdsCommonDir\Styles"
+    }
 } catch {
     Write-Warning $_.Exception.Message
     exit 2
@@ -199,7 +237,7 @@ foreach ($file in $styles) {
         }
         $package = $packages[$file]
         if (!$package) { throw "Missing or invalid $file. Check your Delphi installation." }
-        if ($CheckOnly -or !$AcceptLicenses) {
+        if ($CheckInputsOnly -or $CheckOnly -or !$AcceptLicenses) {
             throw "Missing or invalid $file. Install $package in GetIt or run with -AcceptLicenses."
         }
         Write-Host "[INSTALL] $package"
@@ -225,6 +263,10 @@ if ($failures) {
     Write-Warning "Unresolved dependencies: $failures"
     exit 1
 }
-Write-Host "Ready: $($styles.Count) VCL styles and $($resources.Count) resources."
+if ($CheckInputsOnly) {
+    Write-Host "[OK] $($styles.Count) VCL styles and $($resources.Count) resource scripts."
+} else {
+    Write-Host "Ready: $($styles.Count) VCL styles and $($resources.Count) resources."
+}
 if ($PassThru) { $BdsRoot }
 exit 0
