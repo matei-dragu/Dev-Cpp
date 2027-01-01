@@ -131,6 +131,18 @@ if ($benchmark.type -cne 'boolean' -or $benchmark.default -isnot [bool] -or $ben
     throw 'The manual WinLibs benchmark must be opt-in and pass each selected scenario to its own installer runner.'
 }
 
+# Compiler-only runners start without an installed parser or a guaranteed PSGallery registration.
+$compilerSetup = @($jobs.toolchains.steps | Where-Object { $_['run'] -match 'Install-Toolchains\.ps1' -and $_['run'] -notmatch '-CheckOnly' })
+$setupCommands = @(
+    'Import-Module ./scripts/DistributionYaml.psm1 -ErrorAction Stop'
+    '$null = Import-DistributionYamlParser -UseArchive'
+    './scripts/Install-Toolchains.ps1 -Toolchain $env:TOOLCHAIN'
+) -join "`n"
+if ($compilerSetup.Count -ne 1 -or $compilerSetup[0].if -cne "needs.validation.outputs.mode != 'quick'" -or
+    $compilerSetup[0]['continue-on-error'] -or !$compilerSetup[0].run.Contains($setupCommands)) {
+    throw 'Fast and Full compiler jobs must load the pinned YAML archive before installing toolchains.'
+}
+
 # Keep staging and its first consumer in one invocation. Separate commands
 # would each have to hash the entire payload before using it.
 foreach ($job in 'windows', 'toolchains') {
