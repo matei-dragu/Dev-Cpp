@@ -101,6 +101,7 @@ try {
         Set-Content -LiteralPath "$file.sha256" -Value "$($expected[$other.Variant].hash)  $($kits[0].FileName)"
     }
     Write-Host '[OK] Manifest, checksums, summary and rejection of incomplete, mixed, unexpected, duplicate or altered kits.'
+    & "$PSScriptRoot/Test-DraftRelease.ps1" -FixtureRoot $root
 } finally {
     $folder = Get-Item -LiteralPath $root
     if ($folder.Parent.FullName -ne $temp -or $folder.Name -cne $name -or $folder.LinkType) {

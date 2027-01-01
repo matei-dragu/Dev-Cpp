@@ -7,6 +7,10 @@ on:
         description: Build six NSIS kits (shares applications, maps, receipts, installers and checksums publicly for one day)
         type: boolean
         default: false
+      create_draft:
+        description: Create an unpublished GitHub Release with all 14 assets (requires build_installers)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -29,7 +33,8 @@ jobs:
       github.event_name == 'workflow_dispatch' &&
       github.repository == 'matei-dragu/Dev-Cpp' &&
       github.ref == 'refs/heads/master' && github.ref_protected &&
-      vars.DEVCPP_RELEASE_DELPHI == 'true'
+      vars.DEVCPP_RELEASE_DELPHI == 'true' &&
+      (!inputs.create_draft || inputs.build_installers)
     environment: delphi-release
     runs-on: [self-hosted, Windows, X64, devcpp-delphi]
     timeout-minutes: 25
@@ -38,7 +43,7 @@ jobs:
     steps:
       - &checkout
         name: Check out the dispatched commit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: &checkout-action actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           persist-credentials: false
@@ -120,21 +125,34 @@ jobs:
           # NSIS already compressed the payload.
           compression-level: 0
 
+  # Exactly one job collects and verifies the kits. Only the draft path can write.
   verify:
     name: Verify all six NSIS installers
     needs: [compile, installers]
-    if: inputs.build_installers && needs.compile.result == 'success' && needs.installers.result == 'success'
+    if: inputs.build_installers && !inputs.create_draft && needs.compile.result == 'success' && needs.installers.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-      - *checkout
+      - &report-checkout
+        name: Check out release scripts and metadata
+        uses: *checkout-action
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/
+            /installer/release.yaml
+            /installer/toolchains.yaml
 
-      - name: Install the pinned YAML parser
+      - &parser
+        name: Install the pinned YAML parser
         shell: pwsh
         run: ./scripts/Install-DistributionDependencies.ps1 -UseParserArchive
 
       # A fresh Delphi build gets a new ID, even when rerunning the same commit.
-      - name: Collect separate kits from this Delphi build
+      - &collect
+        name: Collect separate kits from this Delphi build
         uses: *download
         with:
           pattern: nsis-${{ needs.compile.outputs.artifact_id }}-*
@@ -142,13 +160,19 @@ jobs:
           merge-multiple: false
           digest-mismatch: error
 
-      - name: Check every installer and generate the release manifest
+      - &report
+        name: Check every installer and generate the release manifest
+        id: report
         shell: pwsh
         env:
           DELPHI_ARTIFACT_ID: ${{ needs.compile.outputs.artifact_id }}
-        run: ./scripts/New-ReleaseManifest.ps1 -DelphiArtifactId $env:DELPHI_ARTIFACT_ID -SummaryPath $env:GITHUB_STEP_SUMMARY
+        run: |
+          ./scripts/New-ReleaseManifest.ps1 -DelphiArtifactId $env:DELPHI_ARTIFACT_ID -SummaryPath $env:GITHUB_STEP_SUMMARY
+          $digest = (Get-FileHash -LiteralPath ./build/release-report/release-manifest.json -Algorithm SHA256).Hash
+          "manifest_sha256=$digest" >> $env:GITHUB_OUTPUT
 
-      - name: Share the verified release manifest and checksums for one day
+      - &share-report
+        name: Share the verified release manifest and checksums for one day
         uses: *upload
         with:
           name: release-manifest-${{ github.sha }}-${{ github.run_attempt }}
@@ -157,3 +181,26 @@ jobs:
             build/release-report/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 1
+
+  draft:
+    name: Verify all six NSIS installers and create an unpublished GitHub Release
+    needs: [compile, installers]
+    if: inputs.build_installers && inputs.create_draft && needs.compile.result == 'success' && needs.installers.result == 'success'
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - *report-checkout
+      - *parser
+      - *collect
+      - *report
+      - *share-report
+
+      - name: Create the draft and verify uploaded assets
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DELPHI_ARTIFACT_ID: ${{ needs.compile.outputs.artifact_id }}
+          MANIFEST_SHA256: ${{ steps.report.outputs.manifest_sha256 }}
+        run: ./scripts/Invoke-DraftRelease.ps1

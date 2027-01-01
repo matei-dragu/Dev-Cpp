@@ -581,7 +581,7 @@ that can run AutoBuild without interactive prompts.
    passed. The two workflows share a concurrency group.
 2. Set the **repository** Actions variable `DEVCPP_RELEASE_DELPHI` to `true`
    in `matei-dragu/Dev-Cpp`. Select **Actions → Delphi release build → Run
-   workflow** and choose `master`. Leave `build_installers` unchecked for a
+   workflow** and choose `master`. Leave both options unchecked for a
    compile-only run.
 3. Check the run summary for the full commit, product versions, executable
    sizes and SHA-256 hashes of `devcpp.exe` and `Packman.exe`.
@@ -622,8 +622,8 @@ also run the toolchain tests. A failed kit leaves the other jobs running.
 
 Each successful packaging job uploads its installer and matching `.sha256`
 file as `nsis-<Delphi artifact ID>-<variant>`. Individual kits can appear
-before the full set passes. Wait for **Verify all six NSIS installers** to
-succeed before using them as a release set.
+before the full set passes. Wait for the final verification job to succeed
+before using them as a release set.
 
 The final job downloads the six artifacts from the same Delphi build into
 separate directories. It checks the filenames against the dispatched commit's
@@ -639,13 +639,38 @@ artifact contains two files.
   extract all six installers and this file into the same directory and run
   `sha256sum --check SHA256SUMS.txt` in Git Bash.
 
-The workflow retains read-only repository permissions and does not publish
-a GitHub Release.
+#### Optional draft GitHub Release
+
+In **Delphi release build**, select both `build_installers` and
+`create_draft` to prepare a release for manual review. Selecting only
+`create_draft` skips the build. Leave it off to keep the run read-only.
+
+Only the draft job gets `contents: write`. It runs on a GitHub-hosted
+Ubuntu runner and performs the same checks as the read-only verification
+job. Both paths check out only the scripts and release metadata for this
+final job. A run collects and hashes the six installers once. The draft step
+reuses those files and checks the manifest digest before contacting GitHub.
+
+The workflow checks for an existing tag, draft or published release named
+`v<version>`. If the name is free, it requests generated notes and creates
+an [unpublished release](https://cli.github.com/manual/gh_release_create)
+targeting the dispatched commit. Development, alpha, beta and RC versions
+are marked as prereleases. The draft includes exactly 14 assets, comprising
+six installers, six individual checksums, `SHA256SUMS.txt` and
+`release-manifest.json`. The one-day Actions retention applies separately
+from the draft. The raw Delphi outputs are excluded from the release assets.
+
+Open the draft link in the run summary after all 14 uploaded names, sizes
+and SHA-256 digests pass verification. Review the notes and assets before
+publishing manually. If uploading or checking the assets fails, inspect
+**Releases** for a partial draft. The workflow leaves existing releases,
+drafts and tags untouched, so resolve any collision before retrying.
 
 To exercise the workflow offline, run `./scripts/tests/Test-DelphiRelease.ps1`
 and `./scripts/tests/Test-ReleaseManifest.ps1` with the same prerequisites
 as the readiness fixtures. These tests use temporary files for the Delphi
-handoff and plain text for the installer contents. Both run under
+handoff, plain text for installer contents and a stand-in for the GitHub
+CLI to test the draft step. Both run under
 `./scripts/Test-BuildMode.ps1 -CheckWorkflow`.
 
 ### GitHub Actions validation modes
