@@ -568,6 +568,41 @@ For an offline test with temporary fixtures, run
 Windows with the project-local YAML parser already installed. This test also
 runs as part of `./scripts/Test-BuildMode.ps1 -CheckWorkflow`.
 
+### Build both Delphi applications on GitHub
+
+[Delphi release build](.github/workflows/release-delphi.yml) is a separate
+manual workflow. Enabling readiness alone leaves compilation disabled.
+Keep `DEVCPP_RELEASE_DELPHI` unset until the [runner isolation and environment
+controls](#before-enabling-the-workflow) cover this workflow on protected
+`master` as well. The runner account needs a working, activated Delphi IDE
+that can run AutoBuild without interactive prompts.
+
+1. Run **Delphi release readiness** on the dedicated runner and check that it
+   passed. The two workflows share a concurrency group.
+2. Set the **repository** Actions variable `DEVCPP_RELEASE_DELPHI` to `true`
+   in `matei-dragu/Dev-Cpp`. Select **Actions → Delphi release build → Run
+   workflow** and choose `master`.
+3. Check the run summary for the full commit, product versions, executable
+   sizes and SHA-256 hashes of `devcpp.exe` and `Packman.exe`.
+
+The job requires a clean checkout of the dispatched commit with no previous
+`build/` directory. It repeats the readiness check, downloads the pinned
+YAML parser and verifies its SHA-256 before use. One invocation of
+`Build-Delphi.ps1 -Project All` compiles both Win32 Release projects.
+Development versions include the short commit ID.
+
+Before reporting success the job checks the checkout again and applies the
+installer's existing verification to both outputs. It checks Win32 x86
+headers, version fields, linker maps, the shared source hash and both file
+hashes in each build receipt. Executables, maps and receipts stay in
+`build/delphi/Win32/Release/` on the runner. This workflow does not build
+installers, upload files or publish a GitHub Release.
+
+To exercise the workflow offline, run `./scripts/tests/Test-DelphiRelease.ps1`
+with the same prerequisites as the readiness fixtures. The test substitutes
+the compiler and download step and runs the receipt checks on temporary files.
+It also runs under `./scripts/Test-BuildMode.ps1 -CheckWorkflow`.
+
 ### GitHub Actions validation modes
 
 The [Windows build](.github/workflows/build.yml) selects a validation mode once
