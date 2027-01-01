@@ -857,11 +857,41 @@ It uses synthetic ZIPs and text payloads to test both variants, including
 failure cleanup, simulated NSIS rollback and selective repair. It does
 not run NSIS, install software or change the staged toolchain.
 
+#### Compare native ZIP and zlib installer lifecycles
+
+Phase 10.9.1 adds `compare_native_archive` to **Benchmark WinLibs packaging**.
+Select it alone. Start with one round to check that all four trials pass.
+
+```powershell
+gh workflow run benchmark-winlibs.yml --repo matei-dragu/Dev-Cpp --ref master -f rounds=1 -f compare_native_archive=true
+```
+
+One disposable Windows runner tests the two WinLibs kits, first without
+fonts and then with fonts. Each kit gets a fresh release zlib build and
+a fresh `-WinLibsArchive` build. Both use the default version reader and
+stand-ins for the Delphi applications. Each trial runs the full clean
+install, compiler, downgrade, upgrade, repair, ownership and uninstall
+checks. A failed check stops the comparison. The job uploads no installers.
+
+Use `rounds=3` for twelve trials. Round two reverses both the kit order
+and the packaging order. The summary reports each kit separately, including
+the median of the three native ZIP minus zlib differences for each metric.
+One round gives a smoke test without a performance verdict.
+
+The targets for each kit are median native packaging **under 60 seconds**
+and median paired installer size growth **at most 5%**. Packaging includes
+preparing NSIS inputs, compiling and checking the output size and version.
+The verified trial also includes rechecking the stage, preparing fixtures,
+building the companion installer, running the lifecycle and cleaning up.
+Initial staging and downloads are shared. The report flags slower clean
+installs, upgrades and repairs for review even when both targets are met.
+The comparison leaves PR, push and release settings unchanged.
+
 #### Profile WinLibs packaging on GitHub Actions
 
 Under **Actions → Benchmark WinLibs packaging → Run workflow**, choose one
 round for a smoke test or three rounds for a comparison. Leave
-`compare_lifecycle` and `compare_archive_reuse` off for these measurements. They use
+`compare_lifecycle`, `compare_archive_reuse` and `compare_native_archive` off for these measurements. They use
 uncompressed PR packaging and stop if the verified inputs exceed the
 NSIS size budget. Choose one comparison at a time, or combine **both font
 variants** with **PE version resource reads** to test both readers on both kits.
