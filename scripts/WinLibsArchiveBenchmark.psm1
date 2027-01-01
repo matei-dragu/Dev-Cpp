@@ -1,8 +1,8 @@
 #requires -Version 7.0
-# Disposable packaging experiment. Only the benchmark reconstructs these files.
+# Disposable packaging experiment. No setup integration in the benchmark.
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
-Import-Module "$PSScriptRoot/ToolchainArchives.psm1" -Scope Local
+Import-Module "$PSScriptRoot/WinLibsArchive.psm1" -Scope Local
 Import-Module "$PSScriptRoot/WinLibsPackaging.psm1" -Scope Local
 
 function Get-WinLibsArchiveTrials([ValidateSet(1,3)][int]$Rounds) {
@@ -20,84 +20,8 @@ function Get-WinLibsArchiveTrials([ValidateSet(1,3)][int]$Rounds) {
 }
 
 function New-WinLibsArchiveProbe([string]$Stage, $Manifest, $Packages, [string]$Cache) {
-    if ($Manifest.variant -cne 'winlibs-no-fonts' -or $Manifest.files.Count -ne $Manifest.fileCount -or
-        $Packages.Count -ne 2 -or ($Packages.host | Sort-Object) -join ',' -cne 'x64,x86') {
-        throw 'Expected the verified WinLibs stage and two UCRT archives.'
-    }
     $group = Get-WinLibsProbeInclude $Stage $Manifest
-    $directory = Join-Path $Stage 'WinLibsProbe'
-    $null = New-Item -ItemType Directory -Path $directory
-    # Only match exact, safe paths from the newly verified staging inventory.
-    $remaining = [Collections.Generic.Dictionary[string,object]]::new([StringComparer]::Ordinal)
-    $seen = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
-    foreach ($file in $Manifest.files) {
-        if ($file.path -cnotmatch '\Atoolchains/winlibs/[A-Za-z0-9._+@/ \[\]()-]+\z' -or
-            $file.path -match '/(\.{0,2}/|[^/]*[. ](/|$))|/$' -or !$seen.Add($file.path) -or
-            $file.sha256 -cnotmatch '\A[0-9a-f]{64}\z' -or $file.size -lt 0) {
-            throw "Invalid WinLibs inventory entry '$($file.path)'."
-        }
-        $remaining.Add($file.path, $file)
-    }
-
-    $roots = @{ x86 = 'mingw32'; x64 = 'mingw64' }
-    $unique = @{}
-    $copies = [Collections.Generic.List[string]]::new()
-    $digests = @{}
-    $compressed = 0L
-    foreach ($pkg in $Packages) {
-        if ($pkg.format -cne 'zip' -or $pkg.runtime -cne 'ucrt' -or
-            $pkg.installDirectory -cne "toolchains/winlibs/ucrt/$($pkg.host)" -or
-            $pkg.root -cne $roots[$pkg.host]) {
-            throw 'Unexpected WinLibs ZIP layout.'
-        }
-        $source = Get-ReleaseArchive $pkg $Cache -Offline
-        $name = "$($pkg.host).zip"
-        $path = Join-Path $directory $name
-        [IO.File]::Copy($source, $path)
-        # Never open retained entries for writing. Update copies their compressed
-        # streams and rewrites the ZIP directory when duplicate entries are deleted.
-        $zip = [IO.Compression.ZipFile]::Open($path, [IO.Compression.ZipArchiveMode]::Update)
-        try {
-            $prefix = "$($pkg.root)/"
-            foreach ($entry in @($zip.Entries)) {
-                if (!$entry.Name -and !$entry.Length) { $entry.Delete(); continue }
-                if (!$entry.FullName.StartsWith($prefix, [StringComparison]::Ordinal)) {
-                    throw "Unexpected ZIP root in '$($entry.FullName)'."
-                }
-                $relative = "$($pkg.installDirectory)/" + $entry.FullName.Substring($prefix.Length)
-                if (!$remaining.ContainsKey($relative) -or $remaining[$relative].size -ne $entry.Length) {
-                    throw "Unmatched, duplicate or wrong-sized ZIP entry '$relative'."
-                }
-                $file = $remaining[$relative]
-                $null = $remaining.Remove($relative)
-                if ($unique.ContainsKey($file.sha256)) {
-                    $first = $unique[$file.sha256]
-                    if ($first.size -ne $file.size) { throw 'Inconsistent duplicate size.' }
-                    $copies.Add("$($first.path)`t$relative")
-                    $entry.Delete()
-                } else {
-                    $unique[$file.sha256] = $file
-                    $compressed += $entry.CompressedLength
-                }
-            }
-        } finally { $zip.Dispose() }
-        $digests[$name] = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash
-    }
-
-    # Fail on missing upstream files instead of silently packaging them from the stage.
-    $extras = @('toolchains/winlibs/default-runtime.txt')
-    foreach ($pkg in $Packages) {
-        $specs = @($remaining.Keys | Where-Object {
-            $_.StartsWith("$($pkg.installDirectory)/lib/gcc/", [StringComparison]::Ordinal) -and
-                $_.EndsWith('/specs', [StringComparison]::Ordinal)
-        })
-        if ($specs.Count -ne 1) { throw 'Expected one generated specs file per WinLibs architecture.' }
-        $extras += $specs[0]
-    }
-    if ($remaining.Count -ne 3 -or !$remaining.ContainsKey($extras[0])) { throw 'Incomplete WinLibs ZIP inventory.' }
-    $index = Join-Path $directory 'copies.tsv'
-    [IO.File]::WriteAllLines($index, $copies)
-    $digests['copies.tsv'] = (Get-FileHash -LiteralPath $index -Algorithm SHA256).Hash
+    $archive = New-WinLibsArchiveInputs (Join-Path $Stage 'WinLibsProbe') $Manifest $Packages $Cache
 
     # Change only the generated file groups in the disposable include. The
     # application, fonts, index, scanner and uninstall list keep release zlib.
@@ -108,7 +32,7 @@ function New-WinLibsArchiveProbe([string]$Stage, $Manifest, $Packages, [string]$
         '  File "WinLibsProbe\x64.zip"'
         '  SetCompress auto'
         '  File "WinLibsProbe\copies.tsv"'
-        foreach ($extra in $extras) {
+        foreach ($extra in $archive.Extras.Values) {
             $relative = $extra.Replace('/', '\')
             '  SetOutPath "$INSTDIR\' + $relative.Substring(0, $relative.LastIndexOf('\')) + '"'
             '  File "${DEVCPP_PAYLOAD}\' + $relative + '"'
@@ -117,52 +41,11 @@ function New-WinLibsArchiveProbe([string]$Stage, $Manifest, $Packages, [string]$
     $group.Lines.RemoveRange($group.Start, $group.End - $group.Start)
     $group.Lines.InsertRange($group.Start, $commands)
     [IO.File]::WriteAllLines($group.Path, $group.Lines, [Text.Encoding]::UTF8)
-    [pscustomobject]@{
-        Directory = $directory
-        Packages = $Packages
-        Digests = $digests
-        UniqueFiles = $unique.Count
-        CopiedFiles = $copies.Count
-        CompressedBytes = $compressed
-    }
+    return $archive
 }
 
 function Expand-WinLibsArchiveProbe([string]$Root, $Probe) {
-    $directory = Join-Path $Root 'WinLibsProbe'
-    # Bind every ZIP and the copy instructions to the files validated before
-    # compilation. Never extract arbitrary archive names or overwrite an output.
-    foreach ($name in $Probe.Digests.Keys) {
-        if ((Get-FileHash -LiteralPath (Join-Path $directory $name) -Algorithm SHA256).Hash -cne $Probe.Digests[$name]) {
-            throw "Changed WinLibs probe input '$name'."
-        }
-    }
-    $count = 0
-    $bytes = 0L
-    foreach ($pkg in $Probe.Packages) {
-        $zip = [IO.Compression.ZipFile]::OpenRead((Join-Path $directory "$($pkg.host).zip"))
-        try {
-            foreach ($entry in $zip.Entries) {
-                $relative = "$($pkg.installDirectory)/" + $entry.FullName.Substring($pkg.root.Length + 1)
-                $destination = [IO.Path]::Combine($Root, $relative)
-                $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
-                [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $destination, $false)
-                $count++
-                $bytes += $entry.CompressedLength
-            }
-        } finally { $zip.Dispose() }
-    }
-    if ($count -ne $Probe.UniqueFiles -or $bytes -ne $Probe.CompressedBytes) {
-        throw 'Unexpected retained WinLibs ZIP inventory.'
-    }
-    $copies = [IO.File]::ReadAllLines((Join-Path $directory 'copies.tsv'))
-    if ($copies.Length -ne $Probe.CopiedFiles) { throw 'Incomplete WinLibs copy map.' }
-    foreach ($copy in $copies) {
-        $source, $target = $copy.Split("`t")
-        $destination = [IO.Path]::Combine($Root, $target)
-        $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
-        [IO.File]::Copy([IO.Path]::Combine($Root, $source), $destination)
-    }
-    # The benchmark caller now performs the normal full staged tree comparison.
+    Expand-WinLibsArchiveInputs $Root (Join-Path $Root 'WinLibsProbe') $Probe
 }
 
 function Format-WinLibsArchiveReport([object[]]$Samples, [ValidateSet(1,3)][int]$Rounds) {

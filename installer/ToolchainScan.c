@@ -1,5 +1,4 @@
-/* Private Win32 DLL for NSIS. Only read the pinned index and installed files.
-   NSIS owns extraction, rollback and the lifetime of the returned plan. */
+/* Private Win32 DLL for NSIS. NSIS owns rollback and the plan lifetime. */
 #define WIN32_LEAN_AND_MEAN
 #define _WIN32_WINNT 0x0a00
 #include <windows.h>
@@ -10,6 +9,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
+#ifdef DEVCPP_WINLIBS_ARCHIVE
+#include "WinLibsArchive.h"
+#include "WinLibsPins.h"
+#endif
 
 typedef struct {
     WCHAR path[MAX_PATH];
@@ -22,6 +25,11 @@ typedef struct {
     BCRYPT_HASH_HANDLE hash;
     BYTE buffer[256 * 1024];
     int count, corrupt, missing;
+#ifdef DEVCPP_WINLIBS_ARCHIVE
+    WCHAR root[MAX_PATH];
+    BOOL existing;
+    BYTE *requested;
+#endif
     /* Damaged entries grow from the start, missing entries from the end. */
     Entry files[];
 } Plan;
@@ -63,15 +71,8 @@ static char *read_index(Plan *plan, const WCHAR *name, const char *digest)
     return data;
 }
 
-static enum State inspect(Plan *plan, const Entry *entry)
+static enum State check_handle(Plan *plan, HANDLE file, const Entry *entry)
 {
-    HANDLE file = CreateFileW(entry->path, GENERIC_READ, FILE_SHARE_READ, NULL,
-                              OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
-    if (file == INVALID_HANDLE_VALUE) {
-        DWORD err = GetLastError();
-        return (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
-            ? MISSING_FILE : FAILED_READ;
-    }
     BY_HANDLE_FILE_INFORMATION info;
     enum State result = FAILED_READ;
     if (!GetFileInformationByHandle(file, &info) || info.nNumberOfLinks != 1 ||
@@ -90,6 +91,19 @@ static enum State inspect(Plan *plan, const Entry *entry)
     if (BCRYPT_SUCCESS(BCryptFinishHash(plan->hash, actual, sizeof actual, 0)))
         result = memcmp(actual, entry->hash, sizeof actual) ? DAMAGED_FILE : VALID_FILE;
 done:
+    return result;
+}
+
+static enum State inspect(Plan *plan, const Entry *entry)
+{
+    HANDLE file = CreateFileW(entry->path, GENERIC_READ, FILE_SHARE_READ, NULL,
+                              OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (file == INVALID_HANDLE_VALUE) {
+        DWORD err = GetLastError();
+        return (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
+            ? MISSING_FILE : FAILED_READ;
+    }
+    enum State result = check_handle(plan, file, entry);
     CloseHandle(file);
     return result;
 }
@@ -99,6 +113,9 @@ __declspec(dllexport) void WINAPI FreePlan(Plan *plan)
     if (!plan) return;
     if (plan->hash) BCryptDestroyHash(plan->hash);
     if (plan->provider) BCryptCloseAlgorithmProvider(plan->provider, 0);
+#ifdef DEVCPP_WINLIBS_ARCHIVE
+    free(plan->requested);
+#endif
     free(plan);
 }
 
@@ -138,6 +155,13 @@ __declspec(dllexport) Plan *WINAPI ScanBundle(const WCHAR *root, const WCHAR *in
         !BCRYPT_SUCCESS(BCryptCreateHash(plan->provider, &plan->hash, NULL, 0,
               NULL, 0, BCRYPT_HASH_REUSABLE_FLAG))) goto failed;
     plan->count = count;
+#ifdef DEVCPP_WINLIBS_ARCHIVE
+    if (wcslen(root) >= MAX_PATH || strcmp(digest, index_pin)) goto failed;
+    plan->requested = calloc(count, 1);
+    if (!plan->requested) goto failed;
+    wcscpy(plan->root, root);
+    plan->existing = existing;
+#endif
     data = read_index(plan, index, digest);
     if (!data || strncmp(data, header, strlen(header))) goto failed;
     char *line = data + strlen(header);
@@ -145,7 +169,11 @@ __declspec(dllexport) Plan *WINAPI ScanBundle(const WCHAR *root, const WCHAR *in
         Entry entry;
         line = parse_entry(line, root, &entry);
         if (!line) goto failed;
-        switch (existing ? inspect(plan, &entry) : MISSING_FILE) {
+        enum State state = existing ? inspect(plan, &entry) : MISSING_FILE;
+#ifdef DEVCPP_WINLIBS_ARCHIVE
+        plan->requested[i] = state != VALID_FILE;
+#endif
+        switch (state) {
         case VALID_FILE: break;
         case MISSING_FILE: plan->files[count - ++plan->missing] = entry; break;
         case DAMAGED_FILE: plan->files[plan->corrupt++] = entry; break;
@@ -178,3 +206,46 @@ __declspec(dllexport) BOOL WINAPI VerifyBundle(Plan *plan)
         if (inspect(plan, &plan->files[i]) != VALID_FILE) return FALSE;
     return TRUE;
 }
+
+#ifdef DEVCPP_WINLIBS_ARCHIVE
+/* Hold every pinned image open without write/delete sharing through unload.
+   Never search PATH, the current directory or the installed compiler tree. */
+__declspec(dllexport) int WINAPI RestoreCompiler(Plan *plan, const WCHAR *source)
+{
+    HANDLE locks[ARRAYSIZE(images)] = {0};
+    HMODULE reader = NULL;
+    int result = WINLIBS_INVALID_INPUT;
+    if (!plan || !source || !*source) return result;
+    DWORD attr = GetFileAttributesW(source);
+    if ((attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != FILE_ATTRIBUTE_DIRECTORY)
+        return result;
+    for (size_t i = 0; i < ARRAYSIZE(images); ++i) {
+        if (GetModuleHandleW(images[i].name) ||
+            wcslen(source) + 1 + wcslen(images[i].name) >= MAX_PATH) goto done;
+        Entry entry;
+        entry.size = images[i].size;
+        if (!decode(images[i].sha, entry.hash)) goto done;
+        wcscpy(entry.path, source);
+        wcscat(entry.path, L"\\");
+        wcscat(entry.path, images[i].name);
+        locks[i] = CreateFileW(entry.path, GENERIC_READ, FILE_SHARE_READ, NULL,
+                              OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+        if (locks[i] == INVALID_HANDLE_VALUE || check_handle(plan, locks[i], &entry) != VALID_FILE)
+            goto done;
+    }
+    WCHAR path[MAX_PATH];
+    wcscpy(path, source);
+    wcscat(path, L"\\");
+    wcscat(path, images[0].name);
+    reader = LoadLibraryExW(path, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!reader) goto done;
+    InstallWinLibsProc *install = (InstallWinLibsProc *)(void *)GetProcAddress(reader, "InstallWinLibs");
+    if (install) result = install(source, plan->root, index_pin, x86_pin, x64_pin, map_pin,
+                                  plan->requested, plan->count, plan->existing);
+done:
+    if (reader) FreeLibrary(reader);
+    for (size_t i = 0; i < ARRAYSIZE(locks); ++i)
+        if (locks[i] && locks[i] != INVALID_HANDLE_VALUE) CloseHandle(locks[i]);
+    return result;
+}
+#endif

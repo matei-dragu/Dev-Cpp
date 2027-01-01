@@ -16,13 +16,14 @@ if (!$IsWindows -or ![IO.File]::Exists("$bin/gcc.exe") -or ![IO.File]::Exists("$
     throw 'Native fixtures require the staged WinLibs x86 compiler and libarchive on Windows.'
 }
 
-function Invoke-FixtureTool([string]$Program, [string[]]$Arguments) {
+function Invoke-FixtureTool([string]$Program, [string[]]$Arguments, [switch]$SystemPath) {
     $start = [Diagnostics.ProcessStartInfo]::new($Program)
     $start.WorkingDirectory = $Work
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     $start.RedirectStandardOutput = $true
-    $start.Environment['PATH'] = "$bin;$env:SystemRoot\System32;$env:SystemRoot"
+    $start.Environment['PATH'] = "$env:SystemRoot\System32;$env:SystemRoot"
+    if (!$SystemPath) { $start.Environment['PATH'] = "$bin;" + $start.Environment['PATH'] }
     foreach ($arg in $Arguments) { $start.ArgumentList.Add($arg) }
     $process = [Diagnostics.Process]::Start($start)
     try {
@@ -183,3 +184,115 @@ foreach ($mutation in 'duplicate','missing','traversal','unknown','chain','diffe
 Assert-Restore 1 'Clean retry after failures'
 Remove-BuildStage $root $parent
 Write-Host '[OK] Invalid and incomplete copy maps rejected. A clean retry after failures succeeded.'
+
+# Prepare both actual compiler plans, stopping before NSIS. The synthetic
+# payload contains no binaries. Only the build tools and their dependency
+# records come from the staged x86 compiler.
+$driver = Join-Path $Work 'WinLibsInstallHost.exe'
+$null = Invoke-FixtureTool "$bin/gcc.exe" ($flags + @('-municode',"$PSScriptRoot/WinLibsInstallHost.c",'-o',$driver))
+$tools = Get-Content -LiteralPath "$repo/build/staging/winlibs-no-fonts/manifest.json" -Raw | ConvertFrom-Json -AsHashtable
+$fixture = Join-Path $Work 'fixture'
+$cache = [IO.Directory]::CreateDirectory("$fixture/build/downloads/winlibs").FullName
+$null = [IO.Directory]::CreateDirectory("$fixture/build/staging")
+$null = [IO.Directory]::CreateDirectory("$fixture/installer")
+Copy-Item -LiteralPath "$Work/staging/winlibs-no-fonts" -Destination "$fixture/build/staging" -Recurse
+foreach ($name in 'x86.zip','x64.zip') { [IO.File]::Copy("$Work/$name", "$cache/$name") }
+foreach ($name in 'WinLibsArchive.c','WinLibsArchive.h') {
+    [IO.File]::Copy("$repo/installer/$name", "$fixture/installer/$name")
+}
+$inventory = Get-Content -LiteralPath "$Work/staging/winlibs-no-fonts/manifest.json" -Raw | ConvertFrom-Json -AsHashtable
+function Assert-Install([string]$Expected, [int]$Existing = 1) {
+    $actual = Invoke-FixtureTool $driver @($scanner,$source,$root,$indexPin,$inventory.fileCount,$Existing,"$Work/backup") -SystemPath
+    if ($actual -cne $Expected -or (Test-Path -LiteralPath "$Work/backup")) {
+        throw "Expected pending/damaged/result '$Expected', received '$actual'."
+    }
+}
+
+foreach ($variant in 'winlibs-no-fonts','winlibs-fonts') {
+    $layout = Get-InstallerLayout $Release $variant
+    $output = Join-Path $Work $variant
+    $null = [IO.Directory]::CreateDirectory("$output/installer")
+    [IO.File]::Copy("$repo/installer/ToolchainScan.c", "$output/installer/ToolchainScan.c")
+    if (!$layout.Kit.Fonts) {
+        # The ordinary scanner must still compile without the archive headers.
+        & (Get-Module WindowsBuild) { Build-ToolchainScanner @args } $output $tools
+        if (!(Get-Item -LiteralPath "$output/installer/ToolchainScan.dll").Length) { throw 'Empty scanner.' }
+    }
+    $plan = & (Get-Module WindowsBuild) {
+        param($repo,$compilerBin,$toolStage,$stage,$layout,$manifest)
+        $copyRuntime = ${function:Copy-WinLibsRuntime}
+        function Get-ScannerBin { $compilerBin }
+        function Copy-WinLibsRuntime { & $copyRuntime $args[0] $toolStage $args[2] }
+        Get-InstallerCompilerPlan $stage $layout $manifest -WinLibsArchive
+    } $fixture $bin $tools $output $layout $inventory
+    if ($plan.Mode -cne 'winlibs-zip' -or '/DDEVCPP_WINLIBS_ARCHIVE' -cnotin $plan.Arguments -or
+        '/DDEVCPP_LARGE_PAYLOAD' -cnotin $plan.Arguments -or
+        ('/DDEVCPP_FONTS' -cin $plan.Arguments) -ne $layout.Kit.Fonts) { throw "Wrong flags for $variant." }
+    # Recreate 7-Zip's private file tree from the exact generated file list.
+    $raw = Join-Path $output 'inspected'
+    $plugins = Join-Path $raw '$PLUGINSDIR'
+    $source = [IO.Directory]::CreateDirectory("$plugins/WinLibs").FullName
+    $scanner = Join-Path $plugins 'ToolchainScan.dll'
+    [IO.File]::Copy("$output/installer/ToolchainScan.dll", $scanner)
+    [IO.File]::Copy("$output/installer/ToolchainRepair.dat", "$source/ToolchainRepair.dat")
+    $indexPin = $plan.Archive.Digests['ToolchainRepair.dat']
+    $repair = [IO.File]::ReadAllText("$repo/installer/ToolchainRepair.nsh")
+    $macro = [regex]::Match($repair, '(?s)!macro RestoreWinLibsArchive\b(.*?)!macroend').Groups[1].Value
+    if ($macro -cnotmatch '(?s)SetOutPath "\$PLUGINSDIR\\WinLibs".*?SetCompress off\s+File "WinLibs\\x86\.zip"\s+File "WinLibs\\x64\.zip"\s+SetCompress auto' -or
+        $macro -cnotmatch '::RestoreCompiler\(p \$RepairPlan, w "\$PLUGINSDIR\\WinLibs"\) i\.r0') {
+        throw 'Missing ZIP storage or scanner call in the WinLibs setup macro.'
+    }
+    $commands = $macro.Replace('  !include "installer\WinLibsFiles.nsh"',
+        [IO.File]::ReadAllText("$output/installer/WinLibsFiles.nsh")) -split '\r?\n'
+    foreach ($line in $commands) {
+        if ($line -cmatch '^\s*File "WinLibs\\([a-zA-Z0-9_.-]+)"$') {
+            [IO.File]::Copy("$output/WinLibs/$($Matches[1])", "$source/$($Matches[1])")
+        }
+    }
+    [IO.File]::AppendAllText("$source/x86.specs", 'changed')
+    Assert-Rejected { Expand-WinLibsInstaller $raw $plan.Archive } 'Changed WinLibs archive input'
+    [IO.File]::Copy("$output/WinLibs/x86.specs", "$source/x86.specs", $true)
+    Expand-WinLibsInstaller $raw $plan.Archive
+    Assert-PackagedToolchains $Release $variant $raw $Work
+    [IO.File]::AppendAllText("$source/x64.specs", 'changed')
+    Assert-Install "$($inventory.fileCount) 0 -7" 0
+    if ([IO.Directory]::Exists($root)) { throw 'Partial output after a failed clean install.' }
+    [IO.File]::Copy("$output/WinLibs/x64.specs", "$source/x64.specs", $true)
+    Assert-Install "$($inventory.fileCount) 0 1" 0
+    Assert-PackagedToolchains $Release $variant $kit $Work
+
+    $healthy = "$root/ucrt/x86/path with spaces/a.h"
+    $duplicate = "$root/ucrt/x64/include/other.h"
+    $damaged = "$root/ucrt/x64/version_info.txt"
+    $extra = "$root/default-runtime.txt"
+    $marker = [datetime]::new(2001, 8, 2, 1, 1, 0, [DateTimeKind]::Utc)
+    [IO.File]::SetLastWriteTimeUtc($healthy, $marker)
+    [IO.File]::WriteAllText("$root/user.txt", 'preserve')
+    Assert-Install '0 0 0'
+    [IO.File]::Delete($duplicate)
+    [IO.File]::WriteAllText($damaged, 'bad data')
+    [IO.File]::Delete($extra)
+    # Missing map destination, damaged retained entry and missing generated file.
+    # Fail late, after ZIP and copy writes. The original damaged file must return.
+    [IO.File]::AppendAllText("$source/default-runtime.txt", 'bad')
+    Assert-Install '3 1 -7'
+    if ([IO.File]::Exists($duplicate) -or [IO.File]::Exists($extra) -or
+        [IO.File]::ReadAllText($damaged) -cne 'bad data') { throw 'Incomplete repair rollback.' }
+    [IO.File]::Copy("$output/WinLibs/default-runtime.txt","$source/default-runtime.txt",$true)
+    foreach ($name in 'WinLibsArchive.dll','zlib1.dll','x86.zip','x64.zip','copies.tsv') {
+        $file = "$source/$name"
+        $bytes = [IO.File]::ReadAllBytes($file)
+        $bytes[-1] = $bytes[-1] -bxor 1
+        [IO.File]::WriteAllBytes($file, $bytes)
+        Assert-Install '3 1 -3'
+        if ([IO.File]::ReadAllText($damaged) -cne 'bad data') { throw "Missing backup after changed $name." }
+        [IO.File]::Copy("$output/WinLibs/$name",$file,$true)
+    }
+    Assert-Install '3 1 1'
+    if ([IO.File]::GetLastWriteTimeUtc($healthy) -ne $marker -or
+        [IO.File]::ReadAllText("$root/user.txt") -cne 'preserve') { throw 'Repair rewrote healthy or user files.' }
+    [IO.File]::Delete("$root/user.txt")
+    Assert-PackagedToolchains $Release $variant $kit $Work
+    Remove-BuildStage $root $parent
+    Write-Host "[OK] $variant private dependencies, raw inspection, clean restore, intact scan, tamper rejection, rollback and selective retry."
+}

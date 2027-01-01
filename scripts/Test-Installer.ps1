@@ -16,6 +16,8 @@ Stage the selected compiler payload before packaging and reuse its verified mani
 Use cached downloads only during bundle preparation.
 .PARAMETER PreparationMetrics
 Optional hashtable for preparation status and timings.
+.PARAMETER WinLibsArchive
+Package the selected WinLibs compiler using native ZIP restoration.
 .PARAMETER FastPackaging
 Store disposable test payloads without compression when they fit safely in NSIS.
 .PARAMETER PackagingMetrics
@@ -40,6 +42,7 @@ param(
     [switch]$Offline,
     [hashtable]$PreparationMetrics = @{},
     [switch]$FastPackaging,
+    [switch]$WinLibsArchive,
     [hashtable]$PackagingMetrics,
     [Collections.Generic.List[object]]$LifecycleMetrics = [Collections.Generic.List[object]]::new(),
     [ValidateSet('Full', 'CleanInstall', 'UpgradeRepair')][string]$BundleScenario = 'Full',
@@ -48,6 +51,9 @@ param(
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
+if ($WinLibsArchive -and ($FastPackaging -or $Variant -cnotin 'winlibs-no-fonts','winlibs-fonts')) {
+    throw '-WinLibsArchive requires a WinLibs kit without -FastPackaging.'
+}
 if ($BenchmarkVersionReader -ne 'Default' -and (!$RunInstaller -or !$BundleOnly -or $FastPackaging -or
     $BundleScenario -ne 'Full' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
     $Variant -cnotin 'winlibs-no-fonts','winlibs-fonts')) {
@@ -552,7 +558,7 @@ try {
     $bundled = $null
     if ($selected.Kit.Id -ne $layout.Kit.Id) {
         $setup = Invoke-InstallerCompiler $stage $selected $makeNsis -Manifest $manifest -FastPackaging:$FastPackaging `
-            -Metrics $PackagingMetrics -BenchmarkVersionReader $BenchmarkVersionReader
+            -Metrics $PackagingMetrics -BenchmarkVersionReader $BenchmarkVersionReader -WinLibsArchive:$WinLibsArchive
         $bundled = [pscustomobject]@{ Identity = $metadata; Setup = $setup }
     }
     if ($companion) {

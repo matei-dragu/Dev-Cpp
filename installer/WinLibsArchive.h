@@ -7,6 +7,12 @@
 typedef int (WINAPI RestoreWinLibsProc)(const WCHAR *source, const WCHAR *root,
     const char *index_sha, const char *x86_sha, const char *x64_sha, const char *map_sha);
 
+/* Setup only. One byte per pinned index row, in original manifest order.
+   NSIS has checked ownership and backed up damaged files before this call. */
+typedef int (WINAPI InstallWinLibsProc)(const WCHAR *source, const WCHAR *root,
+    const char *index_sha, const char *x86_sha, const char *x64_sha, const char *map_sha,
+    const BYTE *pending, size_t count, BOOL existing);
+
 enum {
     WINLIBS_RESTORED = 1,
     WINLIBS_INIT_ERROR = -1,

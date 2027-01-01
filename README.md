@@ -179,6 +179,10 @@ Before writing the installer and checksum to `build/installers/`, the build
 extracts the kit into `Installed Dev-Cpp`, compares the compiler files with
 the stage manifest and runs the x86 and x64 tests from that path with spaces.
 
+For `winlibs-no-fonts` or `winlibs-fonts`, `Build-Installer.ps1` also accepts
+the experimental [`-WinLibsArchive` option](#native-winlibs-zip-restoration).
+Both variants still use grouped NSIS files by default.
+
 Compiler kits require 64-bit Windows. Setup installs w64devkit in
 `toolchains\w64devkit` or the x86 and x64 WinLibs packages in
 `toolchains\winlibs\ucrt\<host>` beside the IDE. Allow about 1.94 GB
@@ -806,8 +810,8 @@ marker, GCC `specs` files and IDE assets use normal release compression.
 After 7-Zip extracts the output, PowerShell verifies the ZIPs and copy map,
 expands the retained entries and restores duplicates as independent files.
 Both paths require the same full compiler manifest and IDE payload checks.
-The experimental output only measures packaging. Setup has no ZIP restoration
-code. Production installers and the release workflow are unchanged.
+This packaging benchmark uses PowerShell to reconstruct the compiler tree.
+It does not exercise the native setup path described below.
 
 The job summary reports each kit separately. Packaging includes preparing
 the inputs, compiling with NSIS and checking the output size and version.
@@ -818,32 +822,40 @@ The three-round targets are median packaging below 60 seconds and median
 paired size growth of at most 5%. These targets exclude shared staging and
 apply to each kit independently.
 
-#### Test native WinLibs ZIP restoration
+#### Native WinLibs ZIP restoration
 
-Phase 10.8.9 adds an offline Windows fixture for the native
-[ZIP reader](installer/WinLibsArchive.c). With PowerShell 7, the local YAML
+Phase 10.9.0 adds `-WinLibsArchive` to `Build-Installer.ps1` and
+`Test-Installer.ps1` for both WinLibs variants. This switch requires the
+two pinned WinLibs ZIPs and is incompatible with `-FastPackaging`.
+The automated validation and release workflows still use their existing defaults.
+
+The build removes duplicates from temporary ZIP copies and stores the
+remaining compressed entries directly in setup. It builds a private x86
+[ZIP reader](installer/WinLibsArchive.c) with the staged compiler and
+packages its runtime dependencies from the same verified stage. Setup
+checks the DLLs against SHA-256 hashes compiled into the repair scanner
+before loading them. These temporary copies stay in the NSIS plug-in
+directory. Setup requires no network access or external archive tool.
+
+An intact installation skips ZIP extraction. For a new installation or
+repair, the reader verifies the index, ZIPs and copy map, then writes only
+requested files. This includes the runtime marker and both GCC `specs` files.
+Each restored duplicate gets its own copy. NSIS retains the same ownership
+checks, backups, verification, rollback and exact uninstall list.
+
+Release inspection independently reconstructs the tree from the private
+files extracted by 7-Zip, then runs the existing manifest and compiler
+checks. To test the native reader offline with PowerShell 7, the local YAML
 parser and the `winlibs-no-fonts` stage available, run
 
 ```powershell
 .\scripts\tests\Test-WinLibsArchiveBenchmark.ps1 -Native
 ```
 
-The test uses the stage's x86 GCC and `libarchive-13.dll` with its runtime
-dependencies. It builds a temporary 32-bit DLL and test host under `build/`.
-Only synthetic ZIPs and text files serve as compiler payloads. The test
-does not run NSIS, install software or change the staged toolchain.
-
-`RestoreWinLibs` takes a private input directory, a new output directory
-and SHA-256 pins for `ToolchainRepair.dat`, `x86.zip`, `x64.zip` and
-`copies.tsv`, in that order. The reader checks the pins, writes only
-paths in the repair index and verifies each file's size and SHA-256.
-Duplicates are independent files. The fixture supplies the runtime marker
-and both GCC `specs` files separately, then checks the complete tree against
-the staging manifest for each font variant.
-
-The reader requires a fresh directory under a private local parent.
-Production setup still handles installation, selective repair and rollback
-through the existing NSIS file groups.
+The fixture builds temporary x86 DLLs and test hosts under `build/`.
+It uses synthetic ZIPs and text payloads to test both variants, including
+failure cleanup, simulated NSIS rollback and selective repair. It does
+not run NSIS, install software or change the staged toolchain.
 
 #### Profile WinLibs packaging on GitHub Actions
 

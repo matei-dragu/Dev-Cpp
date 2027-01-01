@@ -1,5 +1,5 @@
 ; Scan only the installer-owned index. No repair data or executable code
-; comes from the destination tree. NSIS owns all changes to that tree.
+; comes from the destination tree. NSIS owns backups and rollback.
 Var RepairExisting
 Var RepairPlan
 Var RepairCount
@@ -14,14 +14,21 @@ Function PrepareCompilerRepair
   InitPluginsDir
   IfErrors invalid
   SetOverwrite on
+!ifdef DEVCPP_WINLIBS_ARCHIVE
+  SetOutPath "$PLUGINSDIR\WinLibs"
+  IfErrors invalid
+  File "installer\ToolchainRepair.dat"
+  StrCpy $1 "$PLUGINSDIR\WinLibs\ToolchainRepair.dat"
+!else
   File /oname=$PLUGINSDIR\ToolchainRepair.dat "installer\ToolchainRepair.dat"
+  StrCpy $1 "$PLUGINSDIR\ToolchainRepair.dat"
+!endif
   File /oname=$PLUGINSDIR\ToolchainScan.dll "installer\ToolchainScan.dll"
   SetOverwrite try
   IfErrors invalid
   StrCpy $RepairMoved 0
   StrCpy $RepairBackup ""
   StrCpy $0 "$INSTDIR\${BUNDLE_DIR}"
-  StrCpy $1 "$PLUGINSDIR\ToolchainRepair.dat"
   StrCpy $2 "DevCppRepair$\t1$\t${REPAIR_STAGE}$\t${BUNDLE_SHA256}$\t${REPAIR_COUNT}$\t${REPAIR_BYTES}$\n"
   StrCpy $5 0
   DetailPrint "Checking compiler bundle..."
@@ -88,6 +95,29 @@ close:
   Call CloseCompilerRepair
 FunctionEnd
 
+!ifdef DEVCPP_WINLIBS_ARCHIVE
+; Expand only into private setup storage. The scanner checks the reader and
+; its dependencies before loading them, then restores only requested paths.
+!macro RestoreWinLibsArchive
+  SetOutPath "$PLUGINSDIR\WinLibs"
+  IfErrors compiler_failed
+  SetOverwrite on
+  SetCompress off
+  File "WinLibs\x86.zip"
+  File "WinLibs\x64.zip"
+  SetCompress auto
+  !include "installer\WinLibsFiles.nsh"
+  IfErrors compiler_failed
+  SetOutPath "$INSTDIR"
+  CreateDirectory "$INSTDIR\toolchains"
+  IfErrors compiler_failed
+  DetailPrint "Restoring $RepairCount WinLibs files..."
+  StrCpy $0 0
+  System::Call '"$PLUGINSDIR\ToolchainScan.dll"::RestoreCompiler(p $RepairPlan, w "$PLUGINSDIR\WinLibs") i.r0'
+  StrCmp $0 1 0 compiler_failed
+!macroend
+!endif
+
 !macro ExtractCompilerBundle
   StrCmp $RepairCount 0 compiler_done
   StrCmp $RepairCorrupt 0 extract_compiler
@@ -103,14 +133,14 @@ FunctionEnd
   Call ProcessCompilerBackups
   IfErrors compiler_failed
 extract_compiler:
-  ; Keep one copy of the grouped payload. Create only missing paths.
+  ; Both paths create only missing files after backup.
   ClearErrors
   SetOverwrite off
   !insertmacro InstallBundledFiles
   SetOverwrite try
   IfErrors compiler_failed
   SetOutPath "$INSTDIR"
-  ; Overwrite off also skips failed creates. Verify every requested output.
+  ; Verify every requested output before discarding the backups.
   StrCpy $0 0
   System::Call '"$PLUGINSDIR\ToolchainScan.dll"::VerifyBundle(p $RepairPlan) i.r0'
   StrCmp $0 1 0 compiler_failed

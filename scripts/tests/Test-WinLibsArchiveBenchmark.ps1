@@ -120,6 +120,29 @@ try {
     }
     & $prepare
     $uninstall = (Get-FileHash -LiteralPath "$stage/installer/WinLibsUninstall.nsh").Hash
+    $normal = [IO.File]::ReadAllText("$stage/installer/ToolchainFiles.nsh")
+    if ($normal.Contains('RestoreWinLibsArchive') -or !$normal.Contains('File "${DEVCPP_PAYLOAD}\')) {
+        throw 'Unexpected default packaging.'
+    }
+    foreach ($id in 'winlibs-no-fonts','winlibs-fonts') {
+        $layout = Get-InstallerLayout $release $id
+        Assert-Rejected { Get-InstallerCompilerPlan $stage $layout $manifest -FastPackaging -WinLibsArchive } 'without -FastPackaging'
+        & $windows { Write-ToolchainInclude @args -WinLibsArchive } $stage $layout.Kit $manifest $payload
+        $optIn = [IO.File]::ReadAllText("$stage/installer/ToolchainFiles.nsh")
+        if (!$optIn.Contains('!insertmacro RestoreWinLibsArchive') -or
+            $optIn.Contains('File "${DEVCPP_PAYLOAD}\') -or
+            ($normal -creplace '(?s)!macro InstallBundledFiles.*?!macroend','') -cne
+            ($optIn -creplace '(?s)!macro InstallBundledFiles.*?!macroend','') -or
+            (Get-FileHash -LiteralPath "$stage/installer/WinLibsUninstall.nsh").Hash -cne $uninstall) {
+            throw "Incorrect install commands or changed repair, ownership or removal for $id."
+        }
+    }
+    foreach ($id in 'no-compiler-no-fonts','w64devkit-no-fonts') {
+        $layout = Get-InstallerLayout $release $id
+        Assert-Rejected { Get-InstallerCompilerPlan $stage $layout $manifest -WinLibsArchive } 'requires a WinLibs kit'
+    }
+    & $prepare
+    Write-Host '[OK] Both WinLibs variants opt in without changing repair, ownership, removal or default packaging.'
     $create = { New-WinLibsArchiveProbe $stage $manifest $spec.packages $work }
     $probe = & $create
     $expected = if ($Native) { 6 } else { 4 }
@@ -146,7 +169,7 @@ try {
     foreach ($name in 'copies.tsv','x86.zip') {
         $file = Join-Path $extracted "WinLibsProbe/$name"
         [IO.File]::AppendAllText($file, 'changed')
-        Assert-Rejected { Expand-WinLibsArchiveProbe $extracted $probe } 'Changed WinLibs probe input'
+        Assert-Rejected { Expand-WinLibsArchiveProbe $extracted $probe } 'Changed WinLibs archive input'
         [IO.File]::Copy("$stage/WinLibsProbe/$name", $file, $true)
     }
     Expand-WinLibsArchiveProbe $extracted $probe
