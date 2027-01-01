@@ -1,5 +1,9 @@
 #requires -Version 7.0
 # Synthetic timings, text-only compiler trees and tiny ZIPs. Never run NSIS.
+# -Native also builds and exercises the x86 reader with staged WinLibs tools.
+[CmdletBinding()]
+param([switch]$Native)
+
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 $scripts = Split-Path -Parent $PSScriptRoot
@@ -68,6 +72,7 @@ $spec.tools = @{}
 $staging = Get-Module ToolchainStaging
 $windows = Get-Module WindowsBuild
 $temp = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath())
+if ($Native) { $temp = (Resolve-Path -LiteralPath "$scripts/../build").ProviderPath }
 $work = (New-Item -ItemType Directory -Path (Join-Path $temp ('WinLibs test ' + [IO.Path]::GetRandomFileName()))).FullName
 $stage = Join-Path $work 'inputs'
 $extracted = Join-Path $work 'extract with spaces'
@@ -88,6 +93,10 @@ try {
             "$triple/lib/default-manifest.o" = 'fixture'
             'path with spaces/a.h' = 'shared header' * 512
             'include/other.h' = 'shared header' * 512
+        }
+        if ($Native) {
+            $files['empty.txt'] = ''
+            $files['include/large.h'] = 'duplicate across multiple buffers' * 10000
         }
         $zip = [IO.Compression.ZipFile]::Open($path, [IO.Compression.ZipArchiveMode]::Create)
         try {
@@ -113,7 +122,8 @@ try {
     $uninstall = (Get-FileHash -LiteralPath "$stage/installer/WinLibsUninstall.nsh").Hash
     $create = { New-WinLibsArchiveProbe $stage $manifest $spec.packages $work }
     $probe = & $create
-    if ($probe.UniqueFiles -ne 4 -or $probe.CopiedFiles -ne 4 -or
+    $expected = if ($Native) { 6 } else { 4 }
+    if ($probe.UniqueFiles -ne $expected -or $probe.CopiedFiles -ne $expected -or
         (Get-FileHash -LiteralPath "$stage/installer/WinLibsUninstall.nsh").Hash -cne $uninstall) {
         throw 'Unexpected duplicate count or changed uninstall file.'
     }
@@ -142,6 +152,9 @@ try {
     Expand-WinLibsArchiveProbe $extracted $probe
     Assert-PackagedToolchains $release 'winlibs-no-fonts' $extracted $work
     Assert-PackagedToolchains $release 'winlibs-fonts' $extracted $work
+    if ($Native) {
+        & "$PSScriptRoot/Test-NativeWinLibsArchive.ps1" -Work $work -Stage $stage -Probe $probe -Release $release -Reference $extracted
+    }
     [IO.File]::WriteAllText("$extracted/toolchains/winlibs/ucrt/x64/include/other.h", 'changed')
     Assert-Rejected { Assert-PackagedToolchains $release 'winlibs-fonts' $extracted $work } 'differ from the verified'
     Write-Host '[OK] Duplicate paths within and across ZIPs, both specs, runtime, hashes and unchanged cache and uninstall list.'

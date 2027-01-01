@@ -818,6 +818,33 @@ The three-round targets are median packaging below 60 seconds and median
 paired size growth of at most 5%. These targets exclude shared staging and
 apply to each kit independently.
 
+#### Test native WinLibs ZIP restoration
+
+Phase 10.8.9 adds an offline Windows fixture for the native
+[ZIP reader](installer/WinLibsArchive.c). With PowerShell 7, the local YAML
+parser and the `winlibs-no-fonts` stage available, run
+
+```powershell
+.\scripts\tests\Test-WinLibsArchiveBenchmark.ps1 -Native
+```
+
+The test uses the stage's x86 GCC and `libarchive-13.dll` with its runtime
+dependencies. It builds a temporary 32-bit DLL and test host under `build/`.
+Only synthetic ZIPs and text files serve as compiler payloads. The test
+does not run NSIS, install software or change the staged toolchain.
+
+`RestoreWinLibs` takes a private input directory, a new output directory
+and SHA-256 pins for `ToolchainRepair.dat`, `x86.zip`, `x64.zip` and
+`copies.tsv`, in that order. The reader checks the pins, writes only
+paths in the repair index and verifies each file's size and SHA-256.
+Duplicates are independent files. The fixture supplies the runtime marker
+and both GCC `specs` files separately, then checks the complete tree against
+the staging manifest for each font variant.
+
+The reader requires a fresh directory under a private local parent.
+Production setup still handles installation, selective repair and rollback
+through the existing NSIS file groups.
+
 #### Profile WinLibs packaging on GitHub Actions
 
 Under **Actions → Benchmark WinLibs packaging → Run workflow**, choose one
