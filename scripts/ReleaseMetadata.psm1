@@ -188,13 +188,17 @@ function Assert-ReleaseVersionInfo($Info, [string]$Path, [string]$Name, [string]
 
 # Only the manual benchmark calls this. Read and validate the file independently on each call.
 function Measure-ReleaseBinaryVersion([IO.FileInfo]$File, $Metadata,
-    [Parameter(Mandatory)][ValidateSet('PowerShell','Direct')][string]$Reader) {
+    [Parameter(Mandatory)][ValidateSet('PowerShell','Direct','Resource')][string]$Reader) {
     $path = $File.FullName
+    if ($Reader -eq 'Resource') { Import-Module "$PSScriptRoot/VersionResource.psm1" -Scope Local }
     $timer = [Diagnostics.Stopwatch]::StartNew()
     if ($Reader -eq 'PowerShell') {
         $item = Get-Item -LiteralPath $path
         $lookup = $timer.Elapsed
         $info = $item.VersionInfo
+    } elseif ($Reader -eq 'Resource') {
+        $lookup = [timespan]::Zero
+        $info = Read-VersionResource $path
     } else {
         # Reuse the absolute path from the size check. No second Get-Item.
         $lookup = [timespan]::Zero
