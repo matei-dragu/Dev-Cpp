@@ -610,8 +610,8 @@ Under **Actions → Benchmark WinLibs packaging → Run workflow**, choose one
 round for a smoke test or three rounds for a comparison. The manual workflow
 uses uncompressed PR packaging and stops if the verified inputs exceed the
 NSIS size budget. Choose at most one comparison (fonts, uninstall commands,
-output buffers, version readers or repeated reads). Ordinary PRs, pushes and release builds
-keep their existing settings.
+output buffers, version readers, repeated reads or the PE version resource).
+Ordinary PRs, pushes and release builds keep their existing settings.
 
 By default, each font variant runs on a separate Windows runner. Each round
 compares **Grouped** (one NSIS `File` command per directory) with **Recursive**
@@ -725,6 +725,29 @@ or explain why a read was slow.
 **Version check** still covers only the first validation. **Repeat checks**
 measures the two extra validations together, including lookups and comparisons.
 The exit-to-extraction and verified iteration totals include this extra work.
+
+To test a different way of reading the version on first access, select
+**Compare PowerShell and targeted PE version resource reads on fresh builds**.
+
+```powershell
+gh workflow run benchmark-winlibs.yml --repo matei-dragu/Dev-Cpp --ref master -f rounds=3 -f compare_version_resource=true
+```
+
+Each round uses two fresh `winlibs-no-fonts` outputs with DirectInclude and
+a 32 MiB buffer. PowerShell goes first in rounds 1 and 3. Resource goes
+first in round 2. Each file gets one version check before extraction.
+
+**Resource** reads the PE headers, follows the resource directory to
+`RT_VERSION` and decodes the fixed versions and the single string table
+expected from `installer/Release.nsh`. Both readers check the product name,
+both version strings and both numeric versions against release metadata.
+An unsupported layout or a mismatch fails the trial. The benchmark never
+falls back to a second reader. Module loading counts toward **Version check**.
+
+The summary reports **Resource minus PowerShell** within each round. Check
+**Exit through extraction** (compiler exit through 7-Zip completion) and
+**Verified iteration** alongside **Read**. If extraction absorbs the time
+saved on the first read, the full build may see little benefit.
 
 Each trial instruments a disposable copy of the NSIS script and its generated
 include. All comparisons retain the explicit uninstall list, repair index

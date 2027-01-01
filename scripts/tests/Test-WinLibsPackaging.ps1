@@ -262,6 +262,52 @@ $repeatRows[0].SecondMinusFirstSeconds = 0
 Assert-Rejected $repeatReport 'Mismatched same-file read differences'
 Write-Host '[OK] Repeated version reads, paired differences, separate overhead and missing observations.'
 
+$resources = @(Get-WinLibsPackagingTrials 3 $plain -CompareVersionResource)
+if (($resources.VersionReader -join ',') -cne 'PowerShell,Resource,Resource,PowerShell,PowerShell,Resource' -or
+    ($resources.Iteration -join ',') -cne '1,1,2,2,3,3' -or ($resources.Strategy -cne 'DirectInclude') -or
+    ($resources.Variant -cne $plain) -or ($resources.BufferMiB -ne 32) -or ($resources.InlineUninstall -contains $true)) {
+    throw 'Expected alternating PowerShell and resource reads on independent, identically packaged files.'
+}
+foreach ($option in 'CompareVersionReaders','RepeatVersionReads','CompareBuffers','CompareUninstall') {
+    $conflict = @{ $option = $true }
+    Assert-Rejected { Get-WinLibsPackagingTrials 1 -CompareVersionResource @conflict } 'cannot be combined'
+}
+Assert-Rejected { Get-WinLibsPackagingTrials 1 $plain,$fonts -CompareVersionResource } 'requires only winlibs-no-fonts'
+
+# Simulate a faster metadata read with all the saved time shifting to 7-Zip.
+$resourceRows = @(foreach ($sample in $readerRows) {
+    $row = $sample.PSObject.Copy()
+    $row | Add-Member ExtractSeconds 3.0
+    if ($row.VersionReader -ceq 'Direct') {
+        $row.VersionReader = 'Resource'
+        $row.VersionReadSeconds = 0.01
+        $row.VersionCheckSeconds = 0.011
+        $row.BinaryCheckSeconds = 0.261
+        $row.ExitToExtractionSeconds = 0.761
+        $row.ExtractSeconds += @(0.99,1.39,1.99)[$row.Iteration - 1]
+    }
+    $row | Add-Member ExitThroughExtractionSeconds ([math]::Round($row.ExitToExtractionSeconds + $row.ExtractSeconds, 3))
+    $row.IterationSeconds = $row.CompileSeconds + $row.ExitThroughExtractionSeconds + 1
+    $row
+})
+$resourceMedians = @($resourceRows[3,2] | Select-Object * -ExcludeProperty Iteration)
+$resourceReport = { Format-WinLibsPackagingReport $resourceRows $resourceMedians 3 $writes $writeMedian -CompareVersionResource }
+$summary = & $resourceReport
+if (!($summary -match 'Resource minus PowerShell') -or ($summary -match 'Direct reuses|Same-file version reads') -or
+    $summary -cnotcontains '| Median | Resource | 0.761 | 4.39 | 5.151 | 16.151 |' -or
+    $summary -cnotcontains '| Median | -0.000021 | -1.39 | 0.000001 | -1.39 | -1.39 | 1.39 | 0 | 0 | 0 |') {
+    throw 'Resource comparison must distinguish read changes from end-to-end savings.'
+}
+$single = $resourceRows[0,1]
+$smoke = Format-WinLibsPackagingReport $single ($single | Select-Object * -ExcludeProperty Iteration) 1 $writes[0] $writeMedian -CompareVersionResource
+if (!($smoke -match 'single round is a smoke test') -or ($smoke -match 'the target')) { throw 'Expected a resource smoke test.' }
+$resourceRows[1].VersionReader = 'Direct'
+Assert-Rejected $resourceReport 'Mismatched version reader'
+$resourceRows[1].VersionReader = 'Resource'
+$resourceRows[1].ExtractSeconds = $null
+Assert-Rejected $resourceReport 'Invalid resource comparison timing'
+Write-Host '[OK] Resource reader order, incompatible options and paired extraction timings.'
+
 $buffers = @(Get-WinLibsPackagingTrials 3 $plain -CompareBuffers)
 if (($buffers.BufferMiB -join ',') -cne '32,4,64,16,4,16,32,64,16,64,4,32' -or
     ($buffers.Iteration -join ',') -cne '1,1,1,1,2,2,2,2,3,3,3,3' -or

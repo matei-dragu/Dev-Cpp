@@ -30,6 +30,9 @@ winlibs-no-fonts builds with the same 32 MiB NSIS output buffer.
 .PARAMETER RepeatVersionReads
 Use the same alternating reader schedule, validating each fresh output three
 times with its assigned reader before extraction. Select only one comparison.
+.PARAMETER CompareVersionResource
+Compare PowerShell VersionInfo and targeted reads of the PE version resource
+on separate fresh winlibs-no-fonts builds. Track extraction time in both arms.
 #>
 [CmdletBinding(DefaultParameterSetName = 'Policy')]
 param(
@@ -41,12 +44,13 @@ param(
     [Parameter(ParameterSetName = 'WinLibs')][switch]$CompareUninstall,
     [Parameter(ParameterSetName = 'WinLibs')][switch]$CompareBuffers,
     [Parameter(ParameterSetName = 'WinLibs')][switch]$CompareVersionReaders,
-    [Parameter(ParameterSetName = 'WinLibs')][switch]$RepeatVersionReads
+    [Parameter(ParameterSetName = 'WinLibs')][switch]$RepeatVersionReads,
+    [Parameter(ParameterSetName = 'WinLibs')][switch]$CompareVersionResource
 )
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
-$profileReaders = $CompareVersionReaders -or $RepeatVersionReads
+$profileReaders = $CompareVersionReaders -or $RepeatVersionReads -or $CompareVersionResource
 if (($CompareUninstall -or $CompareBuffers -or $profileReaders) -and !$WinLibsPackaging) {
     throw 'WinLibs comparisons require -WinLibsPackaging.'
 }
@@ -57,7 +61,8 @@ if ($WinLibsPackaging) {
     }
     Import-Module "$PSScriptRoot/WinLibsPackaging.psm1" -Scope Local
     $packagingTrials = @(Get-WinLibsPackagingTrials $Iterations $Variant -CompareUninstall:$CompareUninstall `
-        -CompareBuffers:$CompareBuffers -CompareVersionReaders:$CompareVersionReaders -RepeatVersionReads:$RepeatVersionReads)
+        -CompareBuffers:$CompareBuffers -CompareVersionReaders:$CompareVersionReaders -RepeatVersionReads:$RepeatVersionReads `
+        -CompareVersionResource:$CompareVersionResource)
     $FastPackaging = $true
 }
 if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw 'Use 64-bit PowerShell 7 on Windows.' }
@@ -349,6 +354,10 @@ function Measure-InstallerKit($Prepared, [string]$Reader, $PackagingTrial) {
                     $sample.VersionReader = $trial.VersionReader
                     $sample += $versionProfile
                 }
+                if ($CompareVersionResource) {
+                    # A faster first read can shift work to the next access by 7-Zip.
+                    $sample.ExitThroughExtractionSeconds = [math]::Round(($exitTimer.Elapsed + $extraction.Elapsed).TotalSeconds, 3)
+                }
                 if ($RepeatVersionReads) {
                     # Pair each repeat with the first read of this file before taking medians.
                     $sample.SecondReadSeconds = $second.VersionReadSeconds
@@ -405,6 +414,7 @@ function Write-BenchmarkReports([object[]]$Samples, [switch]$Partial, [object[]]
             if ($profileReaders) {
                 $median.VersionReader = $rows[0].VersionReader
                 $versionKeys = 'VersionLookupSeconds', 'VersionReadSeconds', 'VersionCompareSeconds'
+                if ($CompareVersionResource) { $versionKeys += 'ExitThroughExtractionSeconds' }
                 if ($RepeatVersionReads) {
                     $versionKeys += 'SecondReadSeconds', 'ThirdReadSeconds', 'SecondMinusFirstSeconds',
                         'ThirdMinusFirstSeconds', 'RepeatChecksSeconds'
@@ -469,7 +479,8 @@ function Write-BenchmarkReports([object[]]$Samples, [switch]$Partial, [object[]]
         }
         Format-WinLibsPackagingReport $Samples $medians $Iterations $Writes $report.SequentialWriteMedian `
             -CompareFonts:($Variant.Count -eq 2) -CompareUninstall:$CompareUninstall -CompareBuffers:$CompareBuffers `
-            -CompareVersionReaders:$CompareVersionReaders -RepeatVersionReads:$RepeatVersionReads
+            -CompareVersionReaders:$CompareVersionReaders -RepeatVersionReads:$RepeatVersionReads `
+            -CompareVersionResource:$CompareVersionResource
     } else {
         '# NSIS installer benchmark'
         ''

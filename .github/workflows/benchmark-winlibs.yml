@@ -29,20 +29,30 @@ on:
         description: Compare first and repeated version reads on the same file for each reader
         type: boolean
         default: false
+      compare_version_resource:
+        description: Compare PowerShell and targeted PE version resource reads on fresh builds
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   benchmark:
-    name: NSIS (${{ inputs.repeat_version_reads && 'repeated version reads' || inputs.compare_version_readers && 'version readers' || inputs.compare_buffers && 'output buffers' || inputs.compare_uninstall && 'uninstall include' || inputs.compare_fonts && 'paired fonts' || matrix.variant }})
+    name: >-
+      NSIS (${{ inputs.compare_version_resource && 'version resource' || inputs.repeat_version_reads && 'repeated version reads' ||
+      inputs.compare_version_readers && 'version readers' || inputs.compare_buffers && 'output buffers' ||
+      inputs.compare_uninstall && 'uninstall include' || inputs.compare_fonts && 'paired fonts' || matrix.variant }})
     runs-on: windows-2022
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
         # Each opt-in comparison needs just one runner and one compiler stage.
-        variant: ${{ fromJSON((inputs.compare_fonts || inputs.compare_uninstall || inputs.compare_buffers || inputs.compare_version_readers || inputs.repeat_version_reads) && '["winlibs-no-fonts"]' || '["winlibs-no-fonts","winlibs-fonts"]') }}
+        variant: >-
+          ${{ fromJSON((inputs.compare_fonts || inputs.compare_uninstall || inputs.compare_buffers ||
+          inputs.compare_version_readers || inputs.repeat_version_reads || inputs.compare_version_resource)
+          && '["winlibs-no-fonts"]' || '["winlibs-no-fonts","winlibs-fonts"]') }}
     defaults:
       run:
         shell: pwsh
@@ -70,8 +80,10 @@ jobs:
           (inputs.compare_fonts && inputs.compare_uninstall) ||
           (inputs.compare_buffers && (inputs.compare_fonts || inputs.compare_uninstall)) ||
           (inputs.compare_version_readers && (inputs.compare_fonts || inputs.compare_uninstall || inputs.compare_buffers)) ||
-          (inputs.repeat_version_reads && (inputs.compare_fonts || inputs.compare_uninstall || inputs.compare_buffers || inputs.compare_version_readers))
-        run: throw 'Choose only one comparison (fonts, uninstall, buffers, version readers or repeated reads).'
+          (inputs.repeat_version_reads && (inputs.compare_fonts || inputs.compare_uninstall || inputs.compare_buffers || inputs.compare_version_readers)) ||
+          (inputs.compare_version_resource && (inputs.compare_fonts || inputs.compare_uninstall || inputs.compare_buffers ||
+          inputs.compare_version_readers || inputs.repeat_version_reads))
+        run: throw 'Choose only one WinLibs benchmark comparison.'
 
       - name: Restore NSIS and YAML parser downloads
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -105,6 +117,7 @@ jobs:
           COMPARE_BUFFERS: ${{ inputs.compare_buffers }}
           COMPARE_VERSION_READERS: ${{ inputs.compare_version_readers }}
           REPEAT_VERSION_READS: ${{ inputs.repeat_version_reads }}
+          COMPARE_VERSION_RESOURCE: ${{ inputs.compare_version_resource }}
         run: |
           $variants = @($env:VARIANT)
           if ($env:COMPARE_FONTS -eq 'true') { $variants += 'winlibs-fonts' }
@@ -113,5 +126,6 @@ jobs:
             CompareBuffers = $env:COMPARE_BUFFERS -eq 'true'
             CompareVersionReaders = $env:COMPARE_VERSION_READERS -eq 'true'
             RepeatVersionReads = $env:REPEAT_VERSION_READS -eq 'true'
+            CompareVersionResource = $env:COMPARE_VERSION_RESOURCE -eq 'true'
           }
           ./scripts/Benchmark-InstallerCompression.ps1 -WinLibsPackaging -Variant $variants -Iterations $env:ROUNDS @comparison
