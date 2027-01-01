@@ -316,6 +316,26 @@ if ($profiling.on.Count -ne 1 -or !$profiling.on.Contains('workflow_dispatch') -
     throw 'The standalone NSIS benchmark must be manual, read-only and cover both WinLibs kits.'
 }
 Write-Host '[OK] Manual WinLibs packaging benchmark isolated from normal validation.'
+$w64 = Read-DistributionYaml -Path "$PSScriptRoot/../.github/workflows/benchmark-w64devkit.yml" -Offline
+$job = $w64.jobs.benchmark
+$rounds = $w64.on.workflow_dispatch.inputs.rounds
+if ($w64.on.Count -ne 1 -or !$w64.on.Contains('workflow_dispatch') -or
+    $w64.on.workflow_dispatch.inputs.Count -ne 1 -or $rounds.type -cne 'choice' -or
+    $rounds.default -cne '1' -or ($rounds.options -join ',') -cne '1,3' -or
+    $w64.permissions.Count -ne 1 -or $w64.permissions.contents -cne 'read' -or
+    $w64.jobs.Count -ne 1 -or $job.'runs-on' -cne 'windows-2022' -or $job.Contains('strategy') -or
+    $job.Contains('permissions') -or $job.steps.Count -ne 5 -or
+    $job.steps[0].uses -cne $checkout.uses -or $job.steps[0].with.'persist-credentials' -ne $false -or
+    (Compare-Object $inputs ($job.steps[0].with.'sparse-checkout'.Trim() -split '\r?\n') -CaseSensitive) -or
+    $job.steps[1].uses -cne $probe.steps[2].uses -or $job.steps[2].uses -cne $probe.steps[3].uses -or
+    $job.env.ROUNDS -cne '${{ inputs.rounds }}' -or
+    $release.Installers['w64devkit-fonts'].StageId -cne 'w64devkit-no-fonts' -or
+    !$job.steps[3].run.Contains('./scripts/Stage-Toolchains.ps1 -Variant w64devkit-no-fonts') -or
+    !$job.steps[3].run.Contains('./scripts/tests/Test-W64devkitArchiveBenchmark.ps1') -or
+    $job.steps[4].run -cne './scripts/Benchmark-InstallerCompression.ps1 -CompareW64devkitArchive -Iterations $env:ROUNDS') {
+    throw 'The w64devkit benchmark must be manual, read-only and compare both kits on one Windows runner.'
+}
+Write-Host '[OK] Manual w64devkit archive benchmark uses one runner and a shared stage.'
 & "$PSScriptRoot/tests/Test-VersionResource.ps1"
 & "$PSScriptRoot/tests/Test-WinLibsPackaging.ps1"
 & "$PSScriptRoot/tests/Test-WinLibsLifecycle.ps1"

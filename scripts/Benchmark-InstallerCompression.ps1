@@ -37,6 +37,9 @@ Report paired validation and extraction timings separately for each variant.
 .PARAMETER CompareArchiveReuse
 Manual GitHub Actions only. Compare release zlib and deduplicated WinLibs ZIP
 payloads for both font variants. Extract and verify each disposable output.
+.PARAMETER CompareW64devkitArchive
+Manual GitHub Actions only. Compare solid LZMA against storing the verified
+w64devkit 7z archive unchanged for both font variants. Never run either output.
 #>
 [CmdletBinding(DefaultParameterSetName = 'Policy')]
 param(
@@ -45,6 +48,7 @@ param(
     [Parameter(ParameterSetName = 'Policy')][switch]$FastPackaging,
     [Parameter(ParameterSetName = 'Comparison', Mandatory)][switch]$Compare,
     [Parameter(ParameterSetName = 'Archive', Mandatory)][switch]$CompareArchiveReuse,
+    [Parameter(ParameterSetName = 'W64devkitArchive', Mandatory)][switch]$CompareW64devkitArchive,
     [Parameter(ParameterSetName = 'WinLibs', Mandatory)][switch]$WinLibsPackaging,
     [Parameter(ParameterSetName = 'WinLibs')][switch]$CompareUninstall,
     [Parameter(ParameterSetName = 'WinLibs')][switch]$CompareBuffers,
@@ -59,14 +63,21 @@ $profileReaders = $CompareVersionReaders -or $RepeatVersionReads -or $CompareVer
 if (($CompareUninstall -or $CompareBuffers -or $profileReaders) -and !$WinLibsPackaging) {
     throw 'WinLibs comparisons require -WinLibsPackaging.'
 }
-$paired = $WinLibsPackaging -or $CompareArchiveReuse
+$archiveComparison = $CompareArchiveReuse -or $CompareW64devkitArchive
+$paired = $WinLibsPackaging -or $archiveComparison
 if ($paired) {
     if ($env:GITHUB_ACTIONS -cne 'true' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
         $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or !$env:GITHUB_STEP_SUMMARY) {
-        throw 'WinLibs packaging measurements require a manual GitHub-hosted Windows run.'
+        throw 'Packaging comparisons require a manual GitHub-hosted Windows run.'
     }
 }
-if ($CompareArchiveReuse) {
+if ($CompareW64devkitArchive) {
+    if ($PSBoundParameters.ContainsKey('Variant')) { throw 'Archive reuse always compares both w64devkit variants.' }
+    $Variant = 'w64devkit-no-fonts','w64devkit-fonts'
+    Import-Module "$PSScriptRoot/ArchiveBenchmark.psm1" -Scope Local
+    Import-Module "$PSScriptRoot/W64devkitArchiveBenchmark.psm1" -Scope Local
+    $packagingTrials = @(Get-ArchiveBenchmarkTrials $Iterations w64devkit)
+} elseif ($CompareArchiveReuse) {
     if ($PSBoundParameters.ContainsKey('Variant')) { throw 'Archive reuse always compares both WinLibs variants.' }
     $Variant = 'winlibs-no-fonts','winlibs-fonts'
     Import-Module "$PSScriptRoot/WinLibsArchiveBenchmark.psm1" -Scope Local
@@ -93,9 +104,10 @@ $nsis = (Read-DistributionYaml -Path "$repo/installer/dependencies.yaml" -Offlin
 $nsisRoot = Join-Path $build "dependencies/nsis/$($nsis.version)"
 
 # Catch a missing second stage before spending minutes compiling the first kit.
+$pairedStage = if ($CompareW64devkitArchive) { 'w64devkit-no-fonts' } else { 'winlibs-no-fonts' }
 foreach ($layout in $layouts) {
-    if ($paired -and $layout.Kit.StageId -cne 'winlibs-no-fonts') {
-        throw 'WinLibs measurements require the shared winlibs-no-fonts compiler stage.'
+    if ($paired -and $layout.Kit.StageId -cne $pairedStage) {
+        throw "Paired measurements require the shared $pairedStage compiler stage."
     }
     if ($layout.Kit.Toolchains.Count -and
         !(Test-Path -LiteralPath "$build/staging/$($layout.Kit.StageId)/manifest.json" -PathType Leaf)) {
@@ -259,6 +271,9 @@ function Measure-InstallerKit($Prepared, [string]$Reader, $PackagingTrial) {
     if ($CompareArchiveReuse -and $plan.Mode -cne 'zlib') {
         throw 'Archive comparison requires the grouped WinLibs zlib baseline.'
     }
+    if ($CompareW64devkitArchive -and $plan.Mode -cne 'solid-lzma') {
+        throw 'Archive comparison requires the w64devkit solid LZMA baseline.'
+    }
     $modes = if ($Compare) { Get-ComparisonModes $kit.Id $plan.ToolchainBytes $bytes }
              else { $plan.Mode }
     $bytes += $plan.ToolchainBytes
@@ -278,8 +293,12 @@ function Measure-InstallerKit($Prepared, [string]$Reader, $PackagingTrial) {
             }
             $label = $mode
             $archives = $null
-            if ($CompareArchiveReuse -and $trial.Mode -ceq 'reuse') {
-                $archives = New-WinLibsArchiveProbe $stage $manifest $kit.Toolchains.winlibs.packages "$build/downloads/winlibs"
+            if ($archiveComparison -and $trial.Mode -ceq 'reuse') {
+                $archives = if ($CompareW64devkitArchive) {
+                    New-W64devkitArchiveProbe $stage $manifest $kit.Toolchains.w64devkit.packages "$build/downloads/w64devkit" $plan
+                } else {
+                    New-WinLibsArchiveProbe $stage $manifest $kit.Toolchains.winlibs.packages "$build/downloads/winlibs"
+                }
                 $label = 'reuse'
             }
             if ($WinLibsPackaging) {
@@ -311,7 +330,7 @@ function Measure-InstallerKit($Prepared, [string]$Reader, $PackagingTrial) {
                 Assert-ReleaseBinary $setup $release.Name $release.FileVersion $release.Version
             }
             $binaryCheck.Stop()
-            if ($CompareArchiveReuse) { $packagingSeconds = $iteration.Elapsed.TotalSeconds }
+            if ($archiveComparison) { $packagingSeconds = $iteration.Elapsed.TotalSeconds }
             if ($WinLibsPackaging) {
                 # Keep the original size and version timers comparable to single-read trials.
                 $repeatTime = [timespan]::Zero
@@ -331,7 +350,10 @@ function Measure-InstallerKit($Prepared, [string]$Reader, $PackagingTrial) {
             $extraction = [Diagnostics.Stopwatch]::StartNew()
             & $Reader x -tNsis -y -bso0 "-o$extracted" -- $setup | Out-Host
             if ($LASTEXITCODE) { throw "7-Zip extraction failed with exit code $LASTEXITCODE." }
-            if ($archives) { Expand-WinLibsArchiveProbe $extracted $archives }
+            if ($archives) {
+                if ($CompareW64devkitArchive) { Expand-W64devkitArchiveProbe $extracted $archives $Reader }
+                else { Expand-WinLibsArchiveProbe $extracted $archives }
+            }
             $extraction.Stop()
             Write-Host "  Extraction finished in $([math]::Round($extraction.Elapsed.TotalSeconds, 3))s. Verifying SHA-256 hashes."
 
@@ -374,11 +396,13 @@ function Measure-InstallerKit($Prepared, [string]$Reader, $PackagingTrial) {
                 IterationSeconds = [math]::Round($iteration.Elapsed.TotalSeconds, 3)
                 PeakWorkingSetBytes = $compilation.PeakBytes
             }
-            if ($CompareArchiveReuse) {
+            if ($archiveComparison) {
                 $sample.Mode = $label
                 $sample.PackagingSeconds = $packagingSeconds
-                $sample.UniqueFiles = if ($archives) { $archives.UniqueFiles } else { $null }
-                $sample.CopiedFiles = if ($archives) { $archives.CopiedFiles } else { $null }
+                if ($CompareArchiveReuse) {
+                    $sample.UniqueFiles = if ($archives) { $archives.UniqueFiles } else { $null }
+                    $sample.CopiedFiles = if ($archives) { $archives.CopiedFiles } else { $null }
+                }
                 Write-Host "[OK] $($sample | ConvertTo-Json -Compress)"
             }
             if ($WinLibsPackaging) {
@@ -442,7 +466,7 @@ function Write-BenchmarkReports([object[]]$Samples, [switch]$Partial, [object[]]
             InstallerBytes = Get-Median $rows.InstallerBytes
             SizePercent = Get-Median $rows.SizePercent
         }
-        if ($CompareArchiveReuse) { $median.PackagingSeconds = Get-Median $rows.PackagingSeconds }
+        if ($archiveComparison) { $median.PackagingSeconds = Get-Median $rows.PackagingSeconds }
         if ($WinLibsPackaging) {
             $median.Strategy = $rows[0].Strategy
             if ($CompareBuffers -or $profileReaders) { $median.BufferMiB = $rows[0].BufferMiB }
@@ -503,7 +527,9 @@ function Write-BenchmarkReports([object[]]$Samples, [switch]$Partial, [object[]]
             $row | Add-Member CompileChangePercent ([math]::Round(100 * ($row.CompileSeconds / $baseline.CompileSeconds - 1), 2))
         }
     }
-    $summary = if ($CompareArchiveReuse) {
+    $summary = if ($CompareW64devkitArchive) {
+        Format-ArchiveBenchmarkReport $Samples $Iterations w64devkit
+    } elseif ($CompareArchiveReuse) {
         Format-WinLibsArchiveReport $Samples $Iterations
         # ZIP pruning runs in this shared host. Its high-water mark is cumulative.
         $report.PowerShellPeakBytes = (Get-Process -Id $PID).PeakWorkingSet64
@@ -570,6 +596,7 @@ function Write-BenchmarkReports([object[]]$Samples, [switch]$Partial, [object[]]
     $output = Join-Path $build 'benchmarks/nsis'
     if ($Compare) { $output = Join-Path $output 'comparison' }
     if ($CompareArchiveReuse) { $output = Join-Path $output 'winlibs-archive-reuse' }
+    if ($CompareW64devkitArchive) { $output = Join-Path $output 'w64devkit-archive-reuse' }
     if ($WinLibsPackaging) { $output = Join-Path $output 'winlibs-packaging' }
     $null = [IO.Directory]::CreateDirectory($output)
     $report | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath "$output/results.json" -Encoding utf8
