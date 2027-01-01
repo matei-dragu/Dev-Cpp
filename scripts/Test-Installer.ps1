@@ -17,7 +17,8 @@ Use cached downloads only during bundle preparation.
 .PARAMETER PreparationMetrics
 Optional hashtable for preparation status and timings.
 .PARAMETER WinLibsArchive
-Package the selected WinLibs compiler using native ZIP restoration.
+Both WinLibs kits use native ZIP restoration by default outside -FastPackaging.
+Use -WinLibsArchive:$false to test the grouped zlib fallback.
 .PARAMETER FastPackaging
 Store disposable test payloads without compression when they fit safely in NSIS.
 .PARAMETER PackagingMetrics
@@ -51,9 +52,6 @@ param(
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
-if ($WinLibsArchive -and ($FastPackaging -or $Variant -cnotin 'winlibs-no-fonts','winlibs-fonts')) {
-    throw '-WinLibsArchive requires a WinLibs kit without -FastPackaging.'
-}
 if ($BenchmarkVersionReader -ne 'Default' -and (!$RunInstaller -or !$BundleOnly -or $FastPackaging -or
     $BundleScenario -ne 'Full' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
     $Variant -cnotin 'winlibs-no-fonts','winlibs-fonts')) {
@@ -81,6 +79,7 @@ $build = Join-Path $repo 'build'
 $metadata = Get-ReleaseMetadata
 $layout = Get-InstallerLayout $metadata
 $selected = Get-InstallerLayout $metadata -Variant $Variant
+$WinLibsArchive = Resolve-WinLibsArchive $selected.Kit.Id -Requested $PSBoundParameters['WinLibsArchive'] -FastPackaging:$FastPackaging
 if ($BundleOnly -and !$selected.Kit.Toolchains.Count) {
     throw '-BundleOnly requires a compiler bundle. Select one with -Variant.'
 }
