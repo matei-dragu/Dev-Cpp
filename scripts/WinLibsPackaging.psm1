@@ -10,22 +10,32 @@ function Get-WinLibsPackagingTrials([ValidateSet(1, 3)][int]$Rounds, [string[]]$
     if ($CompareVersionResource -and ($CompareVersionReaders -or $RepeatVersionReads)) {
         throw 'The resource comparison cannot be combined with other version comparisons.'
     }
+    $fontPair = $Variant.Count -eq 2 -and $Variant[0] -ceq 'winlibs-no-fonts' -and $Variant[1] -ceq 'winlibs-fonts'
     if ($CompareVersionReaders -or $RepeatVersionReads -or $CompareVersionResource) {
-        if ($CompareUninstall -or $CompareBuffers -or $Variant.Count -ne 1 -or $Variant[0] -cne 'winlibs-no-fonts') {
-            throw 'The version reader comparison requires only winlibs-no-fonts and cannot be combined with other comparisons.'
+        if ($CompareUninstall -or $CompareBuffers) {
+            throw 'The version reader comparison cannot be combined with uninstall or buffer comparisons.'
         }
+        $plainOnly = $Variant.Count -eq 1 -and $Variant[0] -ceq 'winlibs-no-fonts'
+        if (!$plainOnly -and !($CompareVersionResource -and $fontPair)) {
+            throw 'This comparison requires only winlibs-no-fonts unless comparing PE resources on the WinLibs font pair.'
+        }
+        # Keep each reader pair adjacent. Reverse both orders without changing the caller's baseline kit.
+        $kits = $Variant.Clone()
         $readers = if ($CompareVersionResource) { 'PowerShell', 'Resource' } else { 'PowerShell', 'Direct' }
         for ($round = 1; $round -le $Rounds; $round++) {
-            foreach ($reader in $readers) {
-                [pscustomobject]@{
-                    Iteration = $round
-                    Variant = $Variant[0]
-                    Strategy = 'DirectInclude'
-                    InlineUninstall = $false
-                    BufferMiB = 32
-                    VersionReader = $reader
+            foreach ($kit in $kits) {
+                foreach ($reader in $readers) {
+                    [pscustomobject]@{
+                        Iteration = $round
+                        Variant = $kit
+                        Strategy = 'DirectInclude'
+                        InlineUninstall = $false
+                        BufferMiB = 32
+                        VersionReader = $reader
+                    }
                 }
             }
+            [array]::Reverse($kits)
             [array]::Reverse($readers)
         }
         return
@@ -59,7 +69,7 @@ function Get-WinLibsPackagingTrials([ValidateSet(1, 3)][int]$Rounds, [string[]]$
             @{ Variant = $Variant[0]; Strategy = 'Grouped' }
             @{ Variant = $Variant[0]; Strategy = $candidate }
         )
-    } elseif ($Variant.Count -eq 2 -and $Variant[0] -ceq 'winlibs-no-fonts' -and $Variant[1] -ceq 'winlibs-fonts') {
+    } elseif ($fontPair) {
         $pair = @(
             @{ Variant = $Variant[0]; Strategy = 'Grouped' }
             @{ Variant = $Variant[1]; Strategy = 'Grouped' }
@@ -103,8 +113,10 @@ function Set-WinLibsPackagingProbe([string]$Stage, $Manifest, $Trial, [string]$S
     }
     $bufferDirective = ''
     if ($Trial.PSObject.Properties['BufferMiB']) {
+        $fontReader = $Trial.Variant -ceq 'winlibs-fonts' -and $Trial.BufferMiB -eq 32 -and
+            $Trial.PSObject.Properties['VersionReader'] -and $Trial.VersionReader -cin 'PowerShell','Resource'
         if ($Trial.BufferMiB -isnot [int] -or $Trial.BufferMiB -notin 4,16,32,64 -or
-            $Trial.Variant -cne 'winlibs-no-fonts' -or $Trial.Strategy -cne 'DirectInclude' -or $Trial.InlineUninstall) {
+            ($Trial.Variant -cne 'winlibs-no-fonts' -and !$fontReader) -or $Trial.Strategy -cne 'DirectInclude' -or $Trial.InlineUninstall) {
             throw 'Invalid WinLibs output buffer trial.'
         }
         # Set the buffer only after all File commands, just before the script-end marker.
@@ -411,24 +423,28 @@ function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [
     [object[]]$Writes, $WriteMedian, [switch]$CompareFonts, [switch]$CompareUninstall, [switch]$CompareBuffers,
     [switch]$CompareVersionReaders, [switch]$RepeatVersionReads, [switch]$CompareVersionResource) {
     $profileReaders = $CompareVersionReaders -or $RepeatVersionReads -or $CompareVersionResource
-    $perRound = if ($CompareBuffers) { 4 } else { 2 }
+    $perRound = if ($CompareBuffers -or ($CompareFonts -and $CompareVersionResource)) { 4 } else { 2 }
     if ($Samples.Count -ne $perRound * $Rounds -or $Medians.Count -ne $perRound -or $Writes.Count -ne $Rounds) {
         throw 'Incomplete packaging comparison.'
     }
     $variants = if ($CompareFonts) { 'winlibs-no-fonts', 'winlibs-fonts' } else { $Samples[0].Variant }
-    $expected = @(Get-WinLibsPackagingTrials $Rounds $variants -CompareUninstall:$CompareUninstall -CompareBuffers:$CompareBuffers `
-        -CompareVersionReaders:$CompareVersionReaders -RepeatVersionReads:$RepeatVersionReads `
-        -CompareVersionResource:$CompareVersionResource)
+    $options = @{
+        CompareUninstall = $CompareUninstall
+        CompareBuffers = $CompareBuffers
+        CompareVersionReaders = $CompareVersionReaders
+        RepeatVersionReads = $RepeatVersionReads
+        CompareVersionResource = $CompareVersionResource
+    }
+    $expected = @(Get-WinLibsPackagingTrials $Rounds $variants @options)
     if ($CompareBuffers -and (Compare-Object @(4,16,32,64) $Medians.BufferMiB)) {
         throw 'Expected one median per NSIS buffer size.'
     }
-    if ($profileReaders -and (Compare-Object $expected[0,1].VersionReader $Medians.VersionReader -CaseSensitive)) {
-        throw 'Expected one median per version reader.'
-    }
     $inputBytes = @{}
+    $installerBytes = @{}
     for ($i = 0; $i -lt $Samples.Count; $i++) {
         $row = $Samples[$i]
         $inputBytes[$row.Variant] ??= $row.InputBytes
+        $installerBytes[$row.Variant] ??= $row.InstallerBytes
         if ($row.Iteration -ne $expected[$i].Iteration -or $row.Strategy -cne $expected[$i].Strategy -or
             $row.Mode -cne 'store' -or $row.Variant -cne $expected[$i].Variant -or
             $row.CompilerFiles -ne $Samples[0].CompilerFiles -or $row.InputBytes -ne $inputBytes[$row.Variant]) {
@@ -439,7 +455,7 @@ function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [
             throw 'Mismatched NSIS buffer order or installer size.'
         }
         if ($profileReaders -and ($row.VersionReader -cne $expected[$i].VersionReader -or
-            $row.BufferMiB -ne 32 -or $row.InstallerBytes -ne $Samples[0].InstallerBytes)) {
+            $row.BufferMiB -ne 32 -or $row.InstallerBytes -ne $installerBytes[$row.Variant])) {
             throw 'Mismatched version reader order, buffer or installer size.'
         }
         if ($CompareVersionResource) {
@@ -456,9 +472,10 @@ function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [
                 throw 'Mismatched same-file read differences.'
             }
         }
+        if ($row.Variant -cne $expected[0].Variant) { continue }
         if (($CompareBuffers -and $row.BufferMiB -eq 32) -or
             ($profileReaders -and $row.VersionReader -ceq 'PowerShell') -or
-            ($row.Strategy -ceq 'Grouped' -and $row.Variant -ceq $expected[0].Variant)) {
+            $row.Strategy -ceq 'Grouped') {
             $reference = $Writes[$row.Iteration - 1]
             if ($reference.Iteration -ne $row.Iteration -or $reference.Bytes -ne $row.InstallerBytes) {
                 throw 'Mismatched WinLibs sequential write reference.'
@@ -466,10 +483,43 @@ function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [
         }
     }
     if ($profileReaders) {
+        # Validate the interleaved order above, then pair readers only within each kit.
+        foreach ($kit in $variants) {
+            $kitSamples = @($Samples | Where-Object Variant -CEQ $kit)
+            $kitMedians = @($Medians | Where-Object Variant -CEQ $kit)
+            if ($kitMedians.Count -ne 2 -or (Compare-Object $kitSamples[0,1].VersionReader $kitMedians.VersionReader -CaseSensitive)) {
+                throw "Expected one median per version reader for $kit."
+            }
+            Format-WinLibsPackagingTables $kitSamples $kitMedians $Rounds @options
+        }
+    } else {
+        Format-WinLibsPackagingTables $Samples $Medians $Rounds -CompareFonts:$CompareFonts @options
+    }
+    '### Sequential write reference'
+    ''
+    $referenceKit = if ($CompareBuffers) { '32 MiB baseline installer' }
+                    elseif ($profileReaders) { 'PowerShell reader installer without fonts' }
+                    elseif ($CompareFonts) { 'Grouped installer without fonts' }
+                    else { 'Grouped installer' }
+    "One file per round, sized to the $referenceKit, written on the same runner after all builds. Flushed throughput includes the extra OS flush."
+    ''
+    '| Round | Bytes | Buffered write (s) | Extra flush (s) | Buffered (MiB/s) | Flushed (MiB/s) |'
+    '| --- | ---: | ---: | ---: | ---: | ---: |'
+    foreach ($row in $Writes + $WriteMedian) {
+        $round = if ($row.PSObject.Properties['Iteration']) { $row.Iteration } else { 'Median' }
+        "| $round | $($row.Bytes) | $($row.WriteSeconds) | $($row.FlushSeconds) | $($row.BufferedMiBPerSecond) | $($row.FlushedMiBPerSecond) |"
+    }
+}
+
+function Format-WinLibsPackagingTables([object[]]$Samples, [object[]]$Medians, [int]$Rounds,
+    [switch]$CompareFonts, [switch]$CompareUninstall, [switch]$CompareBuffers,
+    [switch]$CompareVersionReaders, [switch]$RepeatVersionReads, [switch]$CompareVersionResource) {
+    $profileReaders = $CompareVersionReaders -or $RepeatVersionReads -or $CompareVersionResource
+    if ($profileReaders) {
         $column = 'VersionReader'
-        '## WinLibs packaging — executable version readers'
+        "## WinLibs packaging — executable version readers ($($Samples[0].Variant))"
         ''
-        "Each reader checks one fresh DirectInclude build per round with a 32 MiB buffer and the same $($Samples[0].CompilerFiles) uncompressed compiler files without fonts."
+        "Each reader checks one fresh DirectInclude build per round with a 32 MiB buffer and the same $($Samples[0].CompilerFiles) uncompressed compiler files."
         if ($RepeatVersionReads) {
             'Each reader validates its file three times before extraction. Lookup, Read, Compare and Version check describe the first validation only.'
             'Exit to extraction and Verified iteration include both extra checks. Compilation time excludes all three checks.'
@@ -566,7 +616,7 @@ function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [
             ''
         }
     } elseif ($CompareFonts -or $CompareUninstall -or $profileReaders) {
-        Format-WinLibsPairedDifferences $Samples $Rounds $column $expected[0].$column $expected[1].$column
+        Format-WinLibsPairedDifferences $Samples $Rounds $column $Samples[0].$column $Samples[1].$column
         ''
     } else {
         $grouped = $Medians | Where-Object Strategy -eq Grouped
@@ -642,20 +692,6 @@ function Format-WinLibsPackagingReport([object[]]$Samples, [object[]]$Medians, [
         "| $round | $($row.$column) | $($values -join ' | ') |"
     }
     ''
-    '### Sequential write reference'
-    ''
-    $referenceKit = if ($CompareBuffers) { '32 MiB baseline installer' }
-                    elseif ($profileReaders) { 'PowerShell reader installer' }
-                    elseif ($CompareFonts) { 'Grouped installer without fonts' }
-                    else { 'Grouped installer' }
-    "One file per round, sized to the $referenceKit, written on the same runner after all builds. Flushed throughput includes the extra OS flush."
-    ''
-    '| Round | Bytes | Buffered write (s) | Extra flush (s) | Buffered (MiB/s) | Flushed (MiB/s) |'
-    '| --- | ---: | ---: | ---: | ---: | ---: |'
-    foreach ($row in $Writes + $WriteMedian) {
-        $round = if ($row.PSObject.Properties['Iteration']) { $row.Iteration } else { 'Median' }
-        "| $round | $($row.Bytes) | $($row.WriteSeconds) | $($row.FlushSeconds) | $($row.BufferedMiBPerSecond) | $($row.FlushedMiBPerSecond) |"
-    }
 }
 
 Export-ModuleMember -Function Get-WinLibsPackagingTrials, Set-WinLibsPackagingProbe, Read-WinLibsPackagingProbe,

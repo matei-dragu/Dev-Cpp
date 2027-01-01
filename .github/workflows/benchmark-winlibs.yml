@@ -10,7 +10,7 @@ on:
         default: '3'
         required: true
       compare_fonts:
-        description: Compare both font variants on one runner using Grouped packaging
+        description: Compare both font variants on one runner, alone or with the PE version resource comparison
         type: boolean
         default: false
       compare_uninstall:
@@ -40,7 +40,8 @@ permissions:
 jobs:
   benchmark:
     name: >-
-      NSIS (${{ inputs.compare_version_resource && 'version resource' || inputs.repeat_version_reads && 'repeated version reads' ||
+      NSIS (${{ inputs.compare_version_resource && inputs.compare_fonts && 'version resource, both font variants' ||
+      inputs.compare_version_resource && 'version resource' || inputs.repeat_version_reads && 'repeated version reads' ||
       inputs.compare_version_readers && 'version readers' || inputs.compare_buffers && 'output buffers' ||
       inputs.compare_uninstall && 'uninstall include' || inputs.compare_fonts && 'paired fonts' || matrix.variant }})
     runs-on: windows-2022
@@ -81,9 +82,9 @@ jobs:
           (inputs.compare_buffers && (inputs.compare_fonts || inputs.compare_uninstall)) ||
           (inputs.compare_version_readers && (inputs.compare_fonts || inputs.compare_uninstall || inputs.compare_buffers)) ||
           (inputs.repeat_version_reads && (inputs.compare_fonts || inputs.compare_uninstall || inputs.compare_buffers || inputs.compare_version_readers)) ||
-          (inputs.compare_version_resource && (inputs.compare_fonts || inputs.compare_uninstall || inputs.compare_buffers ||
+          (inputs.compare_version_resource && (inputs.compare_uninstall || inputs.compare_buffers ||
           inputs.compare_version_readers || inputs.repeat_version_reads))
-        run: throw 'Choose only one WinLibs benchmark comparison.'
+        run: throw 'Only the fonts and PE version resource comparisons can run together.'
 
       - name: Restore NSIS and YAML parser downloads
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

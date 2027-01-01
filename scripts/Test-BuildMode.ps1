@@ -252,7 +252,9 @@ $flags = @($options | ForEach-Object { "inputs.$_" })
 $variantMatrix = '${{ fromJSON((' + ($flags -join ' || ') + ') && ''["winlibs-no-fonts"]'' || ''["winlibs-no-fonts","winlibs-fonts"]'') }}'
 $conflicts = @('(inputs.compare_fonts && inputs.compare_uninstall)')
 for ($i = 2; $i -lt $flags.Count; $i++) {
-    $conflicts += "($($flags[$i]) && ($($flags[0..($i - 1)] -join ' || ')))"
+    $others = $flags[0..($i - 1)]
+    if ($options[$i] -eq 'compare_version_resource') { $others = $others -ne 'inputs.compare_fonts' }
+    $conflicts += "($($flags[$i]) && ($($others -join ' || ')))"
 }
 $conflicts = $conflicts -join ' || '
 $benchmarkStep = @'
