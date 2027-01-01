@@ -1084,6 +1084,11 @@ job and the bundled installer jobs share a cache for the NSIS ZIP and the
 for one distribution. Installer jobs restore the shared cache and the cache for
 the compiler they stage. They report hits and misses and never publish entries.
 
+The WinLibs, MinGW-Builds and TDM-GCC compiler jobs download the pinned
+`powershell-yaml` package directly from the Gallery CDN and verify its SHA-256
+before reading the toolchain manifest. These jobs need no registered `PSGallery`
+repository or NSIS installation.
+
 Only runs on `master` save new entries. A pull request can reuse those entries
 as soon as a run on `master` has populated them. Keys include the runner OS and
 architecture. The shared key hashes [dependencies.yaml](installer/dependencies.yaml)

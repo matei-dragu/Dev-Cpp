@@ -345,6 +345,8 @@ jobs:
           DOWNLOAD_CACHE: ${{ steps.downloads.outputs.cache-hit == 'true' && 'hit' || 'miss' }}
         run: |
           "$env:TOOLCHAIN download cache — $env:DOWNLOAD_CACHE" >> $env:GITHUB_STEP_SUMMARY
+          Import-Module ./scripts/DistributionYaml.psm1 -ErrorAction Stop
+          $null = Import-DistributionYamlParser -UseArchive
           ./scripts/Install-Toolchains.ps1 -Toolchain $env:TOOLCHAIN
 
       - name: Check installed runtimes with Windows PowerShell 5.1
