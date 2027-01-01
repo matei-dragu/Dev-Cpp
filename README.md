@@ -739,6 +739,41 @@ select `full` (default), `fast` or `quick`. Each job summary shows the selected
 mode. Selection is path-based, so use a manual Fast run for compiler changes
 inside a general-purpose file such as `Source/main.pas`.
 
+#### Compare w64devkit solid LZMA with 7z reuse
+
+Phase 10.9.3 adds a manual **Benchmark w64devkit packaging** workflow.
+The default one-round smoke test runs four trials on one Windows runner.
+Select three rounds for paired medians, or run the following after the
+workflow is on `master`.
+
+```powershell
+gh workflow run benchmark-w64devkit.yml --repo matei-dragu/Dev-Cpp --ref master -f rounds=3
+```
+
+Each round compares the current solid LZMA installer with a disposable
+package that stores the pinned `.7z.exe` unchanged and uses non-solid zlib
+for the other files. Both font variants share the verified compiler stage
+and use stand-ins for Dev-C++ and Packman. Round two reverses both the
+variant and packaging order.
+
+The benchmark checks the download's SHA-256 on each reuse trial. After
+extracting the NSIS output, it checks the embedded archive against the
+same pin and expands it with the pinned 7-Zip reader. Both paths verify
+the IDE assets, uninstaller and complete compiler manifest. The workflow
+never launches the self-extractor or setup and uploads no packages.
+This measures packaging only. Production installers still use solid LZMA.
+
+The summary reports each kit separately. Packaging includes preparing
+NSIS inputs, compilation and installer size and version checks. Shared
+staging, extraction, verification and cleanup are timed separately.
+For each kit the three-round targets are median reuse packaging below
+60 seconds and median paired size growth of at most 5%.
+
+To check the comparison offline with PowerShell 7, the local YAML parser
+and the cached 7-Zip reader, run
+`.\scripts\tests\Test-W64devkitArchiveBenchmark.ps1`. It uses a tiny
+7z archive with a text prefix and never invokes NSIS or a compiler.
+
 #### Compare WinLibs installer times
 
 Run two manual Full builds on the same commit with **Use pull request
