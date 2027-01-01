@@ -581,7 +581,8 @@ that can run AutoBuild without interactive prompts.
    passed. The two workflows share a concurrency group.
 2. Set the **repository** Actions variable `DEVCPP_RELEASE_DELPHI` to `true`
    in `matei-dragu/Dev-Cpp`. Select **Actions → Delphi release build → Run
-   workflow** and choose `master`.
+   workflow** and choose `master`. Leave `build_installers` unchecked for a
+   compile-only run.
 3. Check the run summary for the full commit, product versions, executable
    sizes and SHA-256 hashes of `devcpp.exe` and `Packman.exe`.
 
@@ -594,13 +595,36 @@ Development versions include the short commit ID.
 Before reporting success the job checks the checkout again and applies the
 installer's existing verification to both outputs. It checks Win32 x86
 headers, version fields, linker maps, the shared source hash and both file
-hashes in each build receipt. Executables, maps and receipts stay in
-`build/delphi/Win32/Release/` on the runner. This workflow does not build
-installers, upload files or publish a GitHub Release.
+hashes in each build receipt. By default, the outputs stay in
+`build/delphi/Win32/Release/` on the Delphi runner.
+
+#### Optional parallel NSIS builds
+
+Select `build_installers` in the same manual workflow to build all six
+available NSIS kits from one verified Delphi build.
+
+**Artifact visibility** — Enabling this option uploads both applications'
+`.exe`, `.map` and `.build.json` files as one Actions artifact with one-day
+retention. [Signed-in GitHub users with read access](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)
+can download it from this public repository. Linker maps can reveal symbol
+names and paths. Leave the option off if these files must stay private.
+
+After compilation succeeds, six GitHub-hosted Windows jobs run in parallel.
+Each builds one kit with or without fonts for the compiler-free, w64devkit
+or WinLibs distribution. Each job checks out the dispatched commit, downloads
+the artifact by ID from the same run and requires a matching digest.
+`Build-Installer.ps1` rechecks the applications against that checkout,
+uses release compression and inspects the extracted payload. Compiler kits
+also run the toolchain tests. A failed kit leaves the other jobs running.
+
+Check each job's log for its result. Installers and their `.sha256` files
+stay on the temporary hosted runners. This workflow does not publish a
+GitHub Release.
 
 To exercise the workflow offline, run `./scripts/tests/Test-DelphiRelease.ps1`
 with the same prerequisites as the readiness fixtures. The test substitutes
-the compiler and download step and runs the receipt checks on temporary files.
+the compiler and download step, copies the six selected files into a separate
+fixture checkout and checks for missing, modified and stale inputs.
 It also runs under `./scripts/Test-BuildMode.ps1 -CheckWorkflow`.
 
 ### GitHub Actions validation modes

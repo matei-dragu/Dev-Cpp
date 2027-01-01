@@ -4,13 +4,17 @@
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 $scripts = Split-Path -Parent $PSScriptRoot
-Import-Module "$scripts/DistributionYaml.psm1" -Scope Local
+. "$scripts/Import-BuildModules.ps1"
 $workflow = Read-DistributionYaml -Path "$scripts/../.github/workflows/release-delphi.yml" -Offline
 $job = $workflow.jobs.compile
+$installers = $workflow.jobs.installers
+$inputs = $workflow.on.workflow_dispatch.inputs
 $gate = "github.event_name == 'workflow_dispatch' && github.repository == 'matei-dragu/Dev-Cpp' && " +
     "github.ref == 'refs/heads/master' && github.ref_protected && vars.DEVCPP_RELEASE_DELPHI == 'true'"
 if ($workflow.on.Count -ne 1 -or !$workflow.on.Contains('workflow_dispatch') -or
-    $null -ne $workflow.on.workflow_dispatch -or $workflow.jobs.Count -ne 1 -or
+    $inputs.Count -ne 1 -or $inputs.build_installers.type -cne 'boolean' -or
+    $inputs.build_installers.default -isnot [bool] -or $inputs.build_installers.default -or
+    $workflow.jobs.Count -ne 2 -or
     $workflow.permissions.Count -ne 1 -or $workflow.permissions.contents -cne 'read' -or
     $workflow.concurrency.group -cne 'devcpp-delphi-release' -or $workflow.concurrency.'cancel-in-progress' -ne $false -or
     $job.if -cne $gate -or $job.environment -cne 'delphi-release' -or
@@ -18,15 +22,61 @@ if ($workflow.on.Count -ne 1 -or !$workflow.on.Contains('workflow_dispatch') -or
     $job['permissions'] -or $job['continue-on-error'] -or $job.'timeout-minutes' -ne 25) {
     throw 'Expected manual, protected and independently opted-in Delphi compilation.'
 }
-$checkout, $compile = $job.steps
-if ($job.steps.Count -ne 2 -or $checkout.uses -cne 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' -or
-    $checkout.with.Count -ne 2 -or $checkout.with.ref -cne '${{ github.sha }}' -or
-    $checkout.with['persist-credentials'] -isnot [bool] -or $checkout.with['persist-credentials'] -or
-    $compile.shell -cne 'pwsh' -or $compile.run -cne './scripts/Invoke-DelphiRelease.ps1' -or
-    $compile.env.DEVCPP_BUILD_SHA -cne '${{ github.sha }}' -or $compile['if'] -or $compile['continue-on-error']) {
-    throw 'Check out and build the same commit once, without additional steps or uploads.'
+$checkout, $compile, $share = $job.steps
+$hostedCheckout, $download, $dependencies, $package = $installers.steps
+foreach ($step in $checkout, $hostedCheckout) {
+    if ($step.uses -cne 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' -or
+        $step.with.Count -ne 2 -or $step.with.ref -cne '${{ github.sha }}' -or
+        $step.with['persist-credentials'] -isnot [bool] -or $step.with['persist-credentials']) {
+        throw 'Expected full checkouts of the dispatched commit without persisted credentials.'
+    }
 }
-Write-Host '[OK] Manual Delphi build workflow, restricted runner, pinned checkout and build SHA.'
+foreach ($step in $job.steps + $installers.steps) {
+    if ($step['continue-on-error'] -or ($step -ne $share -and $step['if'])) {
+        throw "Unexpected optional release step $($step.name)."
+    }
+}
+if ($workflow.env.DEVCPP_BUILD_SHA -cne '${{ github.sha }}' -or
+    $workflow.env.GIT_CONFIG_COUNT -cne '1' -or $workflow.env.GIT_CONFIG_KEY_0 -cne 'core.autocrlf' -or
+    $workflow.env.GIT_CONFIG_VALUE_0 -cne 'true' -or $job.steps.Count -ne 3 -or
+    $compile.shell -cne 'pwsh' -or $compile.run -cne './scripts/Invoke-DelphiRelease.ps1') {
+    throw 'Expected one Delphi build and consistent source bytes and versions on both runners.'
+}
+
+$releasePath = 'build/delphi/Win32/Release'
+$files = foreach ($app in 'devcpp', 'Packman') {
+    foreach ($ext in 'exe', 'map', 'build.json') { "$releasePath/$app.$ext" }
+}
+$paths = $share.with.path.TrimEnd() -split '\r?\n'
+if ($share.if -cne 'inputs.build_installers' -or $share.id -cne 'share' -or
+    $share.uses -cne 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9' -or
+    $share.with.Count -ne 4 -or $share.with.name -cne 'delphi-win32-${{ github.sha }}-${{ github.run_attempt }}' -or
+    $share.with.'retention-days' -ne 1 -or $share.with.'if-no-files-found' -cne 'error' -or
+    (Compare-Object $files $paths -CaseSensitive) -or
+    $job.outputs.artifact_id -cne '${{ steps.share.outputs.artifact-id }}') {
+    throw 'Only the six Delphi files may be shared for one day when packaging is enabled.'
+}
+if ($download.uses -cne 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333' -or
+    $download.with.Count -ne 4 -or $download.with.path -cne $releasePath -or
+    $download.with.'artifact-ids' -cne '${{ needs.compile.outputs.artifact_id || ''missing'' }}' -or
+    $download.with.'merge-multiple' -ne $true -or $download.with.'digest-mismatch' -cne 'error') {
+    throw 'Expected a digest-checked download by artifact ID from this run into the release directory.'
+}
+
+$release = Get-ReleaseMetadata
+$available = Get-InstallerOptions $release | Where-Object { $_.Format -eq 'nsis' -and $_.Status -eq 'Available' }
+$matrix = $installers.strategy.matrix
+if ($installers.needs -cne 'compile' -or $installers.if -cne "inputs.build_installers && needs.compile.result == 'success'" -or
+    $installers.'runs-on' -cne 'windows-2022' -or $installers['permissions'] -or $installers['environment'] -or
+    $installers['continue-on-error'] -or $installers.strategy.'fail-fast' -ne $false -or
+    $matrix.Count -ne 1 -or $matrix.variant.Count -ne 6 -or (Compare-Object $available.Variant $matrix.variant -CaseSensitive) -or
+    $installers.steps.Count -ne 4 -or $dependencies.shell -cne 'pwsh' -or
+    $dependencies.run -cne './scripts/Install-DistributionDependencies.ps1 -UseParserArchive' -or
+    $package.shell -cne 'pwsh' -or $package.env.VARIANT -cne '${{ matrix.variant }}' -or
+    $package.run -cne './scripts/Build-Installer.ps1 -Variant $env:VARIANT') {
+    throw 'Expected one hosted release packaging job per available NSIS kit after successful opt-in compilation.'
+}
+Write-Host '[OK] Protected Delphi build, opt-in one-day artifact and six hosted NSIS variants.'
 if (!$IsWindows) { return }
 
 $temp = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath())
@@ -82,6 +132,55 @@ function Test-Run([string]$Case, [string]$Failure, [string]$Expected = 'ready,pa
         # Keep previous samples for diagnosis until the whole fixture is cleaned up.
         Rename-Item -LiteralPath "$root/build" -NewName "outputs-$Case"
     }
+}
+
+function Test-InstallerTransfer {
+    # Model a full checkout at a different path. Only the six files selected
+    # by the workflow travel from the completed build to the hosted runner.
+    $hosted = "$root/hosted"
+    $destination = "$hosted/$($download.with.path)"
+    $null = [IO.Directory]::CreateDirectory($destination)
+    foreach ($item in 'Source', 'Lang', 'installer', 'devcpp.ico', 'devcpp.exe.manifest') {
+        Copy-Item -LiteralPath "$root/$item" -Destination $hosted -Recurse
+    }
+    $null = [IO.Directory]::CreateDirectory("$hosted/scripts")
+    Copy-Item -LiteralPath "$root/scripts/DelphiBuild.psm1", "$root/scripts/ReleaseMetadata.psm1" -Destination "$hosted/scripts"
+    $published = "$root/outputs-success/delphi/Win32/Release"
+    foreach ($path in $paths) {
+        Copy-Item -LiteralPath "$published/$(Split-Path -Leaf $path)" -Destination $destination
+    }
+    Import-Module "$hosted/scripts/DelphiBuild.psm1" -Scope Local
+    Import-Module "$hosted/scripts/ReleaseMetadata.psm1" -Scope Local
+    $metadata = Get-ReleaseMetadata -Commit $env:DEVCPP_BUILD_SHA
+    $verified = Get-ApplicationRelease $metadata 6>$null
+    if ($verified -cne [IO.Path]::GetFullPath($destination)) { throw 'Verified the wrong checkout.' }
+    foreach ($variant in $matrix.variant) {
+        $layout = Get-InstallerLayout $release -Variant $variant
+        foreach ($file in $layout.Applications) {
+            if (!(Test-Path -LiteralPath "$verified/$file" -PathType Leaf)) {
+                throw "Missing $file for $variant."
+            }
+        }
+    }
+
+    # Exercise the same receipt check used by Build-Installer before NSIS.
+    function Assert-TransferFailure([string]$Expected) {
+        $message = ''
+        try { $null = Get-ApplicationRelease $metadata 6>$null }
+        catch { $message = $_.Exception.Message }
+        if (!$message.Contains($Expected)) { throw "Expected '$Expected' after transfer. $message" }
+    }
+    Rename-Item -LiteralPath "$verified/Packman.build.json" -NewName 'withheld.json'
+    Assert-TransferFailure 'Packman.build.json'
+    Rename-Item -LiteralPath "$verified/withheld.json" -NewName 'Packman.build.json'
+
+    Add-Content -LiteralPath "$verified/devcpp.exe" -Value 'changed after transfer'
+    Assert-TransferFailure 'devcpp.exe has changed'
+    Copy-Item -LiteralPath "$published/devcpp.exe" -Destination $verified -Force
+
+    Add-Content -LiteralPath "$hosted/Source/main.pas" -Value 'different source'
+    Assert-TransferFailure 'Stale devcpp build'
+    Write-Host '[OK] Separate checkout accepted both applications for all six kits and rejected missing, altered and stale inputs.'
 }
 
 try {
@@ -197,6 +296,7 @@ exit 0
         if (!$report.Contains("| $app.exe | $expected | 70 | $hash |")) { throw "Invalid summary for $app." }
     }
     Write-Host '[OK] One combined Delphi build, checkout and readiness gates, output integrity and success report.'
+    Test-InstallerTransfer
 } finally {
     $global:LASTEXITCODE = $previousExit
     foreach ($key in $previous.Keys) {
