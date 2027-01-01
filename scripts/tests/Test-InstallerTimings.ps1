@@ -59,5 +59,32 @@ $buildModule = Import-Module "$PSScriptRoot/../WindowsBuild.psm1" -Scope Local -
     }
     $path = Invoke-InstallerCompiler $fixture.DirectoryName $layout Invoke-TestCompiler 6>$null
     if ($path -isnot [string] -or $path -cne $fixture.FullName) { throw 'Unexpected output without metrics.' }
+
+    function Measure-ReleaseBinaryVersion($File, $Metadata, $Reader) {
+        if ($File.FullName -cne $fixture.FullName -or $Metadata -ne $layout.Metadata) { throw 'Unexpected benchmark input.' }
+        $reads.Add($Reader)
+        if ($reject) { throw 'Test reader failure' }
+        @{ VersionReadSeconds = 0.125 }
+    }
+    $reads = [Collections.Generic.List[string]]::new()
+    $reject = $false
+    foreach ($reader in 'PowerShell','Resource') {
+        $metrics = @{}
+        $path = Invoke-InstallerCompiler $fixture.DirectoryName $layout Invoke-TestCompiler -Metrics $metrics `
+            -BenchmarkVersionReader $reader 6>$null
+        if ($metrics.VersionProfile.VersionReadSeconds -ne 0.125 -or $path -cne $fixture.FullName) {
+            throw 'The measured reader must preserve the normal compiler output.'
+        }
+    }
+    $reject = $true
+    $metrics = @{}
+    try {
+        Invoke-InstallerCompiler $fixture.DirectoryName $layout Invoke-TestCompiler -Metrics $metrics -BenchmarkVersionReader Resource 6>$null
+        throw 'Reader failure was ignored.'
+    } catch { if ($_.Exception.Message -cne 'Test reader failure') { throw } }
+    if (($reads -join ',') -cne 'PowerShell,Resource,Resource' -or $metrics.ContainsKey('Mode') -or
+        $metrics.Timings['Verify installer size and version'].Result -cne 'failure') {
+        throw 'Each fresh installer needs exactly one validation with no fallback.'
+    }
 } (Get-Item -LiteralPath $PSCommandPath)
 Write-Host '[OK] Packaging timings preserve output, failures and the order of attempted operations.'

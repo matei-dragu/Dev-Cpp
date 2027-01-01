@@ -415,7 +415,8 @@ function Measure-InstallerPackagingStep([hashtable]$Metrics, [string]$Operation,
 }
 
 function Invoke-InstallerCompiler([string]$Stage, $Layout, [string]$Compiler, $Manifest,
-    [switch]$FastPackaging, [hashtable]$Metrics) {
+    [switch]$FastPackaging, [hashtable]$Metrics,
+    [ValidateSet('Default','PowerShell','Resource')][string]$BenchmarkVersionReader = 'Default') {
     $Metrics ??= @{}
     $plan = Measure-InstallerPackagingStep $Metrics 'Prepare NSIS inputs' {
         Get-InstallerCompilerPlan $Stage $Layout $Manifest -FastPackaging:$FastPackaging
@@ -431,7 +432,12 @@ function Invoke-InstallerCompiler([string]$Stage, $Layout, [string]$Compiler, $M
     $package = Measure-InstallerPackagingStep $Metrics 'Verify installer size and version' {
         $file = Get-Item -LiteralPath (Join-Path $Stage $Layout.FileName)
         if (!$file.Length) { throw "Empty installer $file." }
-        Assert-ReleaseBinary $file.FullName $metadata.Name $metadata.FileVersion $metadata.Version
+        if ($BenchmarkVersionReader -eq 'Default') {
+            Assert-ReleaseBinary $file.FullName $metadata.Name $metadata.FileVersion $metadata.Version
+        } else {
+            # Measure exactly one read of the fresh bundle. Both readers enforce the same five checks.
+            $Metrics.VersionProfile = Measure-ReleaseBinaryVersion $file $metadata -Reader $BenchmarkVersionReader
+        }
         $file
     }
     # Keep the existing summary's seconds scoped to NSIS alone.
