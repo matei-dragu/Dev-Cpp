@@ -603,11 +603,12 @@ hashes in each build receipt. By default, the outputs stay in
 Select `build_installers` in the same manual workflow to build all six
 available NSIS kits from one verified Delphi build.
 
-**Artifact visibility** — Enabling this option uploads both applications'
-`.exe`, `.map` and `.build.json` files as one Actions artifact with one-day
-retention. [Signed-in GitHub users with read access](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)
-can download it from this public repository. Linker maps can reveal symbol
-names and paths. Leave the option off if these files must stay private.
+**Artifact visibility** — Enabling this option shares both applications'
+`.exe`, `.map` and `.build.json` files, the installers and the verification
+report as Actions artifacts with one-day retention.
+[Signed-in GitHub users with read access](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/download-workflow-artifacts)
+can download them from this public repository. Linker maps can reveal
+symbol names and paths. Leave the option off if these files must stay private.
 
 After compilation succeeds, six GitHub-hosted Windows jobs run in parallel.
 Each builds one kit with or without fonts for the compiler-free, w64devkit
@@ -617,15 +618,35 @@ the artifact by ID from the same run and requires a matching digest.
 uses release compression and inspects the extracted payload. Compiler kits
 also run the toolchain tests. A failed kit leaves the other jobs running.
 
-Check each job's log for its result. Installers and their `.sha256` files
-stay on the temporary hosted runners. This workflow does not publish a
-GitHub Release.
+#### Download and verify installers
+
+Each successful packaging job uploads its installer and matching `.sha256`
+file as `nsis-<Delphi artifact ID>-<variant>`. Individual kits can appear
+before the full set passes. Wait for **Verify all six NSIS installers** to
+succeed before using them as a release set.
+
+The final job downloads the six artifacts from the same Delphi build into
+separate directories. It checks the filenames against the dispatched commit's
+release metadata, recomputes SHA-256 for every installer and rejects missing,
+extra, empty, duplicate or mismatched files. It reports versions, file sizes
+and hashes in the run summary. The `release-manifest-<commit>-<attempt>`
+artifact contains two files.
+
+- `release-manifest.json` records the full commit, product and Packman
+  versions, Delphi artifact ID and each kit's variant, artifact name,
+  filename, byte count and SHA-256.
+- `SHA256SUMS.txt` lists the six installer hashes. To check the downloads,
+  extract all six installers and this file into the same directory and run
+  `sha256sum --check SHA256SUMS.txt` in Git Bash.
+
+The workflow retains read-only repository permissions and does not publish
+a GitHub Release.
 
 To exercise the workflow offline, run `./scripts/tests/Test-DelphiRelease.ps1`
-with the same prerequisites as the readiness fixtures. The test substitutes
-the compiler and download step, copies the six selected files into a separate
-fixture checkout and checks for missing, modified and stale inputs.
-It also runs under `./scripts/Test-BuildMode.ps1 -CheckWorkflow`.
+and `./scripts/tests/Test-ReleaseManifest.ps1` with the same prerequisites
+as the readiness fixtures. These tests use temporary files for the Delphi
+handoff and plain text for the installer contents. Both run under
+`./scripts/Test-BuildMode.ps1 -CheckWorkflow`.
 
 ### GitHub Actions validation modes
 
