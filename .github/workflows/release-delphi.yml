@@ -1,0 +1,35 @@
+name: Delphi release build
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Share the Delphi machine with the read-only readiness workflow.
+concurrency:
+  group: devcpp-delphi-release
+  cancel-in-progress: false
+
+jobs:
+  compile:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'matei-dragu/Dev-Cpp' &&
+      github.ref == 'refs/heads/master' && github.ref_protected &&
+      vars.DEVCPP_RELEASE_DELPHI == 'true'
+    environment: delphi-release
+    runs-on: [self-hosted, Windows, X64, devcpp-delphi]
+    timeout-minutes: 25
+    steps:
+      - name: Check out the dispatched commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Check prerequisites, compile and verify both Win32 applications
+        shell: pwsh
+        env:
+          DEVCPP_BUILD_SHA: ${{ github.sha }}
+        run: ./scripts/Invoke-DelphiRelease.ps1
