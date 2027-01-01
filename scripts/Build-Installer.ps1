@@ -11,7 +11,8 @@ Validate existing inputs without compiling, downloading, or writing files.
 .PARAMETER Offline
 Use only cached compiler archives and the pinned archive reader.
 .PARAMETER WinLibsArchive
-Opt in to native restoration of the two WinLibs ZIPs. Requires a WinLibs variant.
+Both WinLibs kits restore the two pinned ZIPs by default. Use -WinLibsArchive:$false
+to package grouped files with zlib instead.
 #>
 [CmdletBinding(DefaultParameterSetName='Build')]
 param(
@@ -32,9 +33,7 @@ if ($List) {
 }
 if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw 'Use 64-bit PowerShell 7 on Windows.' }
 $layout = Get-InstallerLayout $metadata -Variant $Variant
-if ($WinLibsArchive -and $layout.Kit.Id -cnotin 'winlibs-no-fonts','winlibs-fonts') {
-    throw '-WinLibsArchive requires a WinLibs kit.'
-}
+$WinLibsArchive = Resolve-WinLibsArchive $layout.Kit.Id -Requested $PSBoundParameters['WinLibsArchive']
 $repo = Split-Path -Parent $PSScriptRoot
 $build = Join-Path $repo 'build'
 $output = Join-Path $build 'installers'

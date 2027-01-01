@@ -337,6 +337,16 @@ function Write-ToolchainInclude([string]$Stage, $Kit, $Manifest, [string]$Payloa
     [IO.File]::WriteAllLines("$Stage\installer\ToolchainFiles.nsh", $lines, [Text.Encoding]::UTF8)
 }
 
+function Resolve-WinLibsArchive([string]$Variant, [Nullable[bool]]$Requested, [switch]$FastPackaging) {
+    # Only the two release kits use ZIPs by default. An explicit false keeps
+    # the grouped-file path available for comparisons and rollback.
+    $eligible = !$FastPackaging -and $Variant -cin 'winlibs-no-fonts','winlibs-fonts'
+    if ($Requested -and !$eligible) {
+        throw '-WinLibsArchive requires a WinLibs kit without -FastPackaging.'
+    }
+    return $Requested ?? $eligible
+}
+
 function Get-InstallerCompression([long]$ToolchainBytes, [long]$OtherBytes, [switch]$FastPackaging) {
     if ($FastPackaging) {
         # Reserve 128 MiB below the NSIS 2 GiB limit for headers, file tables
@@ -441,9 +451,7 @@ function New-WinLibsInstallerInputs([string]$Stage, $Kit, $Manifest, [string]$Pa
 
 function Get-InstallerCompilerPlan([string]$Stage, $Layout, $Manifest, [switch]$FastPackaging,
     [switch]$WinLibsArchive) {
-    if ($WinLibsArchive -and ($FastPackaging -or $Layout.Kit.Id -cnotin 'winlibs-no-fonts','winlibs-fonts')) {
-        throw '-WinLibsArchive requires a WinLibs kit without -FastPackaging.'
-    }
+    $WinLibsArchive = Resolve-WinLibsArchive $Layout.Kit.Id -Requested $PSBoundParameters['WinLibsArchive'] -FastPackaging:$FastPackaging
     $archive = $null
     $options = @('/V2', "/DDEVCPP_VARIANT=$($Layout.Kit.Tag)")
     if ($Layout.Kit.Fonts) { $options += '/DDEVCPP_FONTS' }
@@ -510,10 +518,12 @@ function Invoke-InstallerCompiler([string]$Stage, $Layout, [string]$Compiler, $M
     [switch]$FastPackaging, [hashtable]$Metrics, [switch]$WinLibsArchive,
     [ValidateSet('Default','PowerShell','Resource')][string]$BenchmarkVersionReader = 'Default') {
     $Metrics ??= @{}
+    $archiveOption = @{}
+    if ($PSBoundParameters.ContainsKey('WinLibsArchive')) { $archiveOption.WinLibsArchive = $WinLibsArchive }
     $plan = Measure-InstallerPackagingStep $Metrics 'Prepare NSIS inputs' {
-        Get-InstallerCompilerPlan $Stage $Layout $Manifest -FastPackaging:$FastPackaging -WinLibsArchive:$WinLibsArchive
+        Get-InstallerCompilerPlan $Stage $Layout $Manifest -FastPackaging:$FastPackaging @archiveOption
     }
-    if ($WinLibsArchive) { $Metrics.Archive = $plan.Archive }
+    if ($plan.Mode -ceq 'winlibs-zip') { $Metrics.Archive = $plan.Archive }
     $options = $plan.Arguments
     $mode = $plan.Mode
     Write-Host "Compiling $($Layout.FileName) with NSIS ($mode)"
@@ -542,4 +552,4 @@ function Invoke-InstallerCompiler([string]$Stage, $Layout, [string]$Compiler, $M
     return $package.FullName
 }
 
-Export-ModuleMember -Function Remove-BuildStage, Set-InstallerRelease, Get-NsisScripts, Get-InstallerOptions, Get-InstallerLayout, Copy-InstallerInputs, Copy-InstallerFonts, New-InstallerTestInputs, Assert-NoLegacyLaunchers, Get-InstallerPayload, Get-PayloadFiles, Get-InstallerCompression, Get-InstallerCompilerPlan, Measure-InstallerPackagingStep, Invoke-InstallerCompiler
+Export-ModuleMember -Function Remove-BuildStage, Set-InstallerRelease, Get-NsisScripts, Get-InstallerOptions, Get-InstallerLayout, Copy-InstallerInputs, Copy-InstallerFonts, New-InstallerTestInputs, Assert-NoLegacyLaunchers, Get-InstallerPayload, Get-PayloadFiles, Resolve-WinLibsArchive, Get-InstallerCompression, Get-InstallerCompilerPlan, Measure-InstallerPackagingStep, Invoke-InstallerCompiler

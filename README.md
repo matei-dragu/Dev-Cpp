@@ -179,9 +179,10 @@ Before writing the installer and checksum to `build/installers/`, the build
 extracts the kit into `Installed Dev-Cpp`, compares the compiler files with
 the stage manifest and runs the x86 and x64 tests from that path with spaces.
 
-For `winlibs-no-fonts` or `winlibs-fonts`, `Build-Installer.ps1` also accepts
-the experimental [`-WinLibsArchive` option](#native-winlibs-zip-restoration).
-Both variants still use grouped NSIS files by default.
+Both `winlibs-no-fonts` and `winlibs-fonts` use
+[native ZIP restoration](#native-winlibs-zip-restoration) by default.
+Offline builds and `-CheckOnly` need both pinned ZIPs in `build/downloads/winlibs/`
+even when the compiler stage exists.
 
 Compiler kits require 64-bit Windows. Setup installs w64devkit in
 `toolchains\w64devkit` or the x86 and x64 WinLibs packages in
@@ -703,8 +704,9 @@ and the directories containing scripts, installer metadata, fonts and assets.
 It uses test fixtures for the IDE, so it can skip the Delphi source tree.
 The runner verifies its downloads and stages the selected compiler.
 Before NSIS runs, the test compares the staged file names with the verified
-manifest in memory without hashing the files again. NSIS packages each
-compiler directory in one nonrecursive step. The uninstaller still removes
+manifest in memory without hashing the files again. WinLibs release builds
+reuse the compressed ZIP entries. Other compiler builds group files by
+directory in nonrecursive NSIS commands. The uninstaller removes
 only the individual files listed in the manifest. The job summary
 reports staging, packaging and installer test times separately.
 Separate runners keep tests from overwriting each other's registry entries,
@@ -769,8 +771,8 @@ gh workflow run benchmark-winlibs.yml --repo matei-dragu/Dev-Cpp --ref master -f
 ```
 
 This opt-in job runs setup and uninstall on one disposable GitHub-hosted
-Windows runner. It uses the release compression policy (currently zlib for
-WinLibs) and test fixtures for Dev-C++ and Packman. It never publishes or
+Windows runner. It pins both readers to the original grouped zlib baseline
+and uses test fixtures for Dev-C++ and Packman. It never publishes or
 uploads installers. Normal PR, push and release settings stay unchanged.
 
 Each round runs four full trials. Rounds 1 and 3 start without fonts and
@@ -798,7 +800,7 @@ round to check both variants. Choose three rounds for paired medians.
 gh workflow run benchmark-winlibs.yml --repo matei-dragu/Dev-Cpp --ref master -f rounds=1 -f compare_archive_reuse=true
 ```
 
-Each round compares the current release zlib settings with ZIP reuse for
+Each round compares the grouped zlib baseline with ZIP reuse for
 WinLibs without fonts and with fonts on one hosted Windows runner. Round two
 reverses both orders. All four trials use disposable IDE fixtures and share
 the verified compiler stage. The job never launches or uploads the outputs.
@@ -824,10 +826,15 @@ apply to each kit independently.
 
 #### Native WinLibs ZIP restoration
 
-Phase 10.9.0 adds `-WinLibsArchive` to `Build-Installer.ps1` and
-`Test-Installer.ps1` for both WinLibs variants. This switch requires the
-two pinned WinLibs ZIPs and is incompatible with `-FastPackaging`.
-The automated validation and release workflows still use their existing defaults.
+As of Phase 10.9.2, `Build-Installer.ps1` and `Test-Installer.ps1` use
+`winlibs-zip` for both WinLibs variants by default. This includes GitHub
+release builds and Full validation on `master`. To use the previous grouped
+zlib packaging, pass `-WinLibsArchive:$false` to either script. Missing or
+invalid ZIP inputs fail verification instead of silently changing modes.
+
+Pull request tests with `-FastPackaging` still use grouped files. Explicit
+`-WinLibsArchive` requires a WinLibs kit and cannot be combined with
+`-FastPackaging`.
 
 The build removes duplicates from temporary ZIP copies and stores the
 remaining compressed entries directly in setup. It builds a private x86
@@ -867,8 +874,8 @@ gh workflow run benchmark-winlibs.yml --repo matei-dragu/Dev-Cpp --ref master -f
 ```
 
 One disposable Windows runner tests the two WinLibs kits, first without
-fonts and then with fonts. Each kit gets a fresh release zlib build and
-a fresh `-WinLibsArchive` build. Both use the default version reader and
+fonts and then with fonts. Each kit gets a fresh grouped zlib build and
+a fresh native ZIP build. Both use the default version reader and
 stand-ins for the Delphi applications. Each trial runs the full clean
 install, compiler, downgrade, upgrade, repair, ownership and uninstall
 checks. A failed check stops the comparison. The job uploads no installers.
@@ -1190,8 +1197,8 @@ archives are already cached. From the repository root, run
 time. Allow extra temporary disk space, about 2 GB for a WinLibs test installer.
 If the staged files leave less than 128 MiB below the NSIS 2 GiB limit, the
 test uses non-solid zlib instead. File checks and installer CRCs stay enabled.
-The default test command, `Build-Installer.ps1` and `Build-All.ps1` use release
-compression (solid LZMA for smaller kits and non-solid zlib for WinLibs).
+The default test command, `Build-Installer.ps1` and `Build-All.ps1` use
+solid LZMA for smaller kits and native ZIP restoration for WinLibs.
 
 Use `-BundleOnly` with a compiler variant to compile just the selected kit
 and the current compiler-free installer. With `-FastPackaging`, the same
@@ -1304,7 +1311,7 @@ compiler once with `Stage-Toolchains.ps1`. The benchmark works offline and uses
 the same test executables as the installer tests. It never launches setup.
 
 ```powershell
-# Three release-compression builds each for w64devkit and WinLibs without fonts.
+# Three grouped-file builds each for w64devkit and WinLibs without fonts.
 .\scripts\Benchmark-InstallerCompression.ps1
 # Select a kit and the number of measured builds.
 .\scripts\Benchmark-InstallerCompression.ps1 -Variant winlibs-fonts -Iterations 3
@@ -1316,7 +1323,12 @@ the same test executables as the installer tests. It never launches setup.
 .\scripts\Benchmark-InstallerCompression.ps1 -Compare -Iterations 1
 ```
 
-Use `-Compare` to measure each kit's release setting first, then test the other
+The local compression benchmark keeps grouped inputs for all compressors.
+For WinLibs this means the zlib baseline. Use the
+[native ZIP lifecycle comparison](#compare-native-zip-and-zlib-installer-lifecycles)
+to measure the release default on GitHub.
+
+Use `-Compare` to measure each kit's baseline first, then test the other
 eligible settings on the same inputs. The comparison covers uncompressed
 storage, zlib with and without duplicate detection, solid zlib, non-solid LZMA
 and solid LZMA with the default, 4 MiB and 1 MiB dictionaries. The benchmark
@@ -1328,11 +1340,11 @@ compression budget, so the benchmark skips all four solid settings for that
 kit. It also skips uncompressed storage if the combined inputs exceed the
 fast packaging budget. Skipped settings and reasons appear in JSON and Markdown.
 
-Release and fast packaging runs write `results.json`, `results.csv` and
+Baseline and fast packaging runs write `results.json`, `results.csv` and
 `summary.md` in `build/benchmarks/nsis/`. Comparisons write the same files in
 `build/benchmarks/nsis/comparison/` after each verified sample. Check
 `Complete` in the comparison JSON before using the results. Changes in size
-and compile time are relative to the same kit's release median in that run.
+and compile time are relative to the same kit's baseline median in that run.
 
 JSON contains the environment, samples and medians. CSV contains individual
 samples and Markdown shows the medians. The benchmark separately times NSIS

@@ -223,7 +223,7 @@ foreach ($variant in 'winlibs-no-fonts','winlibs-fonts') {
         $copyRuntime = ${function:Copy-WinLibsRuntime}
         function Get-ScannerBin { $compilerBin }
         function Copy-WinLibsRuntime { & $copyRuntime $args[0] $toolStage $args[2] }
-        Get-InstallerCompilerPlan $stage $layout $manifest -WinLibsArchive
+        Get-InstallerCompilerPlan $stage $layout $manifest
     } $fixture $bin $tools $output $layout $inventory
     if ($plan.Mode -cne 'winlibs-zip' -or '/DDEVCPP_WINLIBS_ARCHIVE' -cnotin $plan.Arguments -or
         '/DDEVCPP_LARGE_PAYLOAD' -cnotin $plan.Arguments -or

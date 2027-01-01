@@ -66,6 +66,20 @@ Write-Host '[OK] Alternating archive trial order, paired medians, smoke tests, s
 
 # Use the production staging and include writers with fixture-only input.
 $release = Get-ReleaseMetadata -Commit ('a' * 40)
+$kits = Get-InstallerOptions $release | Where-Object { $_.Format -eq 'nsis' -and $_.Status -eq 'Available' }
+foreach ($id in $kits.Variant) {
+    $isWinLibs = $id -cin 'winlibs-no-fonts','winlibs-fonts'
+    if ((Resolve-WinLibsArchive $id) -ne $isWinLibs -or (Resolve-WinLibsArchive $id -FastPackaging) -or
+        (Resolve-WinLibsArchive $id -Requested $false)) {
+        throw "Wrong release, fast or fallback packaging for $id."
+    }
+    if ($isWinLibs) {
+        if (!(Resolve-WinLibsArchive $id -Requested $true)) { throw "Explicit ZIP selection failed for $id." }
+    } else {
+        Assert-Rejected { Resolve-WinLibsArchive $id -Requested $true } 'requires a WinLibs kit'
+    }
+}
+Write-Host '[OK] Native ZIP defaults only for both WinLibs release kits. Fast packaging and explicit fallback use grouped files.'
 $kit = $release.Installers['winlibs-no-fonts']
 $spec = $kit.Toolchains.winlibs
 $spec.tools = @{}
@@ -120,19 +134,19 @@ try {
     }
     & $prepare
     $uninstall = (Get-FileHash -LiteralPath "$stage/installer/WinLibsUninstall.nsh").Hash
-    $normal = [IO.File]::ReadAllText("$stage/installer/ToolchainFiles.nsh")
-    if ($normal.Contains('RestoreWinLibsArchive') -or !$normal.Contains('File "${DEVCPP_PAYLOAD}\')) {
-        throw 'Unexpected default packaging.'
+    $grouped = [IO.File]::ReadAllText("$stage/installer/ToolchainFiles.nsh")
+    if ($grouped.Contains('RestoreWinLibsArchive') -or !$grouped.Contains('File "${DEVCPP_PAYLOAD}\')) {
+        throw 'Expected grouped files for the fallback.'
     }
     foreach ($id in 'winlibs-no-fonts','winlibs-fonts') {
         $layout = Get-InstallerLayout $release $id
         Assert-Rejected { Get-InstallerCompilerPlan $stage $layout $manifest -FastPackaging -WinLibsArchive } 'without -FastPackaging'
         & $windows { Write-ToolchainInclude @args -WinLibsArchive } $stage $layout.Kit $manifest $payload
-        $optIn = [IO.File]::ReadAllText("$stage/installer/ToolchainFiles.nsh")
-        if (!$optIn.Contains('!insertmacro RestoreWinLibsArchive') -or
-            $optIn.Contains('File "${DEVCPP_PAYLOAD}\') -or
-            ($normal -creplace '(?s)!macro InstallBundledFiles.*?!macroend','') -cne
-            ($optIn -creplace '(?s)!macro InstallBundledFiles.*?!macroend','') -or
+        $nativeInclude = [IO.File]::ReadAllText("$stage/installer/ToolchainFiles.nsh")
+        if (!$nativeInclude.Contains('!insertmacro RestoreWinLibsArchive') -or
+            $nativeInclude.Contains('File "${DEVCPP_PAYLOAD}\') -or
+            ($grouped -creplace '(?s)!macro InstallBundledFiles.*?!macroend','') -cne
+            ($nativeInclude -creplace '(?s)!macro InstallBundledFiles.*?!macroend','') -or
             (Get-FileHash -LiteralPath "$stage/installer/WinLibsUninstall.nsh").Hash -cne $uninstall) {
             throw "Incorrect install commands or changed repair, ownership or removal for $id."
         }
@@ -142,7 +156,7 @@ try {
         Assert-Rejected { Get-InstallerCompilerPlan $stage $layout $manifest -WinLibsArchive } 'requires a WinLibs kit'
     }
     & $prepare
-    Write-Host '[OK] Both WinLibs variants opt in without changing repair, ownership, removal or default packaging.'
+    Write-Host '[OK] Both WinLibs defaults preserve the grouped fallback repair, ownership and removal commands.'
     $create = { New-WinLibsArchiveProbe $stage $manifest $spec.packages $work }
     $probe = & $create
     $expected = if ($Native) { 6 } else { 4 }

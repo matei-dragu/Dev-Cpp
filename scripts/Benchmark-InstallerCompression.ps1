@@ -10,9 +10,9 @@ Available NSIS kit IDs. Defaults to the two compiler bundles without fonts.
 Number of measured builds per kit and compression mode, including the first build.
 .PARAMETER FastPackaging
 Use the existing pull request packaging policy, including its size fallback.
-By default the benchmark uses release compression.
+This compression benchmark uses grouped files, including the WinLibs zlib baseline.
 .PARAMETER Compare
-Compare eligible compression settings against each kit's release mode.
+Compare eligible compression settings against each kit's grouped-file baseline.
 Writes separate reports in build/benchmarks/nsis/comparison/.
 .PARAMETER WinLibsPackaging
 Manual GitHub Actions only. By default one WinLibs variant compares Grouped and
@@ -169,7 +169,7 @@ function Measure-Compiler([string]$Stage, [string[]]$Arguments, [string]$OutputP
 }
 
 function Get-ComparisonModes([string]$Id, [long]$ToolchainBytes, [long]$OtherBytes) {
-    # Run the unchanged release policy first. Never label a fallback as a measurement.
+    # Run the grouped-file baseline first. Never label a fallback as a measurement.
     $baseline = Get-InstallerCompression $ToolchainBytes $OtherBytes
     $releaseModes[$Id] = $baseline
     $fast = Get-InstallerCompression $ToolchainBytes $OtherBytes -FastPackaging
@@ -250,12 +250,14 @@ function Measure-InstallerKit($Prepared, [string]$Reader, $PackagingTrial) {
     # Use the first measured plan to include the index and scanner in the
     # NSIS size budget without building the scanner an extra time.
     $iteration = [Diagnostics.Stopwatch]::StartNew()
-    $plan = Get-InstallerCompilerPlan $Stage $Layout $manifest -FastPackaging:$FastPackaging
+    # Compare NSIS compressors on the same files. The archive probe replaces
+    # grouped commands itself and must not start from a native ZIP plan.
+    $plan = Get-InstallerCompilerPlan $Stage $Layout $manifest -FastPackaging:$FastPackaging -WinLibsArchive:$false
     if ($WinLibsPackaging -and $plan.Mode -ne 'store') {
         throw 'WinLibs exceeds the uncompressed size budget. Cannot compare store builds.'
     }
     if ($CompareArchiveReuse -and $plan.Mode -cne 'zlib') {
-        throw 'Archive comparison requires the WinLibs release zlib policy.'
+        throw 'Archive comparison requires the grouped WinLibs zlib baseline.'
     }
     $modes = if ($Compare) { Get-ComparisonModes $kit.Id $plan.ToolchainBytes $bytes }
              else { $plan.Mode }
@@ -267,7 +269,8 @@ function Measure-InstallerKit($Prepared, [string]$Reader, $PackagingTrial) {
             # Recheck files covered by NSIS wildcards for each subsequent build.
             if (!$plan) {
                 $iteration = [Diagnostics.Stopwatch]::StartNew()
-                $plan = Get-InstallerCompilerPlan $Stage $Layout $manifest -FastPackaging:($FastPackaging -or $mode -eq 'store')
+                $plan = Get-InstallerCompilerPlan $Stage $Layout $manifest -WinLibsArchive:$false `
+                    -FastPackaging:($FastPackaging -or $mode -eq 'store')
             }
             if ($plan.Mode -ne $mode) {
                 if (!$Compare -or $mode -eq 'store') { throw "Unexpected fallback from $mode to $($plan.Mode)." }
@@ -549,9 +552,9 @@ function Write-BenchmarkReports([object[]]$Samples, [switch]$Partial, [object[]]
         }
         if ($Compare) {
             ''
-            '## Changes from release compression'
+            '## Changes from grouped-file compression'
             ''
-            '| Kit | Mode | Release mode | Compile time (%) | Installer size (%) |'
+            '| Kit | Mode | Baseline mode | Compile time (%) | Installer size (%) |'
             '| --- | --- | --- | ---: | ---: |'
             foreach ($row in $medians) {
                 "| $($row.Variant) | $($row.Mode) | $($row.ReleaseMode) | $($row.CompileChangePercent) | $($row.SizeChangePercent) |"

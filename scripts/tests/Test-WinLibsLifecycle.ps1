@@ -93,7 +93,7 @@ $module = Import-Module "$PSScriptRoot/../WinLibsLifecycle.psm1" -Scope Local -P
     Assert-Rejected $sample 'Inconsistent'
     Assert-Rejected { Get-LifecycleSample $trials[0] $packaging $live[0..3] ([timespan]::FromSeconds(10)) } 'successful full'
     $readerOptions = Get-LifecycleInstallerOptions $trials[1]
-    if ($readerOptions.BenchmarkVersionReader -cne 'Resource' -or $readerOptions.ContainsKey('WinLibsArchive')) {
+    if ($readerOptions.BenchmarkVersionReader -cne 'Resource' -or $readerOptions.WinLibsArchive -ne $false) {
         throw 'The version reader comparison changed packaging.'
     }
     Write-Host '[OK] WinLibs release compression, full lifecycle checks and paired reader reports for both kits.'
@@ -120,7 +120,7 @@ $module = Import-Module "$PSScriptRoot/../WinLibsLifecycle.psm1" -Scope Local -P
         if (!$options.RunInstaller -or !$options.BundleOnly -or $options.BundleScenario -cne 'Full' -or
             $options.Variant -cne $trial.Variant -or $options.ContainsKey('FastPackaging') -or
             $options.ContainsKey('BenchmarkVersionReader') -or $trial.VersionReader -cne 'Default' -or
-            $options.ContainsKey('WinLibsArchive') -ne $zip -or ($zip -and !$options.WinLibsArchive)) {
+            $options.WinLibsArchive -ne $zip) {
             throw 'Wrong settings for the native ZIP lifecycle comparison.'
         }
         $i = $trial.Iteration - 1

@@ -21,14 +21,15 @@ function Get-LifecycleSchedule([int]$Rounds, [switch]$CompareNativeArchive) {
         }
         return
     }
-    # Reader trials use the same release compression selected by the build.
+    # Keep the original grouped zlib baseline for the reader comparison.
     Get-WinLibsPackagingTrials $Rounds winlibs-no-fonts,winlibs-fonts -CompareVersionResource |
         Select-Object Iteration, Variant, VersionReader, @{ Name = 'Mode'; Expression = { $null } }
 }
 
 function Get-LifecycleInstallerOptions($Trial) {
     $options = @{ RunInstaller = $true; BundleOnly = $true; BundleScenario = 'Full'; Variant = $Trial.Variant }
-    if ($Trial.Mode -ceq 'winlibs-zip') { $options.WinLibsArchive = $true }
+    # Pin both arms so the zlib and reader trials never inherit the ZIP default.
+    $options.WinLibsArchive = $Trial.Mode -ceq 'winlibs-zip'
     if ($Trial.VersionReader -cne 'Default') { $options.BenchmarkVersionReader = $Trial.VersionReader }
     return $options
 }
