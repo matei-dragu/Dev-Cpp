@@ -2,9 +2,21 @@ name: Delphi release build
 
 on:
   workflow_dispatch:
+    inputs:
+      build_installers:
+        description: Build six NSIS kits (shares both executables, maps and receipts publicly for one day)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
+
+# Both Windows checkouts must hash the same source bytes for the build receipts.
+env:
+  DEVCPP_BUILD_SHA: ${{ github.sha }}
+  GIT_CONFIG_COUNT: '1'
+  GIT_CONFIG_KEY_0: core.autocrlf
+  GIT_CONFIG_VALUE_0: 'true'
 
 # Share the Delphi machine with the read-only readiness workflow.
 concurrency:
@@ -21,8 +33,11 @@ jobs:
     environment: delphi-release
     runs-on: [self-hosted, Windows, X64, devcpp-delphi]
     timeout-minutes: 25
+    outputs:
+      artifact_id: ${{ steps.share.outputs.artifact-id }}
     steps:
-      - name: Check out the dispatched commit
+      - &checkout
+        name: Check out the dispatched commit
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
@@ -30,6 +45,59 @@ jobs:
 
       - name: Check prerequisites, compile and verify both Win32 applications
         shell: pwsh
-        env:
-          DEVCPP_BUILD_SHA: ${{ github.sha }}
         run: ./scripts/Invoke-DelphiRelease.ps1
+
+      # The release directory also contains IDE assets. Share only verified inputs.
+      - name: Share verified Delphi outputs for one day
+        id: share
+        if: inputs.build_installers
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: delphi-win32-${{ github.sha }}-${{ github.run_attempt }}
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            build/delphi/Win32/Release/devcpp.exe
+            build/delphi/Win32/Release/devcpp.map
+            build/delphi/Win32/Release/devcpp.build.json
+            build/delphi/Win32/Release/Packman.exe
+            build/delphi/Win32/Release/Packman.map
+            build/delphi/Win32/Release/Packman.build.json
+
+  installers:
+    name: NSIS / ${{ matrix.variant }}
+    needs: compile
+    if: inputs.build_installers && needs.compile.result == 'success'
+    runs-on: windows-2022
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        variant:
+          - no-compiler-no-fonts
+          - no-compiler-fonts
+          - w64devkit-no-fonts
+          - w64devkit-fonts
+          - winlibs-no-fonts
+          - winlibs-fonts
+    steps:
+      - *checkout
+
+      - name: Restore the verified Delphi outputs from this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          # An empty filter would download every artifact in the run.
+          artifact-ids: ${{ needs.compile.outputs.artifact_id || 'missing' }}
+          merge-multiple: true
+          digest-mismatch: error
+          path: build/delphi/Win32/Release
+
+      - name: Install the pinned YAML parser and NSIS
+        shell: pwsh
+        run: ./scripts/Install-DistributionDependencies.ps1 -UseParserArchive
+
+      - name: Verify applications, build the installer and inspect its payload
+        shell: pwsh
+        env:
+          VARIANT: ${{ matrix.variant }}
+        run: ./scripts/Build-Installer.ps1 -Variant $env:VARIANT
