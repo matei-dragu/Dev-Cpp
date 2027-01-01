@@ -10,12 +10,15 @@ List available and planned Windows installer outputs using only local YAML metad
 Validate existing inputs without compiling, downloading, or writing files.
 .PARAMETER Offline
 Use only cached compiler archives and the pinned archive reader.
+.PARAMETER WinLibsArchive
+Opt in to native restoration of the two WinLibs ZIPs. Requires a WinLibs variant.
 #>
 [CmdletBinding(DefaultParameterSetName='Build')]
 param(
     [Parameter(ParameterSetName='List', Mandatory)][switch]$List,
     [Parameter(ParameterSetName='Build')][string]$Variant,
     [Parameter(ParameterSetName='Build')][switch]$CheckOnly,
+    [Parameter(ParameterSetName='Build')][switch]$WinLibsArchive,
     [switch]$Offline
 )
 
@@ -29,6 +32,9 @@ if ($List) {
 }
 if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw 'Use 64-bit PowerShell 7 on Windows.' }
 $layout = Get-InstallerLayout $metadata -Variant $Variant
+if ($WinLibsArchive -and $layout.Kit.Id -cnotin 'winlibs-no-fonts','winlibs-fonts') {
+    throw '-WinLibsArchive requires a WinLibs kit.'
+}
 $repo = Split-Path -Parent $PSScriptRoot
 $build = Join-Path $repo 'build'
 $output = Join-Path $build 'installers'
@@ -43,13 +49,25 @@ $distribution = Read-DistributionYaml -Path "$repo\installer\dependencies.yaml" 
 $nsis = $distribution.dependencies.nsis
 $compiler = Join-Path $build "dependencies\nsis\$($nsis.version)\$($nsis.executable)"
 $applications = Get-ApplicationRelease $metadata
-foreach ($file in @($layout.Script) + $layout.Includes + $layout.Files) {
+$sources = @($layout.Script) + $layout.Includes + $layout.Files
+if ($WinLibsArchive) { $sources += 'installer/WinLibsArchive.c','installer/WinLibsArchive.h' }
+foreach ($file in $sources) {
     if (!(Get-Item -LiteralPath "$repo\$file").Length) { throw "Empty installer input $file." }
 }
 $payload = @(Get-InstallerPayload $repo $layout)
 $manifest = $null
 if ($layout.Kit.Toolchains.Count) {
     $manifest = Invoke-ToolchainStaging -Release $metadata -Variant $layout.Kit.Id -Offline:$Offline -CheckOnly:$CheckOnly -PassThru
+}
+if ($WinLibsArchive) {
+    foreach ($pkg in $layout.Kit.Toolchains.winlibs.packages) {
+        # An existing stage can outlive the download cache. The packaging step
+        # verifies both hashes immediately before preparing private ZIP copies.
+        $cache = "$build/downloads/winlibs"
+        if ($CheckOnly -or ![IO.File]::Exists((Join-Path $cache $pkg.url.Split('/')[-1]))) {
+            $null = Get-ReleaseArchive $pkg $cache -Offline:($CheckOnly -or $Offline)
+        }
+    }
 }
 if ($CheckOnly) {
     $null = Get-ReleaseArchive $tools.sevenZip.packages.'windows-x64' "$build\downloads\7zip" -Offline
@@ -64,7 +82,8 @@ try {
     foreach ($file in $layout.Applications) {
         Copy-Item -LiteralPath "$applications\$file" -Destination $stage
     }
-    $installer = Invoke-InstallerCompiler $stage $layout $compiler -Manifest $manifest
+    $metrics = @{}
+    $installer = Invoke-InstallerCompiler $stage $layout $compiler -Manifest $manifest -Metrics $metrics -WinLibsArchive:$WinLibsArchive
 
     # Inspect the archive without executing setup or changing the registry.
     $reader = Get-ArchiveReader $tools.sevenZip "$build\downloads" $stage -Offline:$Offline
@@ -72,6 +91,7 @@ try {
     $extracted = Join-Path $stage 'Installed Dev-Cpp'
     & $reader x -tNsis -y -bso0 "-o$extracted" -- $installer
     if ($LASTEXITCODE) { throw "Cannot inspect $installer." }
+    if ($WinLibsArchive) { Expand-WinLibsInstaller $extracted $metrics.Archive }
     if (!$layout.Kit.Fonts -and (Test-Path -LiteralPath "$extracted\BundledFonts")) {
         throw 'Unexpected fonts in the font-free installer.'
     }

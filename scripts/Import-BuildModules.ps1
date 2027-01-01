@@ -11,5 +11,6 @@ Import-Module "$PSScriptRoot/DistributionYaml.psm1" -Scope Local -Force:$reloadB
 Import-Module "$PSScriptRoot/ToolchainArchives.psm1" -Scope Local -Force:$reloadBuildModules
 Import-Module "$PSScriptRoot/ToolchainMetadata.psm1" -Scope Local -Force:$reloadBuildModules
 Import-Module "$PSScriptRoot/ReleaseMetadata.psm1" -Scope Local -Force:$reloadBuildModules
+Import-Module "$PSScriptRoot/WinLibsArchive.psm1" -Scope Local -Force:$reloadBuildModules
 Import-Module "$PSScriptRoot/WindowsBuild.psm1" -Scope Local -Force:$reloadBuildModules
 Import-Module "$PSScriptRoot/ToolchainStaging.psm1" -Scope Local -Force:$reloadBuildModules

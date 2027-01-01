@@ -1,4 +1,4 @@
-/* Native WinLibs ZIP reconstruction for a private, fresh staging directory.
+/* Native WinLibs ZIP reconstruction for fresh staging and selective setup.
    Inputs and all output names are pinned by the caller. Never use libarchive's
    disk writer or interpret the copy map as filesystem instructions. */
 #define WIN32_LEAN_AND_MEAN
@@ -20,6 +20,7 @@ struct archive *archive_read_new(void);
 int archive_read_support_format_zip_seekable(struct archive *);
 int archive_read_open_fd(struct archive *, int, size_t);
 int archive_read_next_header(struct archive *, struct archive_entry **);
+int archive_read_data_skip(struct archive *);
 intptr_t archive_read_data(struct archive *, void *, size_t);
 int archive_read_free(struct archive *);
 const char *archive_entry_pathname(struct archive_entry *);
@@ -34,7 +35,9 @@ typedef struct {
     const char *name;
     BYTE digest[32];
     DWORD size;
-    enum { EXPECTED, EXTERNAL, EXTRACTED, COPIED } state;
+    BOOL requested;
+    const WCHAR *extra;
+    enum { EXPECTED, EXTERNAL, RETAINED, MAPPED, WRITTEN } state;
 } File;
 
 typedef struct {
@@ -44,6 +47,7 @@ typedef struct {
     File *files;
     size_t count;
     const WCHAR *root;
+    BOOL created;
 } Restore;
 
 static BOOL hex(const char *text, BYTE *digest)
@@ -175,7 +179,7 @@ static File *lookup(Restore *r, const char *name)
 
 /* Both font variants use the same repair index. The runtime marker and
    two GCC overrides are separate NSIS inputs, never ZIP or copy targets. */
-static BOOL inventory(Restore *r, char *data)
+static BOOL inventory(Restore *r, char *data, const BYTE *pending, size_t rows)
 {
     const char magic[] = "DevCppRepair\t1\twinlibs-no-fonts\t";
     if (strncmp(data, magic, sizeof magic - 1)) return FALSE;
@@ -184,13 +188,15 @@ static BOOL inventory(Restore *r, char *data)
     BYTE bundle[32];
     uint64_t count, remaining;
     if (!token || !hex(token, bundle) || !number(field(&data, '\t'), &count) ||
-        count < 5 || count > 100000 || !number(field(&data, '\n'), &remaining)) return FALSE;
+        count < 5 || count > 100000 || (pending && count != rows) ||
+        !number(field(&data, '\n'), &remaining)) return FALSE;
     r->count = (size_t)count;
     r->files = calloc(r->count, sizeof(File));
     if (!r->files) return FALSE;
     unsigned extras = 0;
     for (size_t i = 0; i < r->count; ++i) {
         File *f = &r->files[i];
+        f->requested = !pending || pending[i];
         char *hash = field(&data, '\t');
         uint64_t size;
         if (!hash || !hex(hash, f->digest) || !number(field(&data, '\t'), &size) ||
@@ -210,7 +216,10 @@ static BOOL inventory(Restore *r, char *data)
                 extra = x86 ? 2 : 4;
         }
         if (extra & extras) return FALSE;
-        if (extra) f->state = EXTERNAL;
+        if (extra) {
+            f->state = EXTERNAL;
+            f->extra = extra == 1 ? L"default-runtime.txt" : extra == 2 ? L"x86.specs" : L"x64.specs";
+        }
         extras |= extra;
     }
     if (*data || remaining || extras != 7) return FALSE;
@@ -237,13 +246,17 @@ static BOOL parents(WCHAR *path, size_t start, BOOL create)
     return TRUE;
 }
 
-static BOOL create_root(const WCHAR *root)
+static BOOL prepare_root(Restore *r, BOOL existing)
 {
     WCHAR path[MAX_PATH];
-    DWORD len = GetFullPathNameW(root, MAX_PATH, path, NULL);
-    return len > 3 && len < MAX_PATH && path[1] == L':' && path[2] == L'\\' &&
-        path[len - 1] != L'\\' && !wcscmp(path, root) && parents(path, 3, FALSE) &&
-        CreateDirectoryW(path, NULL);
+    DWORD len = GetFullPathNameW(r->root, MAX_PATH, path, NULL);
+    if (len <= 3 || len >= MAX_PATH || path[1] != L':' || path[2] != L'\\' ||
+        path[len - 1] == L'\\' || wcscmp(path, r->root) || !parents(path, 3, FALSE)) return FALSE;
+    r->created = CreateDirectoryW(path, NULL);
+    if (r->created) return TRUE;
+    if (!existing || GetLastError() != ERROR_ALREADY_EXISTS) return FALSE;
+    return (GetFileAttributesW(path) & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT))
+           == FILE_ATTRIBUTE_DIRECTORY;
 }
 
 static void filename(const Restore *r, const File *f, WCHAR *path)
@@ -255,9 +268,9 @@ static void filename(const Restore *r, const File *f, WCHAR *path)
     *p = 0;
 }
 
-/* One bounded write path for both streams and copies. Never hard-link
-   duplicates or read from a user's existing installation. */
-static BOOL write_file(Restore *r, File *out, struct archive *zip, const File *from)
+/* CREATE_NEW never replaces a healthy file. Rehash even a scanned source
+   when restoring a missing duplicate. Never create a hard link. */
+static BOOL write_file(Restore *r, File *out, struct archive *zip, const WCHAR *source)
 {
     WCHAR path[MAX_PATH];
     HANDLE src = INVALID_HANDLE_VALUE;
@@ -266,10 +279,7 @@ static BOOL write_file(Restore *r, File *out, struct archive *zip, const File *f
     HANDLE dest = CreateFileW(path, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
     if (dest == INVALID_HANDLE_VALUE) return FALSE;
     BOOL ok = FALSE;
-    if (from) {
-        WCHAR source[MAX_PATH];
-        filename(r, from, source);
-        if (!parents(source, wcslen(r->root), FALSE)) goto done;
+    if (source) {
         src = open_file(source);
         if (src == INVALID_HANDLE_VALUE) goto done;
     }
@@ -290,7 +300,7 @@ static BOOL write_file(Restore *r, File *out, struct archive *zip, const File *f
 done:
     if (src != INVALID_HANDLE_VALUE) CloseHandle(src);
     if (!CloseHandle(dest)) ok = FALSE;
-    if (ok) out->state = from ? COPIED : EXTRACTED;
+    if (ok) out->state = WRITTEN;
     else DeleteFileW(path);
     return ok;
 }
@@ -315,8 +325,13 @@ static BOOL extract_zip(Restore *r, int fd, const char *prefix, const char *targ
         strcpy(relative, target);
         strcat(relative, name);
         File *out = lookup(r, relative);
-        if (!out || out->state != EXPECTED || archive_entry_size(entry) != out->size ||
-            !write_file(r, out, zip, NULL)) goto done;
+        if (!out || out->state != EXPECTED || archive_entry_size(entry) != out->size) goto done;
+        if (out->requested) {
+            if (!write_file(r, out, zip, NULL)) goto done;
+        } else {
+            if (archive_read_data_skip(zip) != ARCHIVE_OK) goto done;
+            out->state = RETAINED;
+        }
     }
     ok = status == ARCHIVE_EOF;
 done:
@@ -333,16 +348,38 @@ static BOOL copies(Restore *r, char *map)
             strncmp(dst, prefix, sizeof prefix - 1)) return FALSE;
         File *from = lookup(r, src + sizeof prefix - 1);
         File *out = lookup(r, dst + sizeof prefix - 1);
-        if (!from || from->state != EXTRACTED || !out || out->state != EXPECTED ||
-            from->size != out->size || memcmp(from->digest, out->digest, 32) ||
-            !write_file(r, out, NULL, from)) return FALSE;
+        if (!from || (from->state != WRITTEN && from->state != RETAINED) ||
+            !out || out->state != EXPECTED ||
+            from->size != out->size || memcmp(from->digest, out->digest, 32)) return FALSE;
+        if (out->requested) {
+            WCHAR path[MAX_PATH];
+            filename(r, from, path);
+            if (!parents(path, wcslen(r->root), FALSE) || !write_file(r, out, NULL, path)) return FALSE;
+        }
+        out->state = MAPPED;
     }
     for (size_t i = 0; i < r->count; ++i)
         if (r->files[i].state == EXPECTED) return FALSE;
     return TRUE;
 }
 
-/* Only undo this invocation's own files. The caller owns the scratch area. */
+static BOOL install_extras(Restore *r, const WCHAR *source)
+{
+    for (size_t i = 0; i < r->count; ++i) {
+        File *out = r->files + i;
+        if (out->extra && out->requested) {
+            WCHAR path[MAX_PATH];
+            if (wcslen(source) + 1 + wcslen(out->extra) >= MAX_PATH) return FALSE;
+            wcscpy(path, source);
+            wcscat(path, L"\\");
+            wcscat(path, out->extra);
+            if (!write_file(r, out, NULL, path)) return FALSE;
+        }
+    }
+    return TRUE;
+}
+
+/* Roll back only files this call created. Never remove pre-existing directories. */
 static void cleanup(Restore *r)
 {
     WCHAR path[MAX_PATH];
@@ -350,20 +387,20 @@ static void cleanup(Restore *r)
         File *f = r->files + i;
         filename(r, f, path);
         if (!parents(path, wcslen(r->root), FALSE)) continue;
-        if (f->state == EXTRACTED || f->state == COPIED) DeleteFileW(path);
+        if (f->state == WRITTEN || (f->state == MAPPED && f->requested)) DeleteFileW(path);
+        if (!r->created) continue;
         WCHAR *p;
         while ((p = wcsrchr(path, L'\\')) > path + wcslen(r->root)) {
             *p = 0;
             if (!RemoveDirectoryW(path)) break;
         }
     }
-    RemoveDirectoryW(r->root);
+    if (r->created) RemoveDirectoryW(r->root);
 }
 
-__declspec(dllexport) RestoreWinLibsProc RestoreWinLibs;
-
-int WINAPI RestoreWinLibs(const WCHAR *source, const WCHAR *root,
-    const char *index_sha, const char *x86_sha, const char *x64_sha, const char *map_sha)
+static int restore(const WCHAR *source, const WCHAR *root,
+    const char *index_sha, const char *x86_sha, const char *x64_sha, const char *map_sha,
+    const BYTE *pending, size_t rows, BOOL existing)
 {
     if (!source || !*source || !root || !*root) return WINLIBS_INIT_ERROR;
     Restore *r = calloc(1, sizeof(Restore));
@@ -375,16 +412,17 @@ int WINAPI RestoreWinLibs(const WCHAR *source, const WCHAR *root,
         !BCRYPT_SUCCESS(BCryptCreateHash(r->provider, &r->hash, NULL, 0, NULL, 0,
                                        BCRYPT_HASH_REUSABLE_FLAG))) goto done;
     result = WINLIBS_INVALID_INDEX;
-    if (pinned(r, source, L"ToolchainRepair.dat", index_sha, &index) < 0 || !inventory(r, index)) goto done;
+    if (pinned(r, source, L"ToolchainRepair.dat", index_sha, &index) < 0 ||
+        !inventory(r, index, pending, rows)) goto done;
     result = WINLIBS_INVALID_INPUT;
     if (pinned(r, source, L"copies.tsv", map_sha, &map) < 0 ||
         (x86 = pinned(r, source, L"x86.zip", x86_sha, NULL)) < 0 ||
         (x64 = pinned(r, source, L"x64.zip", x64_sha, NULL)) < 0) goto done;
     result = WINLIBS_INVALID_ROOT;
-    if (!create_root(root)) goto done;
+    if (!prepare_root(r, existing)) goto done;
     if (!extract_zip(r, x86, "mingw32/", "ucrt/x86/")) result = WINLIBS_X86_ERROR;
     else if (!extract_zip(r, x64, "mingw64/", "ucrt/x64/")) result = WINLIBS_X64_ERROR;
-    else if (!copies(r, map)) result = WINLIBS_COPY_ERROR;
+    else if (!copies(r, map) || (pending && !install_extras(r, source))) result = WINLIBS_COPY_ERROR;
     else result = WINLIBS_RESTORED;
     if (result != WINLIBS_RESTORED) cleanup(r);
 done:
@@ -397,4 +435,20 @@ done:
     free(index);
     free(map);
     return result;
+}
+
+__declspec(dllexport) RestoreWinLibsProc RestoreWinLibs;
+int WINAPI RestoreWinLibs(const WCHAR *source, const WCHAR *root,
+    const char *index_sha, const char *x86_sha, const char *x64_sha, const char *map_sha)
+{
+    return restore(source, root, index_sha, x86_sha, x64_sha, map_sha, NULL, 0, FALSE);
+}
+
+__declspec(dllexport) InstallWinLibsProc InstallWinLibs;
+int WINAPI InstallWinLibs(const WCHAR *source, const WCHAR *root,
+    const char *index_sha, const char *x86_sha, const char *x64_sha, const char *map_sha,
+    const BYTE *pending, size_t rows, BOOL existing)
+{
+    if (!pending) return WINLIBS_INVALID_INDEX;
+    return restore(source, root, index_sha, x86_sha, x64_sha, map_sha, pending, rows, existing);
 }
