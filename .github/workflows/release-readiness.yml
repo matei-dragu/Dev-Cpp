@@ -1,0 +1,33 @@
+name: Delphi release readiness
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: devcpp-delphi-release
+  cancel-in-progress: false
+
+jobs:
+  readiness:
+    # Enable only after isolating the runner and protecting the environment.
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'matei-dragu/Dev-Cpp' &&
+      github.ref == 'refs/heads/master' && github.ref_protected &&
+      vars.DEVCPP_RELEASE_READINESS == 'true'
+    environment: delphi-release
+    runs-on: [self-hosted, Windows, X64, devcpp-delphi]
+    timeout-minutes: 5
+    steps:
+      - name: Check out the dispatched commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Check Delphi and both projects without building
+        shell: pwsh
+        run: ./scripts/Test-ReleaseReadiness.ps1

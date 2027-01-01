@@ -72,10 +72,11 @@ runtime assets are in `build/delphi/Win32/Release/`.
 
 Use `-Offline` to reuse locally installed tools and cached archives. Use
 `-BdsRoot` to select a Delphi installation. The build checks the VCL styles for
-both projects and does not accept licenses or install missing styles. Run
-`./scripts/Install-Dependencies.ps1 -Project All -CheckOnly` to diagnose missing
-styles. The resource checks in that command refer to the source tree. AutoBuild
-compiles its own copy of those resources.
+both projects and does not accept licenses or install missing styles. On a fresh
+checkout, run `./scripts/Test-ReleaseReadiness.ps1` to check the inputs.
+`./scripts/Install-Dependencies.ps1 -Project All -CheckOnly` also requires
+up-to-date compiled resources in the source tree. AutoBuild compiles its own
+copy of those resources.
 
 On Delphi 13 the script starts AutoBuild with a temporary IDE profile.
 It skips the GetIt feed, background indexing and the first-run file association
@@ -523,6 +524,49 @@ Enable **Tools → Environment Options → General → Pause console programs af
 return** to keep a console open after the program exits. A separate instance
 of `devcpp.exe` hosts the console, displays elapsed time and the exit code,
 and waits for a key. **Stop** ends the paused run and its program.
+
+### Delphi release readiness
+
+[Delphi release readiness](.github/workflows/release-readiness.yml) is a
+manual, opt-in check for a dedicated Windows x64 machine. The existing
+pull request and push workflows continue to use GitHub-hosted runners.
+
+The check requires x64 PowerShell 7 on Windows 10 or later. It looks for
+nonempty `bds.exe`, `dcc32.exe` and `brcc32.exe` files, reads both Delphi
+project definitions, checks the VCL style headers and verifies the resource
+scripts and their referenced assets. It uses the same Delphi discovery as
+AutoBuild. Set `BDS` and `BDSCOMMONDIR` in the runner account to choose a
+specific installation, or pass `-BdsRoot` and `-BdsCommonDir` locally.
+
+The check leaves generated resources alone and runs without GetIt, NSIS,
+compiler downloads or a previous build. It does not launch Delphi, verify
+activation, compile either application, create installers or publish artifacts.
+Packaging dependencies are checked separately by the Windows build.
+
+#### Before enabling the workflow
+
+Keep the repository variable `DEVCPP_RELEASE_READINESS` unset until the
+runner is isolated. GitHub [warns against attaching self-hosted runners to
+public repositories](https://docs.github.com/en/actions/reference/security/secure-use#hardening-for-self-hosted-runners).
+Labels route jobs. They cannot prevent another workflow from targeting
+the same machine. Keep personal machines and general-purpose runners out
+of this workflow.
+
+1. Provide an isolated Windows x64 runner with the `devcpp-delphi` label and
+   a configured Delphi installation. Enforce access to this trusted workflow
+   outside the workflow itself. If that isolation is unavailable, leave the
+   job disabled.
+2. Configure the [`delphi-release` environment](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#deployment-branches-and-tags)
+   to allow only the `master` branch. Keep branch protection enabled.
+3. Set the **repository** Actions variable `DEVCPP_RELEASE_READINESS` to
+   `true`. In **Actions → Delphi release readiness → Run workflow**, select
+   `master` in `matei-dragu/Dev-Cpp`. The job checks out the dispatched
+   commit with read-only access. A skipped job gives no readiness result.
+
+For an offline test with temporary fixtures, run
+`./scripts/tests/Test-ReleaseReadinessFixtures.ps1` in x64 PowerShell 7 on
+Windows with the project-local YAML parser already installed. This test also
+runs as part of `./scripts/Test-BuildMode.ps1 -CheckWorkflow`.
 
 ### GitHub Actions validation modes
 
