@@ -9,13 +9,16 @@ $workflow = Read-DistributionYaml -Path "$scripts/../.github/workflows/release-d
 $job = $workflow.jobs.compile
 $installers = $workflow.jobs.installers
 $verify = $workflow.jobs.verify
+$draft = $workflow.jobs.draft
 $inputs = $workflow.on.workflow_dispatch.inputs
 $gate = "github.event_name == 'workflow_dispatch' && github.repository == 'matei-dragu/Dev-Cpp' && " +
-    "github.ref == 'refs/heads/master' && github.ref_protected && vars.DEVCPP_RELEASE_DELPHI == 'true'"
+    "github.ref == 'refs/heads/master' && github.ref_protected && vars.DEVCPP_RELEASE_DELPHI == 'true' && " +
+    '(!inputs.create_draft || inputs.build_installers)'
 if ($workflow.on.Count -ne 1 -or !$workflow.on.Contains('workflow_dispatch') -or
-    $inputs.Count -ne 1 -or $inputs.build_installers.type -cne 'boolean' -or
+    $inputs.Count -ne 2 -or $inputs.build_installers.type -cne 'boolean' -or
     $inputs.build_installers.default -isnot [bool] -or $inputs.build_installers.default -or
-    $workflow.jobs.Count -ne 3 -or
+    $inputs.create_draft.type -cne 'boolean' -or $inputs.create_draft.default -isnot [bool] -or $inputs.create_draft.default -or
+    $workflow.jobs.Count -ne 4 -or
     $workflow.permissions.Count -ne 1 -or $workflow.permissions.contents -cne 'read' -or
     $workflow.concurrency.group -cne 'devcpp-delphi-release' -or $workflow.concurrency.'cancel-in-progress' -ne $false -or
     $job.if -cne $gate -or $job.environment -cne 'delphi-release' -or
@@ -26,14 +29,21 @@ if ($workflow.on.Count -ne 1 -or !$workflow.on.Contains('workflow_dispatch') -or
 $checkout, $compile, $share = $job.steps
 $hostedCheckout, $download, $dependencies, $package, $uploadKit = $installers.steps
 $verifyCheckout, $parser, $collect, $report, $uploadReport = $verify.steps
-foreach ($step in $checkout, $hostedCheckout, $verifyCheckout) {
+foreach ($step in $checkout, $hostedCheckout) {
     if ($step.uses -cne 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' -or
         $step.with.Count -ne 2 -or $step.with.ref -cne '${{ github.sha }}' -or
         $step.with['persist-credentials'] -isnot [bool] -or $step.with['persist-credentials']) {
         throw 'Expected full checkouts of the dispatched commit without persisted credentials.'
     }
 }
-foreach ($step in $job.steps + $installers.steps + $verify.steps) {
+$reportInputs = '/scripts/', '/installer/release.yaml', '/installer/toolchains.yaml'
+if ($verifyCheckout.uses -cne $checkout.uses -or $verifyCheckout.with.Count -ne 4 -or
+    $verifyCheckout.with.ref -cne '${{ github.sha }}' -or $verifyCheckout.with.'persist-credentials' -ne $false -or
+    $verifyCheckout.with.'sparse-checkout-cone-mode' -ne $false -or
+    (Compare-Object $reportInputs ($verifyCheckout.with.'sparse-checkout'.TrimEnd() -split '\r?\n') -CaseSensitive)) {
+    throw 'Expected a pinned checkout of only the release scripts and metadata for verification.'
+}
+foreach ($step in $job.steps + $installers.steps + $verify.steps + $draft.steps) {
     if ($step['continue-on-error'] -or ($step -ne $share -and $step['if'])) {
         throw "Unexpected optional release step $($step.name)."
     }
@@ -96,8 +106,9 @@ if ($uploadKit.with.Count -ne 5 -or $uploadKit.with.'compression-level' -ne 0 -o
     ($uploadKit.with.path.TrimEnd() -replace '\r') -cne "$kitPath`n$kitPath.sha256") {
     throw 'Expected only the selected installer and checksum in each artifact.'
 }
+$success = "needs.compile.result == 'success' && needs.installers.result == 'success'"
 if (($verify.needs -join ',') -cne 'compile,installers' -or
-    $verify.if -cne "inputs.build_installers && needs.compile.result == 'success' && needs.installers.result == 'success'" -or
+    $verify.if -cne "inputs.build_installers && !inputs.create_draft && $success" -or
     $verify.'runs-on' -cne 'ubuntu-24.04' -or $verify['permissions'] -or $verify['environment'] -or
     $verify['continue-on-error'] -or $verify.steps.Count -ne 5 -or
     $parser.shell -cne 'pwsh' -or $parser.run -cne $dependencies.run -or
@@ -107,13 +118,36 @@ if (($verify.needs -join ',') -cne 'compile,installers' -or
     $collect.with.'digest-mismatch' -cne 'error') {
     throw 'Expected separate, digest-checked kits from one successful, opt-in Delphi build.'
 }
+$reportCommand = @'
+./scripts/New-ReleaseManifest.ps1 -DelphiArtifactId $env:DELPHI_ARTIFACT_ID -SummaryPath $env:GITHUB_STEP_SUMMARY
+$digest = (Get-FileHash -LiteralPath ./build/release-report/release-manifest.json -Algorithm SHA256).Hash
+"manifest_sha256=$digest" >> $env:GITHUB_OUTPUT
+'@
 if ($report.shell -cne 'pwsh' -or $report.env.DELPHI_ARTIFACT_ID -cne '${{ needs.compile.outputs.artifact_id }}' -or
-    $report.run -cne './scripts/New-ReleaseManifest.ps1 -DelphiArtifactId $env:DELPHI_ARTIFACT_ID -SummaryPath $env:GITHUB_STEP_SUMMARY' -or
+    $report.id -cne 'report' -or ($report.run.Trim() -replace '\r') -cne ($reportCommand -replace '\r') -or
     $uploadReport.with.Count -ne 4 -or $uploadReport.with.name -cne 'release-manifest-${{ github.sha }}-${{ github.run_attempt }}' -or
     ($uploadReport.with.path.TrimEnd() -replace '\r') -cne "build/release-report/release-manifest.json`nbuild/release-report/SHA256SUMS.txt") {
     throw 'Expected only the verified inventory and checksums in the final report artifact.'
 }
 Write-Host '[OK] Protected Delphi build, six hosted NSIS kits, separate one-day artifacts and gated release report.'
+$create = $draft.steps[-1]
+if (($draft.needs -join ',') -cne 'compile,installers' -or
+    $draft.if -cne "inputs.build_installers && inputs.create_draft && $success" -or
+    $draft.'runs-on' -cne 'ubuntu-24.04' -or $draft['continue-on-error'] -or
+    $draft.permissions.Count -ne 1 -or $draft.permissions.contents -cne 'write' -or
+    $draft.steps.Count -ne 6 -or $create.shell -cne 'pwsh' -or
+    $create.env.GH_TOKEN -cne '${{ github.token }}' -or $create.env.DELPHI_ARTIFACT_ID -cne $report.env.DELPHI_ARTIFACT_ID -or
+    $create.env.MANIFEST_SHA256 -cne '${{ steps.report.outputs.manifest_sha256 }}' -or
+    $create.run -cne './scripts/Invoke-DraftRelease.ps1') {
+    throw 'Only the opt-in draft job may write a GitHub Release after successful packaging.'
+}
+# Changing either path must not bypass verification or collect the kits twice.
+for ($i = 0; $i -lt $verify.steps.Count; $i++) {
+    if ((ConvertTo-Json $draft.steps[$i] -Depth 8) -cne (ConvertTo-Json $verify.steps[$i] -Depth 8)) {
+        throw "Draft verification differs from the read-only workflow at step $i."
+    }
+}
+Write-Host '[OK] Mutually exclusive verification and draft jobs use identical checks and a single kit download.'
 if (!$IsWindows) { return }
 
 $temp = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath())
