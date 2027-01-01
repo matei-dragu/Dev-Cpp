@@ -304,3 +304,4 @@ Write-Host '[OK] Manual WinLibs packaging benchmark isolated from normal validat
 & "$PSScriptRoot/tests/Test-WinLibsLifecycle.ps1"
 & "$PSScriptRoot/tests/Test-ReleaseReadinessFixtures.ps1"
 & "$PSScriptRoot/tests/Test-DelphiRelease.ps1"
+& "$PSScriptRoot/tests/Test-ReleaseManifest.ps1"

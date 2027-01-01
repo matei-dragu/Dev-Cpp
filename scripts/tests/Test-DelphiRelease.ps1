@@ -8,13 +8,14 @@ $scripts = Split-Path -Parent $PSScriptRoot
 $workflow = Read-DistributionYaml -Path "$scripts/../.github/workflows/release-delphi.yml" -Offline
 $job = $workflow.jobs.compile
 $installers = $workflow.jobs.installers
+$verify = $workflow.jobs.verify
 $inputs = $workflow.on.workflow_dispatch.inputs
 $gate = "github.event_name == 'workflow_dispatch' && github.repository == 'matei-dragu/Dev-Cpp' && " +
     "github.ref == 'refs/heads/master' && github.ref_protected && vars.DEVCPP_RELEASE_DELPHI == 'true'"
 if ($workflow.on.Count -ne 1 -or !$workflow.on.Contains('workflow_dispatch') -or
     $inputs.Count -ne 1 -or $inputs.build_installers.type -cne 'boolean' -or
     $inputs.build_installers.default -isnot [bool] -or $inputs.build_installers.default -or
-    $workflow.jobs.Count -ne 2 -or
+    $workflow.jobs.Count -ne 3 -or
     $workflow.permissions.Count -ne 1 -or $workflow.permissions.contents -cne 'read' -or
     $workflow.concurrency.group -cne 'devcpp-delphi-release' -or $workflow.concurrency.'cancel-in-progress' -ne $false -or
     $job.if -cne $gate -or $job.environment -cne 'delphi-release' -or
@@ -23,15 +24,16 @@ if ($workflow.on.Count -ne 1 -or !$workflow.on.Contains('workflow_dispatch') -or
     throw 'Expected manual, protected and independently opted-in Delphi compilation.'
 }
 $checkout, $compile, $share = $job.steps
-$hostedCheckout, $download, $dependencies, $package = $installers.steps
-foreach ($step in $checkout, $hostedCheckout) {
+$hostedCheckout, $download, $dependencies, $package, $uploadKit = $installers.steps
+$verifyCheckout, $parser, $collect, $report, $uploadReport = $verify.steps
+foreach ($step in $checkout, $hostedCheckout, $verifyCheckout) {
     if ($step.uses -cne 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1' -or
         $step.with.Count -ne 2 -or $step.with.ref -cne '${{ github.sha }}' -or
         $step.with['persist-credentials'] -isnot [bool] -or $step.with['persist-credentials']) {
         throw 'Expected full checkouts of the dispatched commit without persisted credentials.'
     }
 }
-foreach ($step in $job.steps + $installers.steps) {
+foreach ($step in $job.steps + $installers.steps + $verify.steps) {
     if ($step['continue-on-error'] -or ($step -ne $share -and $step['if'])) {
         throw "Unexpected optional release step $($step.name)."
     }
@@ -66,17 +68,52 @@ if ($download.uses -cne 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac
 $release = Get-ReleaseMetadata
 $available = Get-InstallerOptions $release | Where-Object { $_.Format -eq 'nsis' -and $_.Status -eq 'Available' }
 $matrix = $installers.strategy.matrix
+$packageCommand = @'
+./scripts/Build-Installer.ps1 -Variant $env:VARIANT
+if ($LASTEXITCODE) { throw 'Installer build failed.' }
+. ./scripts/Import-BuildModules.ps1
+$layout = Get-InstallerLayout (Get-ReleaseMetadata) -Variant $env:VARIANT
+"installer=build/installers/$($layout.FileName)" >> $env:GITHUB_OUTPUT
+'@
 if ($installers.needs -cne 'compile' -or $installers.if -cne "inputs.build_installers && needs.compile.result == 'success'" -or
     $installers.'runs-on' -cne 'windows-2022' -or $installers['permissions'] -or $installers['environment'] -or
     $installers['continue-on-error'] -or $installers.strategy.'fail-fast' -ne $false -or
     $matrix.Count -ne 1 -or $matrix.variant.Count -ne 6 -or (Compare-Object $available.Variant $matrix.variant -CaseSensitive) -or
-    $installers.steps.Count -ne 4 -or $dependencies.shell -cne 'pwsh' -or
+    $installers.steps.Count -ne 5 -or $dependencies.shell -cne 'pwsh' -or
     $dependencies.run -cne './scripts/Install-DistributionDependencies.ps1 -UseParserArchive' -or
     $package.shell -cne 'pwsh' -or $package.env.VARIANT -cne '${{ matrix.variant }}' -or
-    $package.run -cne './scripts/Build-Installer.ps1 -Variant $env:VARIANT') {
+    $package.id -cne 'package' -or ($package.run.Trim() -replace '\r') -cne ($packageCommand -replace '\r')) {
     throw 'Expected one hosted release packaging job per available NSIS kit after successful opt-in compilation.'
 }
-Write-Host '[OK] Protected Delphi build, opt-in one-day artifact and six hosted NSIS variants.'
+foreach ($step in $uploadKit, $uploadReport) {
+    if ($step.uses -cne $share.uses -or $step.with.'retention-days' -ne 1 -or $step.with.'if-no-files-found' -cne 'error') {
+        throw 'Expected pinned one-day release artifacts with required files.'
+    }
+}
+$kitPath = '${{ steps.package.outputs.installer }}'
+if ($uploadKit.with.Count -ne 5 -or $uploadKit.with.'compression-level' -ne 0 -or
+    $uploadKit.with.name -cne 'nsis-${{ needs.compile.outputs.artifact_id }}-${{ matrix.variant }}' -or
+    ($uploadKit.with.path.TrimEnd() -replace '\r') -cne "$kitPath`n$kitPath.sha256") {
+    throw 'Expected only the selected installer and checksum in each artifact.'
+}
+if (($verify.needs -join ',') -cne 'compile,installers' -or
+    $verify.if -cne "inputs.build_installers && needs.compile.result == 'success' && needs.installers.result == 'success'" -or
+    $verify.'runs-on' -cne 'ubuntu-24.04' -or $verify['permissions'] -or $verify['environment'] -or
+    $verify['continue-on-error'] -or $verify.steps.Count -ne 5 -or
+    $parser.shell -cne 'pwsh' -or $parser.run -cne $dependencies.run -or
+    $collect.uses -cne $download.uses -or $collect.with.Count -ne 4 -or
+    $collect.with.pattern -cne 'nsis-${{ needs.compile.outputs.artifact_id }}-*' -or
+    $collect.with.path -cne 'build/nsis-artifacts' -or $collect.with.'merge-multiple' -ne $false -or
+    $collect.with.'digest-mismatch' -cne 'error') {
+    throw 'Expected separate, digest-checked kits from one successful, opt-in Delphi build.'
+}
+if ($report.shell -cne 'pwsh' -or $report.env.DELPHI_ARTIFACT_ID -cne '${{ needs.compile.outputs.artifact_id }}' -or
+    $report.run -cne './scripts/New-ReleaseManifest.ps1 -DelphiArtifactId $env:DELPHI_ARTIFACT_ID -SummaryPath $env:GITHUB_STEP_SUMMARY' -or
+    $uploadReport.with.Count -ne 4 -or $uploadReport.with.name -cne 'release-manifest-${{ github.sha }}-${{ github.run_attempt }}' -or
+    ($uploadReport.with.path.TrimEnd() -replace '\r') -cne "build/release-report/release-manifest.json`nbuild/release-report/SHA256SUMS.txt") {
+    throw 'Expected only the verified inventory and checksums in the final report artifact.'
+}
+Write-Host '[OK] Protected Delphi build, six hosted NSIS kits, separate one-day artifacts and gated release report.'
 if (!$IsWindows) { return }
 
 $temp = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath())
