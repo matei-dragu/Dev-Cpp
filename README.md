@@ -604,11 +604,43 @@ run, record elapsed workflow time, the duration of the slowest WinLibs installer
 job and the sum of all Windows job durations. Compare the medians for each
 layout to weigh time saved against extra runner minutes.
 
+#### Compare WinLibs installer lifecycles with release compression
+
+Under **Actions → Benchmark WinLibs packaging → Run workflow**, select
+**Run both readers and both WinLibs kits through live installer tests with
+release compression** alone. Start with one round for a smoke test, or run
+three rounds for paired medians.
+
+```powershell
+gh workflow run benchmark-winlibs.yml --repo matei-dragu/Dev-Cpp --ref master -f rounds=3 -f compare_lifecycle=true
+```
+
+This opt-in job runs setup and uninstall on one disposable GitHub-hosted
+Windows runner. It uses the release compression policy (currently zlib for
+WinLibs) and test fixtures for Dev-C++ and Packman. It never publishes or
+uploads installers. Normal PR, push and release settings stay unchanged.
+
+Each round runs four full trials. Rounds 1 and 3 start without fonts and
+then add fonts, using PowerShell followed by Resource for each kit. Round 2
+reverses both orders. Each trial rechecks the shared compiler stage, builds
+fresh companion and bundle installers and validates the bundle with one
+reader. Both readers check the product name, both version strings and both
+numeric versions. The compiler-free companion keeps the default reader.
+
+The full suite checks clean installation, compiler operation, downgrade
+rejection, upgrade, repair, file ownership and removal. A failed check
+stops the job. Compare the paired **Resource minus PowerShell** times for
+each kit. **Check + clean setup** adds the size and version check to the
+first setup execution, so it can reveal work that moved to installation.
+**Verified trial** includes both builds, the full lifecycle and cleanup.
+Shared downloads and initial staging run once outside the trial timers.
+
 #### Profile WinLibs packaging on GitHub Actions
 
 Under **Actions → Benchmark WinLibs packaging → Run workflow**, choose one
-round for a smoke test or three rounds for a comparison. The manual workflow
-uses uncompressed PR packaging and stops if the verified inputs exceed the
+round for a smoke test or three rounds for a comparison. Leave
+`compare_lifecycle` off for these packaging-only measurements. They use
+uncompressed PR packaging and stop if the verified inputs exceed the
 NSIS size budget. Choose one comparison at a time, or combine **both font
 variants** with **PE version resource reads** to test both readers on both kits.
 Ordinary PRs, pushes and release builds keep their existing settings.
@@ -774,8 +806,8 @@ Each trial instruments a disposable copy of the NSIS script and its generated
 include. All comparisons retain the explicit uninstall list, repair index
 and directory checks.
 Each sample must pass version and size checks, 7-Zip extraction, asset checks
-and full compiler manifest verification. The workflow never runs or uploads
-the installers.
+and full compiler manifest verification. Packaging-only comparisons never
+run or upload the installers.
 
 Each job summary and log breaks **Compile** into four intervals.
 

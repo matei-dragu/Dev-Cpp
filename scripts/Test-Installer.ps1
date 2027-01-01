@@ -27,6 +27,9 @@ Compile-only runs leave this list empty.
 .PARAMETER BundleScenario
 Full runs both bundle scenarios. CleanInstall and UpgradeRepair are for separate
 WinLibs benchmark runners with -RunInstaller and -BundleOnly.
+.PARAMETER BenchmarkVersionReader
+Manual WinLibs lifecycle comparison only. Profile the selected bundle's version
+check with release compression. The compiler-free companion keeps its usual reader.
 #>
 [CmdletBinding()]
 param(
@@ -39,11 +42,17 @@ param(
     [switch]$FastPackaging,
     [hashtable]$PackagingMetrics,
     [Collections.Generic.List[object]]$LifecycleMetrics = [Collections.Generic.List[object]]::new(),
-    [ValidateSet('Full', 'CleanInstall', 'UpgradeRepair')][string]$BundleScenario = 'Full'
+    [ValidateSet('Full', 'CleanInstall', 'UpgradeRepair')][string]$BundleScenario = 'Full',
+    [ValidateSet('Default','PowerShell','Resource')][string]$BenchmarkVersionReader = 'Default'
 )
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
+if ($BenchmarkVersionReader -ne 'Default' -and (!$RunInstaller -or !$BundleOnly -or $FastPackaging -or
+    $BundleScenario -ne 'Full' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
+    $Variant -cnotin 'winlibs-no-fonts','winlibs-fonts')) {
+    throw 'Benchmark readers require a manual full WinLibs bundle lifecycle with release compression.'
+}
 if (!$IsWindows -or ![Environment]::Is64BitProcess) {
     throw 'Use 64-bit PowerShell 7 on Windows.'
 }
@@ -542,7 +551,8 @@ try {
     if (!$selected.Kit.Toolchains.Count) { Test-WindowsRequirement }
     $bundled = $null
     if ($selected.Kit.Id -ne $layout.Kit.Id) {
-        $setup = Invoke-InstallerCompiler $stage $selected $makeNsis -Manifest $manifest -FastPackaging:$FastPackaging -Metrics $PackagingMetrics
+        $setup = Invoke-InstallerCompiler $stage $selected $makeNsis -Manifest $manifest -FastPackaging:$FastPackaging `
+            -Metrics $PackagingMetrics -BenchmarkVersionReader $BenchmarkVersionReader
         $bundled = [pscustomobject]@{ Identity = $metadata; Setup = $setup }
     }
     if ($companion) {
