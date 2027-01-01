@@ -122,27 +122,14 @@ function Set-WinLibsPackagingProbe([string]$Stage, $Manifest, $Trial, [string]$S
         # Set the buffer only after all File commands, just before the script-end marker.
         $bufferDirective = "FileBufSize $($Trial.BufferMiB)`r`n"
     }
-    $include = Join-Path $Stage 'installer/ToolchainFiles.nsh'
-    $lines = [Collections.Generic.List[string]]::new([IO.File]::ReadAllLines($include))
-    $files = $lines.IndexOf('!macro InstallBundledFiles') + 1
-    $endFiles = $lines.IndexOf('!macroend', $files)
-    $remove = $lines.IndexOf('!macro RemoveBundledFiles') + 1
-    $endRemove = $lines.IndexOf('  IfErrors bundle_locked', $remove)
-    if (!$files -or $endFiles -le $files -or $remove -ne $endFiles + 2 -or $endRemove -ne $remove + 1 -or
-        $lines[0] -cne '!define BUNDLE_DIR "toolchains\winlibs"' -or
-        ($endFiles - $files) % 2 -or $lines[$remove] -cne '!include "installer\WinLibsUninstall.nsh"') {
-        throw 'Unexpected WinLibs include. Review the packaging benchmark boundaries.'
-    }
-    # Never replace a new instruction or a safety check added to this macro.
-    for ($i = $files; $i -lt $endFiles; $i += 2) {
-        if ($lines[$i] -cnotmatch '^  SetOutPath "\$INSTDIR\\(toolchains\\winlibs(?:\\[^"]+)?)"$' -or
-            $lines[$i + 1] -cne ('  File "${DEVCPP_PAYLOAD}\' + $Matches[1] + '\*"')) {
-            throw "Unexpected WinLibs file group at line $($i + 1)."
-        }
-    }
-
-    $commands = [IO.File]::ReadAllLines((Join-Path $Stage 'installer/WinLibsUninstall.nsh'))
-    Assert-WinLibsUninstallCommands $commands $Manifest
+    $group = Get-WinLibsProbeInclude $Stage $Manifest
+    $include = $group.Path
+    $lines = $group.Lines
+    $files = $group.Start
+    $endFiles = $group.End
+    $remove = $group.RemoveStart
+    $endRemove = $group.RemoveEnd
+    $commands = $group.Commands
     if ($Trial.InlineUninstall) {
         # Recreate the old macro only for the uninstall comparison's baseline.
         # The other trials measure the same direct include as normal builds.
@@ -173,6 +160,34 @@ function Set-WinLibsPackagingProbe([string]$Stage, $Manifest, $Trial, [string]$S
     $end = '!appendfile "' + $prefix + '.script-end" "1"'
     [IO.File]::AppendAllText("$path.nsi", "`r`n$bufferDirective$end`r`n", [Text.Encoding]::ASCII)
     return $path
+}
+
+function Get-WinLibsProbeInclude([string]$Stage, $Manifest) {
+    $include = Join-Path $Stage 'installer/ToolchainFiles.nsh'
+    $lines = [Collections.Generic.List[string]]::new([IO.File]::ReadAllLines($include))
+    $files = $lines.IndexOf('!macro InstallBundledFiles') + 1
+    $endFiles = $lines.IndexOf('!macroend', $files)
+    $remove = $lines.IndexOf('!macro RemoveBundledFiles') + 1
+    $endRemove = $lines.IndexOf('  IfErrors bundle_locked', $remove)
+    if (!$files -or $endFiles -le $files -or $remove -ne $endFiles + 2 -or $endRemove -ne $remove + 1 -or
+        $lines[0] -cne '!define BUNDLE_DIR "toolchains\winlibs"' -or
+        ($endFiles - $files) % 2 -or $lines[$remove] -cne '!include "installer\WinLibsUninstall.nsh"') {
+        throw 'Unexpected WinLibs include. Review the packaging benchmark boundaries.'
+    }
+    # Never replace a new instruction or a safety check added to this macro.
+    for ($i = $files; $i -lt $endFiles; $i += 2) {
+        if ($lines[$i] -cnotmatch '^  SetOutPath "\$INSTDIR\\(toolchains\\winlibs(?:\\[^"]+)?)"$' -or
+            $lines[$i + 1] -cne ('  File "${DEVCPP_PAYLOAD}\' + $Matches[1] + '\*"')) {
+            throw "Unexpected WinLibs file group at line $($i + 1)."
+        }
+    }
+
+    $commands = [IO.File]::ReadAllLines((Join-Path $Stage 'installer/WinLibsUninstall.nsh'))
+    Assert-WinLibsUninstallCommands $commands $Manifest
+    @{
+        Path = $include; Lines = $lines; Start = $files; End = $endFiles
+        RemoveStart = $remove; RemoveEnd = $endRemove; Commands = $commands
+    }
 }
 
 function Read-WinLibsPackagingProbe([string]$Prefix, $Compilation) {
@@ -694,5 +709,5 @@ function Format-WinLibsPackagingTables([object[]]$Samples, [object[]]$Medians, [
     ''
 }
 
-Export-ModuleMember -Function Get-WinLibsPackagingTrials, Set-WinLibsPackagingProbe, Read-WinLibsPackagingProbe,
+Export-ModuleMember -Function Get-WinLibsPackagingTrials, Get-WinLibsProbeInclude, Set-WinLibsPackagingProbe, Read-WinLibsPackagingProbe,
     Get-WinLibsOutputProfile, Get-WinLibsPreExtractionProfile, Measure-WinLibsSequentialWrite, Format-WinLibsPackagingReport

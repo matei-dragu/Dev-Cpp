@@ -242,7 +242,7 @@ Write-Host "[OK] $($standard.Count) bundle jobs by default and $($split.Count) f
 $profiling = Read-DistributionYaml -Path "$PSScriptRoot/../.github/workflows/benchmark-winlibs.yml" -Offline
 $probe = $profiling.jobs.benchmark
 $options = 'compare_fonts','compare_uninstall','compare_buffers','compare_version_readers','repeat_version_reads',
-    'compare_version_resource','compare_lifecycle'
+    'compare_version_resource','compare_lifecycle','compare_archive_reuse'
 foreach ($option in $options) {
     $setting = $profiling.on.workflow_dispatch.inputs[$option]
     if ($setting.type -cne 'boolean' -or $setting.default -isnot [bool] -or $setting.default) {
@@ -285,10 +285,12 @@ if ($profiling.on.Count -ne 1 -or !$profiling.on.Contains('workflow_dispatch') -
     $release.Installers['winlibs-fonts'].StageId -cne 'winlibs-no-fonts' -or
     (Compare-Object @('1','3') $profiling.on.workflow_dispatch.inputs.rounds.options) -or
     $probe.env.VARIANT -cne '${{ matrix.variant }}' -or $probe.env.ROUNDS -cne '${{ inputs.rounds }}' -or
-    !$probe.steps[-3].run.Contains('./scripts/Stage-Toolchains.ps1 -Variant $env:VARIANT') -or
+    !$probe.steps[-4].run.Contains('./scripts/Stage-Toolchains.ps1 -Variant $env:VARIANT') -or
+    $probe.steps[-3].if -cne 'inputs.compare_archive_reuse' -or
+    $probe.steps[-3].run -cne './scripts/Benchmark-InstallerCompression.ps1 -CompareArchiveReuse -Iterations $env:ROUNDS' -or
     $probe.steps[-2].if -cne 'inputs.compare_lifecycle' -or
     ($probe.steps[-2].run.Trim() -replace '\r') -cne ($liveStep -replace '\r') -or
-    $probe.steps[-1].if -cne '${{ !inputs.compare_lifecycle }}' -or
+    $probe.steps[-1].if -cne '${{ !inputs.compare_lifecycle && !inputs.compare_archive_reuse }}' -or
     $probe.steps[-1].env.COMPARE_FONTS -cne '${{ inputs.compare_fonts }}' -or
     $probe.steps[-1].env.COMPARE_UNINSTALL -cne '${{ inputs.compare_uninstall }}' -or
     $probe.steps[-1].env.COMPARE_BUFFERS -cne '${{ inputs.compare_buffers }}' -or
@@ -302,6 +304,7 @@ Write-Host '[OK] Manual WinLibs packaging benchmark isolated from normal validat
 & "$PSScriptRoot/tests/Test-VersionResource.ps1"
 & "$PSScriptRoot/tests/Test-WinLibsPackaging.ps1"
 & "$PSScriptRoot/tests/Test-WinLibsLifecycle.ps1"
+& "$PSScriptRoot/tests/Test-WinLibsArchiveBenchmark.ps1"
 & "$PSScriptRoot/tests/Test-ReleaseReadinessFixtures.ps1"
 & "$PSScriptRoot/tests/Test-DelphiRelease.ps1"
 & "$PSScriptRoot/tests/Test-ReleaseManifest.ps1"

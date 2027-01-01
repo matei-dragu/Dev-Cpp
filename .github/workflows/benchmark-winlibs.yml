@@ -37,6 +37,10 @@ on:
         description: Run both readers and both WinLibs kits through live installer tests with release compression (select alone)
         type: boolean
         default: false
+      compare_archive_reuse:
+        description: Compare release zlib with compressed ZIP reuse on both WinLibs kits (select alone)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -44,20 +48,21 @@ permissions:
 jobs:
   benchmark:
     name: >-
-      NSIS (${{ inputs.compare_lifecycle && 'release compression lifecycle, both font variants' ||
+      NSIS (${{ inputs.compare_archive_reuse && 'release zlib vs ZIP reuse, both font variants' ||
+      inputs.compare_lifecycle && 'release compression lifecycle, both font variants' ||
       inputs.compare_version_resource && inputs.compare_fonts && 'version resource, both font variants' ||
       inputs.compare_version_resource && 'version resource' || inputs.repeat_version_reads && 'repeated version reads' ||
       inputs.compare_version_readers && 'version readers' || inputs.compare_buffers && 'output buffers' ||
       inputs.compare_uninstall && 'uninstall include' || inputs.compare_fonts && 'paired fonts' || matrix.variant }})
     runs-on: windows-2022
-    timeout-minutes: ${{ inputs.compare_lifecycle && 120 || 45 }}
+    timeout-minutes: ${{ inputs.compare_lifecycle && 120 || inputs.compare_archive_reuse && 60 || 45 }}
     strategy:
       fail-fast: false
       matrix:
         # Each opt-in comparison needs just one runner and one compiler stage.
         variant: >-
           ${{ fromJSON((inputs.compare_fonts || inputs.compare_uninstall || inputs.compare_buffers ||
-          inputs.compare_version_readers || inputs.repeat_version_reads || inputs.compare_version_resource || inputs.compare_lifecycle)
+          inputs.compare_version_readers || inputs.repeat_version_reads || inputs.compare_version_resource || inputs.compare_lifecycle || inputs.compare_archive_reuse)
           && '["winlibs-no-fonts"]' || '["winlibs-no-fonts","winlibs-fonts"]') }}
     defaults:
       run:
@@ -90,7 +95,9 @@ jobs:
           (inputs.compare_version_resource && (inputs.compare_uninstall || inputs.compare_buffers ||
           inputs.compare_version_readers || inputs.repeat_version_reads)) ||
           (inputs.compare_lifecycle && (inputs.compare_fonts || inputs.compare_uninstall || inputs.compare_buffers ||
-          inputs.compare_version_readers || inputs.repeat_version_reads || inputs.compare_version_resource))
+          inputs.compare_version_readers || inputs.repeat_version_reads || inputs.compare_version_resource)) ||
+          (inputs.compare_archive_reuse && (inputs.compare_fonts || inputs.compare_uninstall || inputs.compare_buffers ||
+          inputs.compare_version_readers || inputs.repeat_version_reads || inputs.compare_version_resource || inputs.compare_lifecycle))
         run: throw 'Only the fonts and PE version resource comparisons can run together.'
 
       - name: Restore NSIS and YAML parser downloads
@@ -118,6 +125,10 @@ jobs:
           ./scripts/Install-DistributionDependencies.ps1 -UseParserArchive
           ./scripts/Stage-Toolchains.ps1 -Variant $env:VARIANT
 
+      - name: Compare WinLibs release zlib with compressed ZIP reuse
+        if: inputs.compare_archive_reuse
+        run: ./scripts/Benchmark-InstallerCompression.ps1 -CompareArchiveReuse -Iterations $env:ROUNDS
+
       - name: Compare WinLibs installer lifecycles with release compression
         if: inputs.compare_lifecycle
         run: |
@@ -125,7 +136,7 @@ jobs:
           Invoke-WinLibsLifecycleBenchmark -Rounds $env:ROUNDS
 
       - name: Benchmark WinLibs packaging
-        if: ${{ !inputs.compare_lifecycle }}
+        if: ${{ !inputs.compare_lifecycle && !inputs.compare_archive_reuse }}
         env:
           COMPARE_FONTS: ${{ inputs.compare_fonts }}
           COMPARE_UNINSTALL: ${{ inputs.compare_uninstall }}
