@@ -430,6 +430,7 @@ try {
     $uninstallTrials = @(Get-WinLibsPackagingTrials 1 -CompareUninstall)
     $bufferTrials = @(Get-WinLibsPackagingTrials 1 -CompareBuffers)
     $readerTrials = @(Get-WinLibsPackagingTrials 1 -CompareVersionReaders)
+    $readerTrials += @(Get-WinLibsPackagingTrials 1 winlibs-no-fonts,winlibs-fonts -CompareVersionResource)
     $probeRemoval = "$probeStage/installer/WinLibsUninstall.nsh"
     Copy-Item -LiteralPath $removal -Destination $probeRemoval
     foreach ($trial in @(Get-WinLibsPackagingTrials 1) + $uninstallTrials + $bufferTrials + $readerTrials) {
@@ -507,7 +508,13 @@ try {
         $badBuffer.BufferMiB = $invalid
         Assert-Rejected { Set-WinLibsPackagingProbe $probeStage $shared $badBuffer $source } 'Invalid WinLibs output buffer trial'
     }
-    Write-Host '[OK] Buffer trials vary FileBufSize and both version readers use 32 MiB before the final marker.'
+    $badBuffer = $readerTrials[-1].PSObject.Copy()
+    $badBuffer.BufferMiB = 16
+    Assert-Rejected { Set-WinLibsPackagingProbe $probeStage $shared $badBuffer $source } 'Invalid WinLibs output buffer trial'
+    $badBuffer.BufferMiB = 32
+    $badBuffer.VersionReader = 'Direct'
+    Assert-Rejected { Set-WinLibsPackagingProbe $probeStage $shared $badBuffer $source } 'Invalid WinLibs output buffer trial'
+    Write-Host '[OK] Buffer trials vary FileBufSize and reader trials on both kits use 32 MiB before the final marker.'
     $changed = [string[]]$lines.Clone()
     $changed[[array]::IndexOf($changed, '!macro InstallBundledFiles') + 1] = '  ClearErrors'
     [IO.File]::WriteAllLines($include, $changed)

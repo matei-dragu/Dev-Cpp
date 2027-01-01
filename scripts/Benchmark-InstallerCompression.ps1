@@ -15,9 +15,9 @@ By default the benchmark uses release compression.
 Compare eligible compression settings against each kit's release mode.
 Writes separate reports in build/benchmarks/nsis/comparison/.
 .PARAMETER WinLibsPackaging
-Manual GitHub Actions only. Supply one WinLibs variant to compare Grouped and
-Recursive, or winlibs-no-fonts,winlibs-fonts to compare fonts using Grouped.
-Both use uncompressed PR packaging, CPU and output sampling, and sequential writes.
+Manual GitHub Actions only. By default one WinLibs variant compares Grouped and
+Recursive, and winlibs-no-fonts,winlibs-fonts compares fonts using Grouped.
+All trials use uncompressed PR packaging, CPU and output sampling, and sequential writes.
 .PARAMETER CompareUninstall
 With -WinLibsPackaging and winlibs-no-fonts, compare the generated uninstall
 macro with a direct include of the same commands. Both use Grouped installation.
@@ -32,7 +32,8 @@ Use the same alternating reader schedule, validating each fresh output three
 times with its assigned reader before extraction. Select only one comparison.
 .PARAMETER CompareVersionResource
 Compare PowerShell VersionInfo and targeted reads of the PE version resource
-on separate fresh winlibs-no-fonts builds. Track extraction time in both arms.
+on fresh builds of winlibs-no-fonts or the pair winlibs-no-fonts,winlibs-fonts.
+Report paired validation and extraction timings separately for each variant.
 #>
 [CmdletBinding(DefaultParameterSetName = 'Policy')]
 param(
@@ -583,12 +584,13 @@ try {
         foreach ($trial in $packagingTrials) {
             $samples.Add((Measure-InstallerKit $kits[$trial.Variant] $reader $trial))
         }
-        # One reference per round after all builds, sized to that round's baseline.
+        # Both font variants share one write reference per round, sized to the first kit.
         $baseline = $kits[$Variant[0]]
         $writes = @(foreach ($sample in $samples) {
+            if ($sample.Variant -cne $Variant[0]) { continue }
             if (($CompareBuffers -and $sample.BufferMiB -eq 32) -or
                 ($profileReaders -and $sample.VersionReader -ceq 'PowerShell') -or
-                ($sample.Strategy -eq 'Grouped' -and $sample.Variant -ceq $Variant[0])) {
+                $sample.Strategy -eq 'Grouped') {
                 Write-Host "Sequential write for round $($sample.Iteration) ($($sample.InstallerBytes) bytes)."
                 Measure-WinLibsSequentialWrite $baseline.Stage $sample.InstallerBytes $sample.Iteration
             }

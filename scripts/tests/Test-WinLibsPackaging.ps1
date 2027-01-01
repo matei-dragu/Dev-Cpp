@@ -271,8 +271,11 @@ if (($resources.VersionReader -join ',') -cne 'PowerShell,Resource,Resource,Powe
 foreach ($option in 'CompareVersionReaders','RepeatVersionReads','CompareBuffers','CompareUninstall') {
     $conflict = @{ $option = $true }
     Assert-Rejected { Get-WinLibsPackagingTrials 1 -CompareVersionResource @conflict } 'cannot be combined'
+    Assert-Rejected { Get-WinLibsPackagingTrials 1 $plain,$fonts -CompareVersionResource @conflict } 'cannot be combined'
 }
-Assert-Rejected { Get-WinLibsPackagingTrials 1 $plain,$fonts -CompareVersionResource } 'requires only winlibs-no-fonts'
+foreach ($invalid in @($fonts), ($fonts,$plain), ($plain,$plain), ($plain,'w64devkit-fonts')) {
+    Assert-Rejected { Get-WinLibsPackagingTrials 1 $invalid -CompareVersionResource } 'requires only winlibs-no-fonts'
+}
 
 # Simulate a faster metadata read with all the saved time shifting to 7-Zip.
 $resourceRows = @(foreach ($sample in $readerRows) {
@@ -304,9 +307,71 @@ if (!($smoke -match 'single round is a smoke test') -or ($smoke -match 'the targ
 $resourceRows[1].VersionReader = 'Direct'
 Assert-Rejected $resourceReport 'Mismatched version reader'
 $resourceRows[1].VersionReader = 'Resource'
+$saved = $resourceRows[1].ExtractSeconds
 $resourceRows[1].ExtractSeconds = $null
 Assert-Rejected $resourceReport 'Invalid resource comparison timing'
+$resourceRows[1].ExtractSeconds = $saved
 Write-Host '[OK] Resource reader order, incompatible options and paired extraction timings.'
+
+# Every pair stays adjacent, with both kit and reader order reversed in round two.
+$kits = [string[]]@($plain,$fonts)
+$both = @(Get-WinLibsPackagingTrials 3 $kits -CompareVersionResource)
+$first = "$plain/PowerShell,$plain/Resource,$fonts/PowerShell,$fonts/Resource"
+$second = "$fonts/Resource,$fonts/PowerShell,$plain/Resource,$plain/PowerShell"
+$order = $both | ForEach-Object { "$($_.Variant)/$($_.VersionReader)" }
+if (($kits -join ',') -cne "$plain,$fonts" -or
+    ($order -join ',') -cne "$first,$second,$first" -or
+    ($both.Iteration -join ',') -cne '1,1,1,1,2,2,2,2,3,3,3,3' -or
+    ($both.Strategy -cne 'DirectInclude') -or ($both.BufferMiB -ne 32) -or ($both.InlineUninstall -contains $true)) {
+    throw 'Expected two alternating reader pairs per round on the shared WinLibs stage.'
+}
+# The larger kit saves 0.5 s in the median pair. Its separate iteration medians differ by 0.15 s.
+$bothRows = @(foreach ($trial in $both) {
+    $source = $resourceRows | Where-Object { $_.Iteration -eq $trial.Iteration -and $_.VersionReader -ceq $trial.VersionReader }
+    $row = $source.PSObject.Copy()
+    if ($trial.Variant -ceq $fonts) {
+        $row.Variant = $fonts
+        $row.InputBytes++
+        $row.InstallerBytes++
+        if ($trial.VersionReader -ceq 'Resource') {
+            $delta = @(0.25,-1,-0.5)[$row.Iteration - 1]
+            $row.ExtractSeconds += $delta
+            $row.ExitThroughExtractionSeconds += $delta
+            $row.IterationSeconds += $delta
+        }
+    }
+    $row
+})
+$bothMedians = @($bothRows[3,5,6,7] | Select-Object * -ExcludeProperty Iteration)
+$bothReport = { Format-WinLibsPackagingReport $bothRows $bothMedians 3 $writes $writeMedian -CompareFonts -CompareVersionResource }
+$summary = & $bothReport
+$sections = ($summary -join "`n") -split '(?m)^## WinLibs packaging '
+if ($sections.Count -ne 3 -or !$sections[1].Contains("($plain)") -or !$sections[2].Contains("($fonts)") -or
+    !$sections[1].Contains('| Median | -0.000021 | -1.39 | 0.000001 | -1.39 | -1.39 | 1.39 | 0 | 0 | 0 |') -or
+    !$sections[2].Contains('| Median | -0.000021 | -1.39 | 0.000001 | -1.39 | -1.39 | 1.24 | -0.5 | 0 | -0.5 |') -or
+    @($summary -cmatch 'Resource minus PowerShell').Count -ne 2 -or
+    @($summary -cmatch '^### Sequential write reference').Count -ne 1) {
+    throw 'Expected independent paired medians for each kit and a single write reference table.'
+}
+$smoke = Format-WinLibsPackagingReport $bothRows[0..3] ($bothRows[0..3] | Select-Object * -ExcludeProperty Iteration) 1 `
+    $writes[0] $writeMedian -CompareFonts -CompareVersionResource
+if (@($smoke -match 'single round is a smoke test').Count -ne 2 -or ($smoke -match 'the target')) {
+    throw 'A single round must be a smoke test for each kit.'
+}
+Assert-Rejected { Format-WinLibsPackagingReport $bothRows[0..10] $bothMedians 3 $writes $writeMedian -CompareFonts -CompareVersionResource } 'Incomplete'
+$bothMedians[0].Variant = $plain
+Assert-Rejected $bothReport 'Expected one median per version reader'
+$bothMedians[0].Variant = $fonts
+$bothRows[4].InstallerBytes--
+Assert-Rejected $bothReport 'Mismatched version reader'
+$bothRows[4].InstallerBytes++
+$bothRows[2],$bothRows[3] = $bothRows[3],$bothRows[2]
+Assert-Rejected $bothReport 'Mismatched version reader'
+$bothRows[2],$bothRows[3] = $bothRows[3],$bothRows[2]
+$writes[1].Bytes++
+Assert-Rejected $bothReport 'Mismatched WinLibs sequential write'
+$writes[1].Bytes--
+Write-Host '[OK] Both WinLibs variants retain their own reader pairs, sizes and medians on one runner.'
 
 $buffers = @(Get-WinLibsPackagingTrials 3 $plain -CompareBuffers)
 if (($buffers.BufferMiB -join ',') -cne '32,4,64,16,4,16,32,64,16,64,4,32' -or

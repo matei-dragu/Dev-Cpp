@@ -609,8 +609,8 @@ layout to weigh time saved against extra runner minutes.
 Under **Actions → Benchmark WinLibs packaging → Run workflow**, choose one
 round for a smoke test or three rounds for a comparison. The manual workflow
 uses uncompressed PR packaging and stops if the verified inputs exceed the
-NSIS size budget. Choose at most one comparison (fonts, uninstall commands,
-output buffers, version readers, repeated reads or the PE version resource).
+NSIS size budget. Choose one comparison at a time, or combine **both font
+variants** with **PE version resource reads** to test both readers on both kits.
 Ordinary PRs, pushes and release builds keep their existing settings.
 
 By default, each font variant runs on a separate Windows runner. Each round
@@ -619,8 +619,8 @@ compares **Grouped** (one NSIS `File` command per directory) with **Recursive**
 runs first. Both use the production WinLibs uninstall include, as does the
 font comparison.
 
-Enable **Compare both font variants on one runner using Grouped packaging**
-to measure the effect of bundling fonts. You can also dispatch it from the CLI.
+Enable **Compare both font variants on one runner** alone to measure the
+effect of bundling fonts with Grouped packaging. You can also dispatch it from the CLI.
 
 ```powershell
 gh workflow run benchmark-winlibs.yml --ref master -f rounds=3 -f compare_fonts=true
@@ -733,9 +733,9 @@ To test a different way of reading the version on first access, select
 gh workflow run benchmark-winlibs.yml --repo matei-dragu/Dev-Cpp --ref master -f rounds=3 -f compare_version_resource=true
 ```
 
-Each round uses two fresh `winlibs-no-fonts` outputs with DirectInclude and
-a 32 MiB buffer. PowerShell goes first in rounds 1 and 3. Resource goes
-first in round 2. Each file gets one version check before extraction.
+By itself, this option builds `winlibs-no-fonts` twice per round with
+DirectInclude and a 32 MiB buffer. PowerShell goes first in rounds 1 and 3.
+Resource goes first in round 2. Each file gets one version check before extraction.
 
 **Resource** reads the PE headers, follows the resource directory to
 `RT_VERSION` and decodes the fixed versions and the single string table
@@ -748,6 +748,27 @@ The summary reports **Resource minus PowerShell** within each round. Check
 **Exit through extraction** (compiler exit through 7-Zip completion) and
 **Verified iteration** alongside **Read**. If extraction absorbs the time
 saved on the first read, the full build may see little benefit.
+
+To check the savings on **both WinLibs variants** in one GitHub Actions job,
+enable both `compare_version_resource` and `compare_fonts`.
+
+```powershell
+gh workflow run benchmark-winlibs.yml --repo matei-dragu/Dev-Cpp --ref master -f rounds=3 -f compare_version_resource=true -f compare_fonts=true
+```
+
+GitHub runs four fresh DirectInclude builds per round on one Windows runner.
+The kits share the verified compiler stage and use separate asset directories.
+Each reader pair uses the same 32 MiB buffer. The second round reverses
+both the kit order and the reader order.
+
+| Round | First pair | Second pair |
+| --- | --- | --- |
+| 1 and 3 | Without fonts, PowerShell then Resource | With fonts, PowerShell then Resource |
+| 2 | With fonts, Resource then PowerShell | Without fonts, Resource then PowerShell |
+
+Three rounds give 12 builds. The summary reports separate paired medians
+for each kit. A negative **Verified iteration** difference means Resource
+was faster for that kit. Use `rounds=1` for a four-build smoke test.
 
 Each trial instruments a disposable copy of the NSIS script and its generated
 include. All comparisons retain the explicit uninstall list, repair index
@@ -806,8 +827,9 @@ available.
 After all builds pass, the **Sequential write reference** writes one temporary
 data file per round in the same runner directory. Each file matches the
 baseline installer size (about 1.95 GB) and is deleted on close. The buffer
-comparison uses the 32 MiB build. The other comparisons use Grouped, without
-fonts when comparing the two font variants.
+comparison uses the 32 MiB build. Reader comparisons use the PowerShell
+build without fonts, including when testing both kits. Other comparisons
+use Grouped, without fonts when comparing the two font variants.
 The benchmark reuses a 1 MiB block of pseudorandom data. Buffered throughput
 includes flushing the stream buffer. Flushed throughput also includes the
 time for an explicit OS flush. Both measurements are outside the build timers.
