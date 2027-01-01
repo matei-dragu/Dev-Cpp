@@ -784,11 +784,45 @@ first setup execution, so it can reveal work that moved to installation.
 **Verified trial** includes both builds, the full lifecycle and cleanup.
 Shared downloads and initial staging run once outside the trial timers.
 
+#### Compare WinLibs release zlib with compressed ZIP reuse
+
+For Phase 10.8.7, select only **Compare release zlib with compressed ZIP reuse**
+under **Actions → Benchmark WinLibs packaging → Run workflow**. Start with one
+round to check both variants. Choose three rounds for paired medians.
+
+```powershell
+gh workflow run benchmark-winlibs.yml --repo matei-dragu/Dev-Cpp --ref master -f rounds=1 -f compare_archive_reuse=true
+```
+
+Each round compares the current release zlib settings with ZIP reuse for
+WinLibs without fonts and with fonts on one hosted Windows runner. Round two
+reverses both orders. All four trials use disposable IDE fixtures and share
+the verified compiler stage. The job never launches or uploads the outputs.
+
+For each reuse trial, the benchmark checks the pinned x86 and x64 ZIPs
+offline and removes duplicate entries from private copies by staged SHA-256.
+NSIS stores the two ZIPs without recompressing them. The copy map, runtime
+marker, GCC `specs` files and IDE assets use normal release compression.
+After 7-Zip extracts the output, PowerShell verifies the ZIPs and copy map,
+expands the retained entries and restores duplicates as independent files.
+Both paths require the same full compiler manifest and IDE payload checks.
+The experimental output only measures packaging. Setup has no ZIP restoration
+code. Production installers and the release workflow are unchanged.
+
+The job summary reports each kit separately. Packaging includes preparing
+the inputs, compiling with NSIS and checking the output size and version.
+Extraction includes reconstruction. The verified trial also includes hash
+checks and cleanup. The summary reports NSIS peak memory per trial and
+the PowerShell process's peak working set across the entire run.
+The three-round targets are median packaging below 60 seconds and median
+paired size growth of at most 5%. These targets exclude shared staging and
+apply to each kit independently.
+
 #### Profile WinLibs packaging on GitHub Actions
 
 Under **Actions → Benchmark WinLibs packaging → Run workflow**, choose one
 round for a smoke test or three rounds for a comparison. Leave
-`compare_lifecycle` off for these packaging-only measurements. They use
+`compare_lifecycle` and `compare_archive_reuse` off for these measurements. They use
 uncompressed PR packaging and stop if the verified inputs exceed the
 NSIS size budget. Choose one comparison at a time, or combine **both font
 variants** with **PE version resource reads** to test both readers on both kits.
