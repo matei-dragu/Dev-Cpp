@@ -82,7 +82,7 @@ jobs:
             $fastPackaging = $env:GITHUB_EVENT_NAME -eq 'pull_request' -or ($manual -and $env:FAST_PACKAGING -eq 'true')
             "fast_packaging=$fastPackaging" >> $env:GITHUB_OUTPUT
             $policy = if ($fastPackaging) { 'pull request' } else { 'release' }
-            $layout = if ($manual -and $env:SPLIT_WINLIBS -eq 'true') { 'split' } else { 'combined' }
+            $layout = if (($matrix | ConvertFrom-Json).include.scenario -ccontains 'CleanInstall') { 'split' } else { 'combined' }
             "Installer packaging policy — $policy. WinLibs scenarios — $layout." >> $env:GITHUB_STEP_SUMMARY
           }
 
