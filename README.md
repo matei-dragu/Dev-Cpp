@@ -184,6 +184,10 @@ Both `winlibs-no-fonts` and `winlibs-fonts` use
 Offline builds and `-CheckOnly` need both pinned ZIPs in `build/downloads/winlibs/`
 even when the compiler stage exists.
 
+Both w64devkit kits default to solid LZMA. The experimental
+[native 7z restoration](#native-w64devkit-7z-restoration) path requires
+`-W64devkitArchive`.
+
 Compiler kits require 64-bit Windows. Setup installs w64devkit in
 `toolchains\w64devkit` or the x86 and x64 WinLibs packages in
 `toolchains\winlibs\ucrt\<host>` beside the IDE. Allow about 1.94 GB
@@ -771,8 +775,40 @@ For each kit the three-round targets are median reuse packaging below
 
 To check the comparison offline with PowerShell 7, the local YAML parser
 and the cached 7-Zip reader, run
-`.\scripts\tests\Test-W64devkitArchiveBenchmark.ps1`. It uses a tiny
-7z archive with a text prefix and never invokes NSIS or a compiler.
+`.\scripts\tests\Test-W64devkitArchiveBenchmark.ps1`. By default it uses a tiny
+7z archive with a text prefix and invokes neither NSIS nor a compiler.
+
+#### Native w64devkit 7z restoration
+
+Phase 10.9.5 adds `-W64devkitArchive` to `Build-Installer.ps1` and
+`Test-Installer.ps1` for `w64devkit-no-fonts` and `w64devkit-fonts`.
+The switch is incompatible with `-FastPackaging`. Offline packaging requires
+the pinned w64devkit archive and x64 7-Zip distribution in
+`build/downloads/w64devkit/` and `build/downloads/7zip/` respectively.
+The existing packaging benchmark stays separate from this setup path.
+
+The build matches archive members and sizes against the staged manifest
+and records their stream order in the private scanner. NSIS stores the
+upstream archive unchanged as `w64devkit.7z` and uses non-solid zlib for
+the remaining files. Setup shows the bundled 7-Zip license alongside the
+project license. The reader runs from temporary setup storage, works
+offline and leaves no installed helper. Setup never runs the upstream
+self-extractor.
+
+The [native scanner](installer/W64devkitArchive.h) verifies and locks
+the archive, `7z.exe` and `7z.dll` before requesting missing and damaged
+members. It writes only paths from the authenticated repair index, checks
+each file's length and SHA-256, and removes partial writes on error.
+NSIS keeps its existing backups, final verification and exact uninstall
+list. Repairing a single member can still require decoding its solid block.
+
+With w64devkit staged, run the offline native fixtures with PowerShell 7.
+Add `-Preprocess` when the pinned NSIS tools are available to check macro
+expansion with `/SAFEPPO`. Neither test generates an installer.
+
+```powershell
+.\scripts\tests\Test-W64devkitArchiveBenchmark.ps1 -Native -Preprocess
+```
 
 #### Compare WinLibs installer times
 

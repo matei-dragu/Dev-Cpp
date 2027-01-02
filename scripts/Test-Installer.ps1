@@ -19,6 +19,8 @@ Optional hashtable for preparation status and timings.
 .PARAMETER WinLibsArchive
 Both WinLibs kits use native ZIP restoration by default outside -FastPackaging.
 Use -WinLibsArchive:$false to test the grouped zlib fallback.
+.PARAMETER W64devkitArchive
+Opt in to offline 7z restoration for either w64devkit kit without -FastPackaging.
 .PARAMETER FastPackaging
 Store disposable test payloads without compression when they fit safely in NSIS.
 .PARAMETER PackagingMetrics
@@ -44,6 +46,7 @@ param(
     [hashtable]$PreparationMetrics = @{},
     [switch]$FastPackaging,
     [switch]$WinLibsArchive,
+    [switch]$W64devkitArchive,
     [hashtable]$PackagingMetrics,
     [Collections.Generic.List[object]]$LifecycleMetrics = [Collections.Generic.List[object]]::new(),
     [ValidateSet('Full', 'CleanInstall', 'UpgradeRepair')][string]$BundleScenario = 'Full',
@@ -79,6 +82,7 @@ $build = Join-Path $repo 'build'
 $metadata = Get-ReleaseMetadata
 $layout = Get-InstallerLayout $metadata
 $selected = Get-InstallerLayout $metadata -Variant $Variant
+if ($W64devkitArchive) { Assert-W64devkitArchiveOption $selected.Kit.Id -FastPackaging:$FastPackaging }
 $WinLibsArchive = Resolve-WinLibsArchive $selected.Kit.Id -Requested $PSBoundParameters['WinLibsArchive'] -FastPackaging:$FastPackaging
 if ($BundleOnly -and !$selected.Kit.Toolchains.Count) {
     throw '-BundleOnly requires a compiler bundle. Select one with -Variant.'
@@ -557,7 +561,8 @@ try {
     $bundled = $null
     if ($selected.Kit.Id -ne $layout.Kit.Id) {
         $setup = Invoke-InstallerCompiler $stage $selected $makeNsis -Manifest $manifest -FastPackaging:$FastPackaging `
-            -Metrics $PackagingMetrics -BenchmarkVersionReader $BenchmarkVersionReader -WinLibsArchive:$WinLibsArchive
+            -Metrics $PackagingMetrics -BenchmarkVersionReader $BenchmarkVersionReader `
+            -WinLibsArchive:$WinLibsArchive -W64devkitArchive:$W64devkitArchive
         $bundled = [pscustomobject]@{ Identity = $metadata; Setup = $setup }
     }
     if ($companion) {

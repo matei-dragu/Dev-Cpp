@@ -13,6 +13,8 @@ Use only cached compiler archives and the pinned archive reader.
 .PARAMETER WinLibsArchive
 Both WinLibs kits restore the two pinned ZIPs by default. Use -WinLibsArchive:$false
 to package grouped files with zlib instead.
+.PARAMETER W64devkitArchive
+Opt in to offline 7z restoration for either w64devkit kit. The default is solid LZMA.
 #>
 [CmdletBinding(DefaultParameterSetName='Build')]
 param(
@@ -20,6 +22,7 @@ param(
     [Parameter(ParameterSetName='Build')][string]$Variant,
     [Parameter(ParameterSetName='Build')][switch]$CheckOnly,
     [Parameter(ParameterSetName='Build')][switch]$WinLibsArchive,
+    [Parameter(ParameterSetName='Build')][switch]$W64devkitArchive,
     [switch]$Offline
 )
 
@@ -33,6 +36,7 @@ if ($List) {
 }
 if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw 'Use 64-bit PowerShell 7 on Windows.' }
 $layout = Get-InstallerLayout $metadata -Variant $Variant
+if ($W64devkitArchive) { Assert-W64devkitArchiveOption $layout.Kit.Id }
 $WinLibsArchive = Resolve-WinLibsArchive $layout.Kit.Id -Requested $PSBoundParameters['WinLibsArchive']
 $repo = Split-Path -Parent $PSScriptRoot
 $build = Join-Path $repo 'build'
@@ -50,6 +54,7 @@ $compiler = Join-Path $build "dependencies\nsis\$($nsis.version)\$($nsis.executa
 $applications = Get-ApplicationRelease $metadata
 $sources = @($layout.Script) + $layout.Includes + $layout.Files
 if ($WinLibsArchive) { $sources += 'installer/WinLibsArchive.c','installer/WinLibsArchive.h' }
+if ($W64devkitArchive) { $sources += 'installer/W64devkitArchive.h' }
 foreach ($file in $sources) {
     if (!(Get-Item -LiteralPath "$repo\$file").Length) { throw "Empty installer input $file." }
 }
@@ -58,18 +63,21 @@ $manifest = $null
 if ($layout.Kit.Toolchains.Count) {
     $manifest = Invoke-ToolchainStaging -Release $metadata -Variant $layout.Kit.Id -Offline:$Offline -CheckOnly:$CheckOnly -PassThru
 }
-if ($WinLibsArchive) {
-    foreach ($pkg in $layout.Kit.Toolchains.winlibs.packages) {
+if ($WinLibsArchive -or $W64devkitArchive) {
+    $id = if ($W64devkitArchive) { 'w64devkit' } else { 'winlibs' }
+    foreach ($pkg in $layout.Kit.Toolchains[$id].packages) {
         # An existing stage can outlive the download cache. The packaging step
-        # verifies both hashes immediately before preparing private ZIP copies.
-        $cache = "$build/downloads/winlibs"
+        # verifies each hash immediately before preparing private copies.
+        $cache = "$build/downloads/$id"
         if ($CheckOnly -or ![IO.File]::Exists((Join-Path $cache $pkg.url.Split('/')[-1]))) {
             $null = Get-ReleaseArchive $pkg $cache -Offline:($CheckOnly -or $Offline)
         }
     }
 }
+if ($CheckOnly -or $W64devkitArchive) {
+    $null = Get-ReleaseArchive $tools.sevenZip.packages.'windows-x64' "$build\downloads\7zip" -Offline:($CheckOnly -or $Offline)
+}
 if ($CheckOnly) {
-    $null = Get-ReleaseArchive $tools.sevenZip.packages.'windows-x64' "$build\downloads\7zip" -Offline
     Write-Host '[OK] All installer inputs are ready.'
     return
 }
@@ -82,7 +90,8 @@ try {
         Copy-Item -LiteralPath "$applications\$file" -Destination $stage
     }
     $metrics = @{}
-    $installer = Invoke-InstallerCompiler $stage $layout $compiler -Manifest $manifest -Metrics $metrics -WinLibsArchive:$WinLibsArchive
+    $installer = Invoke-InstallerCompiler $stage $layout $compiler -Manifest $manifest -Metrics $metrics `
+        -WinLibsArchive:$WinLibsArchive -W64devkitArchive:$W64devkitArchive
 
     # Inspect the archive without executing setup or changing the registry.
     $reader = Get-ArchiveReader $tools.sevenZip "$build\downloads" $stage -Offline:$Offline
@@ -91,6 +100,7 @@ try {
     & $reader x -tNsis -y -bso0 "-o$extracted" -- $installer
     if ($LASTEXITCODE) { throw "Cannot inspect $installer." }
     if ($WinLibsArchive) { Expand-WinLibsInstaller $extracted $metrics.Archive }
+    if ($W64devkitArchive) { Expand-W64devkitInstaller $extracted $metrics.Archive $reader }
     if (!$layout.Kit.Fonts -and (Test-Path -LiteralPath "$extracted\BundledFonts")) {
         throw 'Unexpected fonts in the font-free installer.'
     }

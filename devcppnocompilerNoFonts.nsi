@@ -16,7 +16,11 @@
 
 !include "installer\Release.nsh"
 
+!ifdef DEVCPP_W64DEVKIT_ARCHIVE
+LicenseData "installer\W64devkitLicense.txt"
+!else
 LicenseData "copying.txt"
+!endif
 InstallDir $PROGRAMFILES\Embarcadero\Dev-Cpp
 
 ####################################################################

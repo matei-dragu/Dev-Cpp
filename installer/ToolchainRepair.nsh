@@ -19,6 +19,11 @@ Function PrepareCompilerRepair
   IfErrors invalid
   File "installer\ToolchainRepair.dat"
   StrCpy $1 "$PLUGINSDIR\WinLibs\ToolchainRepair.dat"
+!else ifdef DEVCPP_W64DEVKIT_ARCHIVE
+  SetOutPath "$PLUGINSDIR\W64devkit"
+  IfErrors invalid
+  File "installer\ToolchainRepair.dat"
+  StrCpy $1 "$PLUGINSDIR\W64devkit\ToolchainRepair.dat"
 !else
   File /oname=$PLUGINSDIR\ToolchainRepair.dat "installer\ToolchainRepair.dat"
   StrCpy $1 "$PLUGINSDIR\ToolchainRepair.dat"
@@ -114,6 +119,28 @@ FunctionEnd
   DetailPrint "Restoring $RepairCount WinLibs files..."
   StrCpy $0 0
   System::Call '"$PLUGINSDIR\ToolchainScan.dll"::RestoreCompiler(p $RepairPlan, w "$PLUGINSDIR\WinLibs") i.r0'
+  StrCmp $0 1 0 compiler_failed
+!macroend
+!endif
+
+!ifdef DEVCPP_W64DEVKIT_ARCHIVE
+; Never launch the SFX. Only the pinned reader sees these private data bytes.
+!macro RestoreW64devkitArchive
+  SetOutPath "$PLUGINSDIR\W64devkit"
+  IfErrors compiler_failed
+  SetOverwrite on
+  SetCompress off
+  File "7zip\w64devkit.7z"
+  SetCompress auto
+  File "7zip\7z.exe"
+  File "7zip\7z.dll"
+  IfErrors compiler_failed
+  SetOutPath "$INSTDIR"
+  CreateDirectory "$INSTDIR\toolchains"
+  IfErrors compiler_failed
+  DetailPrint "Restoring $RepairCount w64devkit files..."
+  StrCpy $0 0
+  System::Call '"$PLUGINSDIR\ToolchainScan.dll"::RestoreCompiler(p $RepairPlan, w "$PLUGINSDIR\W64devkit") i.r0'
   StrCmp $0 1 0 compiler_failed
 !macroend
 !endif
