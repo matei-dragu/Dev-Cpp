@@ -83,6 +83,14 @@ try {
     Set-Fixture 'Source/Icons.rc' '1 ICON "test icon.ico"'
     Set-Fixture 'Source/test icon.ico' 'fixture'
     Assert-Readiness '2 VCL styles and 6 resource scripts'
+    $account = @{}
+    foreach ($key in 'BDS','BDSCOMMONDIR','APPDATA','LOCALAPPDATA','TEMP') {
+        $account[$key] = [Environment]::GetEnvironmentVariable($key)
+    }
+    & "$PSScriptRoot/Test-DelphiRunnerFixtures.ps1" -FixtureRoot $root @tools
+    foreach ($key in $account.Keys) {
+        if ($account[$key] -cne [Environment]::GetEnvironmentVariable($key)) { throw "Runner fixtures changed $key." }
+    }
     & $dependencies @tools -Project All -CheckOnly 3>$null 6>$null
     if ($LASTEXITCODE -ne 1) { throw 'The normal resource check must still require compiled resources.' }
     foreach ($option in 'CheckOnly', 'AcceptLicenses') {
