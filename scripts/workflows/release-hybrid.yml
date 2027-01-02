@@ -29,24 +29,24 @@ permissions:
   contents: read
 
 jobs:
-  package:
-    name: NSIS / no-compiler-no-fonts
+  fetch:
+    name: Verify private Delphi draft
     if: >-
       github.event_name == 'workflow_dispatch' &&
       github.repository == 'matei-dragu/Dev-Cpp-Build' &&
       github.event.repository.private == true &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
-    runs-on: windows-2022
-    timeout-minutes: 15
+    # Draft visibility requires push access. Never check out or execute source here.
+    permissions:
+      contents: write
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      artifact_id: ${{ steps.inputs_upload.outputs.artifact-id }}
     env:
       DEVCPP_BUILD_SHA: ${{ inputs.source_sha }}
       ARCHIVE_SHA256: ${{ inputs.archive_sha256 }}
-      # Match the Windows source bytes in the local Delphi receipts.
-      GIT_CONFIG_COUNT: '1'
-      GIT_CONFIG_KEY_0: core.autocrlf
-      GIT_CONFIG_VALUE_0: 'true'
     steps:
-      # Finish authenticated downloads before checking out any public scripts.
       - name: Download the two private draft assets by ID
         shell: pwsh
         env:
@@ -62,11 +62,16 @@ jobs:
           foreach ($id in $env:RELEASE_ID, $env:ZIP_ID, $env:SUM_ID) {
             if ($id -cnotmatch '\A[1-9][0-9]*\z') { throw 'Expected numeric draft and asset IDs.' }
           }
+          function Get-HttpStatus($exception) {
+            if ($exception.PSObject.Properties['Response'] -and $exception.Response) {
+              return " (HTTP $([int]$exception.Response.StatusCode))"
+            }
+          }
           $api = 'https://api.github.com/repos/matei-dragu/Dev-Cpp-Build/releases'
           $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
           try {
             $draft = Invoke-RestMethod -Uri "$api/$env:RELEASE_ID" -Headers $headers
-          } catch { throw 'Cannot read the private staging draft. Check the release ID and draft access.' }
+          } catch { throw "Cannot read the private staging draft$(Get-HttpStatus $_.Exception)." }
           $tag = "delphi-win32-$env:DEVCPP_BUILD_SHA"
           if ($draft.draft -isnot [bool] -or !$draft.draft -or [string]$draft.id -cne $env:RELEASE_ID -or
               $draft.tag_name -cne $tag -or $draft.name -cne $tag -or $draft.target_commitish -cne $env:DEFAULT_BRANCH -or
@@ -88,31 +93,99 @@ jobs:
             $path = Join-Path $folder.FullName $asset.name
             try {
               Invoke-WebRequest -Uri "$api/assets/$($asset.id)" -Headers $headers -OutFile $path
-            } catch { throw 'Cannot download the private draft asset. Check asset access.' }
+            } catch { throw "Cannot download the private draft asset$(Get-HttpStatus $_.Exception)." }
             if ((Get-Item -LiteralPath $path).Length -ne $asset.size) { throw 'Incomplete asset download.' }
-            # The importer hashes the ZIP on the same stream it extracts.
-            if ($asset.name -ceq "$tag.zip.sha256" -and
-                "sha256:$((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash)" -ne $asset.digest) {
-              throw 'Checksum file digest mismatch.'
+            if ("sha256:$((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash)" -ne $asset.digest) {
+              throw 'Private draft asset digest mismatch.'
             }
           }
 
+      - name: Share the verified ZIP and checksum with all six Windows jobs
+        id: inputs_upload
+        uses: &upload actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: delphi-input-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/delphi-input/delphi-win32-${{ inputs.source_sha }}.zip
+            ${{ runner.temp }}/delphi-input/delphi-win32-${{ inputs.source_sha }}.zip.sha256
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  package:
+    name: NSIS / ${{ matrix.variant }}
+    needs: fetch
+    if: needs.fetch.result == 'success' && needs.fetch.outputs.artifact_id != ''
+    permissions:
+      contents: read
+    runs-on: windows-2022
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {variant: no-compiler-no-fonts, toolchain: none}
+          - {variant: no-compiler-fonts, toolchain: none}
+          - {variant: w64devkit-no-fonts, toolchain: w64devkit}
+          - {variant: w64devkit-fonts, toolchain: w64devkit}
+          - {variant: winlibs-no-fonts, toolchain: winlibs}
+          - {variant: winlibs-fonts, toolchain: winlibs}
+    env:
+      DEVCPP_BUILD_SHA: ${{ inputs.source_sha }}
+      ARCHIVE_SHA256: ${{ inputs.archive_sha256 }}
+      # Match the Windows source bytes in the local Delphi receipts.
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'true'
+    steps:
+      - name: Restore the verified export from this run
+        uses: &download actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.fetch.outputs.artifact_id || 'missing' }}
+          merge-multiple: true
+          digest-mismatch: error
+          path: ${{ runner.temp }}/delphi-input
+
       - name: Check out Dev-Cpp master
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        uses: &checkout actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: matei-dragu/Dev-Cpp
           ref: refs/heads/master
           persist-credentials: false
 
-      - name: Confirm the approved source before running its scripts
+      - &confirm-source
+        name: Confirm the approved source before running its scripts
         shell: pwsh
         run: |
           $head = git rev-parse --verify HEAD
           if ($LASTEXITCODE -or $head -cne $env:DEVCPP_BUILD_SHA) { throw 'Dev-Cpp master differs from the approved commit.' }
 
+      # Only original archives are cached. The build checks their pinned hashes.
+      - name: Restore NSIS, YAML parser and 7-Zip downloads
+        id: tools
+        uses: &restore actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        timeout-minutes: 2
+        with: &tools
+          key: hybrid-v1-${{ runner.os }}-${{ runner.arch }}-tools-${{ hashFiles('installer/dependencies.yaml', 'installer/toolchains.yaml', 'scripts/DistributionYaml.psm1') }}
+          path: |
+            build/downloads/nsis
+            build/downloads/powershell-yaml
+            build/downloads/7zip
+
+      - name: Restore compiler downloads
+        id: compiler
+        if: matrix.toolchain != 'none'
+        uses: *restore
+        continue-on-error: true
+        timeout-minutes: 2
+        with: &compiler
+          key: hybrid-v1-${{ runner.os }}-${{ runner.arch }}-${{ matrix.toolchain }}-${{ hashFiles('installer/toolchains.yaml') }}
+          path: build/downloads/${{ matrix.toolchain }}
+
       - name: Install the pinned YAML parser and NSIS
         shell: pwsh
-        run: ./scripts/Install-DistributionDependencies.ps1 -UseParserArchive
+        run: &install-dependencies ./scripts/Install-DistributionDependencies.ps1 -UseParserArchive
 
       - name: Verify and import both Win32 applications
         shell: pwsh
@@ -122,20 +195,90 @@ jobs:
       - name: Build and inspect the release installer
         id: package
         shell: pwsh
+        env:
+          VARIANT: ${{ matrix.variant }}
         run: |
-          ./scripts/Build-Installer.ps1 -Variant no-compiler-no-fonts
+          ./scripts/Build-Installer.ps1 -Variant $env:VARIANT
           if ($LASTEXITCODE) { throw 'Installer build failed.' }
           . ./scripts/Import-BuildModules.ps1
-          $layout = Get-InstallerLayout (Get-ReleaseMetadata) -Variant no-compiler-no-fonts
+          $layout = Get-InstallerLayout (Get-ReleaseMetadata) -Variant $env:VARIANT
           "installer=build/installers/$($layout.FileName)" >> $env:GITHUB_OUTPUT
 
       - name: Save only the installer and checksum in this private run
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: *upload
         with:
-          name: nsis-no-compiler-no-fonts-${{ inputs.source_sha }}-${{ github.run_attempt }}
+          name: nsis-${{ needs.fetch.outputs.artifact_id }}-${{ matrix.variant }}
           path: |
             ${{ steps.package.outputs.installer }}
             ${{ steps.package.outputs.installer }}.sha256
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
+
+      # One writer per cache key, after the corresponding kit passes inspection.
+      - name: Save verified tool downloads
+        if: matrix.variant == 'no-compiler-no-fonts' && steps.tools.outputs.cache-hit != 'true'
+        uses: &save actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        timeout-minutes: 2
+        with: *tools
+
+      - name: Save verified compiler downloads
+        if: matrix.toolchain != 'none' && endsWith(matrix.variant, '-no-fonts') && steps.compiler.outputs.cache-hit != 'true'
+        uses: *save
+        continue-on-error: true
+        timeout-minutes: 2
+        with: *compiler
+
+  verify:
+    name: Verify all six NSIS installers
+    needs: [fetch, package]
+    if: needs.fetch.result == 'success' && needs.package.result == 'success'
+    permissions:
+      contents: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      DEVCPP_BUILD_SHA: ${{ inputs.source_sha }}
+    steps:
+      - name: Check out Dev-Cpp release scripts and metadata
+        uses: *checkout
+        with:
+          repository: matei-dragu/Dev-Cpp
+          ref: refs/heads/master
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/
+            /installer/release.yaml
+            /installer/toolchains.yaml
+
+      - *confirm-source
+
+      - name: Install the pinned YAML parser
+        shell: pwsh
+        run: *install-dependencies
+
+      - name: Collect separate kits for this Delphi export
+        uses: *download
+        with:
+          pattern: nsis-${{ needs.fetch.outputs.artifact_id }}-*
+          path: build/nsis-artifacts
+          merge-multiple: false
+          digest-mismatch: error
+
+      - name: Verify all checksums and generate the release manifest
+        shell: pwsh
+        env:
+          DELPHI_ARTIFACT_ID: ${{ needs.fetch.outputs.artifact_id }}
+        run: ./scripts/New-ReleaseManifest.ps1 -DelphiArtifactId $env:DELPHI_ARTIFACT_ID -SummaryPath $env:GITHUB_STEP_SUMMARY
+
+      - name: Save the verified inventory and checksums for one day
+        uses: *upload
+        with:
+          name: release-manifest-${{ needs.fetch.outputs.artifact_id }}-${{ github.run_attempt }}
+          path: |
+            build/release-report/release-manifest.json
+            build/release-report/SHA256SUMS.txt
+          if-no-files-found: error
+          retention-days: 1
