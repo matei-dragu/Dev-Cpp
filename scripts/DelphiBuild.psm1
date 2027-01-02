@@ -119,8 +119,7 @@ function Assert-DelphiOutput([string]$Directory, [string]$Name, $Metadata) {
     Write-Host "[OK] $Name.exe $($exe.VersionInfo.ProductVersion) (Win32 Release) and $Name.map"
 }
 
-function Get-ApplicationRelease($Metadata) {
-    $directory = Join-Path $repo 'build\delphi\Win32\Release'
+function Get-ApplicationRelease($Metadata, [string]$Directory = (Join-Path $repo 'build\delphi\Win32\Release')) {
     $sourceHash = Get-DelphiSourceHash $Metadata
     foreach ($name in 'devcpp', 'Packman') {
         $record = "$Directory\$name.build.json"

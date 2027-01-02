@@ -272,8 +272,9 @@ if ($case -eq 'not-ready') { exit 1 }
 exit 0
 '@ | Set-Content -LiteralPath "$root/scripts/Test-ReleaseReadiness.ps1"
     @'
-function Import-DistributionYamlParser([switch]$UseArchive) {
+function Import-DistributionYamlParser([switch]$UseArchive, [switch]$Offline) {
     if (!$UseArchive) { throw 'Expected the pinned archive.' }
+    if (!$env:GITHUB_ACTIONS -and !$Offline) { throw 'Local export must use the cached parser.' }
     $case = Get-Content -LiteralPath "$PSScriptRoot/../case.txt"
     Add-Content -LiteralPath "$PSScriptRoot/../$case.log" -Value 'parser'
     if ($case -eq 'parser') { throw 'Parser failed.' }
@@ -291,12 +292,12 @@ function Assert-ReleaseBinary($Path, $Name, $FileVersion, $ProductVersion) {
 }
 '@ | Set-Content -LiteralPath "$root/scripts/ReleaseMetadata.psm1"
     @'
-param([string]$Project)
+param([string]$Project, [string]$TransferDirectory)
 Add-Content -LiteralPath $trace -Value $Project
 if ($case -eq 'compile') { exit 1 }
 Import-Module "$PSScriptRoot/ReleaseMetadata.psm1" -Scope Local
 Import-Module "$PSScriptRoot/DelphiBuild.psm1" -Scope Local
-$output = "$PSScriptRoot/../build/delphi/Win32/Release"
+$output = if ($TransferDirectory) { $TransferDirectory } else { "$PSScriptRoot/../build/delphi/Win32/Release" }
 $null = [IO.Directory]::CreateDirectory($output)
 $source = Get-DelphiSourceHash (Get-ReleaseMetadata -Commit $env:DEVCPP_BUILD_SHA)
 foreach ($app in 'devcpp','Packman') {
@@ -324,6 +325,7 @@ foreach ($app in 'devcpp','Packman') {
 }
 if ($case -eq 'exe') { Add-Content -LiteralPath "$output/devcpp.exe" -Value 'modified' }
 if ($case -eq 'map') { Add-Content -LiteralPath "$output/Packman.map" -Value 'modified' }
+if ($case -eq 'extra') { Set-Content -LiteralPath "$output/unrelated.txt" -Value 'do not export' }
 exit 0
 '@ | Set-Content -LiteralPath "$root/scripts/Build-Delphi.ps1"
 
@@ -368,6 +370,7 @@ exit 0
     }
     Write-Host '[OK] One combined Delphi build, checkout and readiness gates, output integrity and success report.'
     Test-InstallerTransfer
+    & "$PSScriptRoot/Test-DelphiExport.ps1" -FixtureRoot $root -ApprovedCommit $context.GITHUB_SHA
 } finally {
     $global:LASTEXITCODE = $previousExit
     foreach ($key in $previous.Keys) {

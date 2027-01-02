@@ -2,6 +2,9 @@
 <#
 .SYNOPSIS
 Build Win32 Release applications with Delphi IDE AutoBuild in an isolated source copy.
+.PARAMETER TransferDirectory
+For Export-DelphiRelease.ps1, write the two executables, maps and receipts
+to a new directory. Leave the normal installer inputs untouched.
 .EXAMPLE
 .\scripts\Build-Delphi.ps1 -Project Packman
 .EXAMPLE
@@ -13,6 +16,7 @@ Build Win32 Release applications with Delphi IDE AutoBuild in an isolated source
 param(
     [ValidateSet('DevCpp', 'Packman', 'All')][string]$Project = 'All',
     [string]$BdsRoot,
+    [ValidateNotNullOrEmpty()][string]$TransferDirectory,
     [switch]$TestDiscovery
 )
 
@@ -27,6 +31,12 @@ $build = Join-Path $repo 'build'
 $release = 'build\delphi\Win32\Release'
 $output = Join-Path $repo $release
 $logs = Join-Path $build 'delphi\logs'
+if ($TransferDirectory) {
+    if ($Project -ne 'All' -or $TestDiscovery -or (Test-Path -LiteralPath $TransferDirectory)) {
+        throw 'A transfer requires both Release projects and a new output directory.'
+    }
+    $output = $TransferDirectory
+}
 if ($TestDiscovery) {
     if ($Project -eq 'Packman') { throw 'Discovery tests require DevCpp.' }
     $Project = 'DevCpp'
@@ -191,8 +201,12 @@ try {
     }
 
     # Publish only after every requested project has passed its checks.
-    $null = [IO.Directory]::CreateDirectory($output)
-    if ('devcpp' -in $names) {
+    if ($TransferDirectory) {
+        $null = New-Item -ItemType Directory -Path $output
+    } else {
+        $null = [IO.Directory]::CreateDirectory($output)
+    }
+    if (!$TransferDirectory -and 'devcpp' -in $names) {
         # Older installer builds copied these generated executables beside the IDE.
         foreach ($name in 'ConsolePauser.exe', 'devcppPortable.exe') {
             [IO.File]::Delete((Join-Path $output $name))
