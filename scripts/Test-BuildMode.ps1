@@ -293,7 +293,8 @@ $comparison = @{
 '@
 if ($profiling.on.Count -ne 1 -or !$profiling.on.Contains('workflow_dispatch') -or
     $profiling.permissions.Count -ne 1 -or $profiling.permissions.contents -cne 'read' -or
-    $profiling.jobs.Count -ne 1 -or $probe.'runs-on' -cne 'windows-2022' -or
+    $profiling.jobs.Count -ne 4 -or $probe.'runs-on' -cne 'windows-2022' -or
+    $probe.if -cne '${{ !inputs.compare_prepared_inputs }}' -or
     $probe.steps[0].uses -cne $checkout.uses -or $probe.steps[0].with.'persist-credentials' -ne $false -or
     (Compare-Object $inputs ($probe.steps[0].with.'sparse-checkout'.Trim() -split '\r?\n') -CaseSensitive) -or
     $probe.strategy.matrix.variant -cne $variantMatrix -or $probe.strategy.matrix.Count -ne 1 -or
@@ -323,6 +324,7 @@ if ($profiling.on.Count -ne 1 -or !$profiling.on.Contains('workflow_dispatch') -
     throw 'The standalone NSIS benchmark must be manual, read-only and cover both WinLibs kits.'
 }
 Write-Host '[OK] Manual WinLibs packaging benchmark isolated from normal validation.'
+& "$PSScriptRoot/tests/Test-WinLibsInputBenchmark.ps1"
 $w64 = Read-DistributionYaml -Path "$PSScriptRoot/../.github/workflows/benchmark-w64devkit.yml" -Offline
 $job = $w64.jobs.benchmark
 $rounds = $w64.on.workflow_dispatch.inputs.rounds

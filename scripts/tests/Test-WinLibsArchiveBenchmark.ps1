@@ -204,6 +204,7 @@ try {
     Expand-WinLibsArchiveProbe $extracted $probe
     Assert-PackagedToolchains $release 'winlibs-no-fonts' $extracted $work
     Assert-PackagedToolchains $release 'winlibs-fonts' $extracted $work
+    & "$PSScriptRoot/Test-WinLibsPreparedInputs.ps1" -Work $work -Release $release -Manifest $manifest -Reference $extracted
     if ($Native) {
         & "$PSScriptRoot/Test-NativeWinLibsArchive.ps1" -Work $work -Stage $stage -Probe $probe -Release $release `
             -Reference $extracted @restoreOptions

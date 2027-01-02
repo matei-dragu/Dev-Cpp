@@ -1054,12 +1054,53 @@ times for regressions. The **under 60 seconds** goal applies to each complete
 CI clean-install job. Measure it separately since these trials share checkout,
 downloads and initial staging.
 
+#### Compare complete WinLibs clean-install jobs
+
+Phase 10.10.4 adds `compare_prepared_inputs` to **Benchmark WinLibs packaging**.
+Select it alone. One round runs a smoke test. Three rounds compare full
+staging with reuse for each font variant on fresh Windows runners.
+
+```powershell
+gh workflow run benchmark-winlibs.yml --repo matei-dragu/Dev-Cpp --ref master -f rounds=1 -f compare_prepared_inputs=true
+```
+
+One preparation job verifies the pinned ZIPs, stages the compiler and builds
+the native packaging inputs once. It caches the deduplicated ZIPs, copy map,
+GCC specs, runtime files, reader, scanner, repair index, generated NSIS includes
+and original manifest. The cache key includes the run, attempt and commit.
+Each reuse job checks the ZIP against the SHA-256 from the preparation job's
+separate output before opening it. A mismatch fails the job. A miss runs
+normal staging and suppresses the performance verdict. No installers are
+uploaded. The cache uses repository cache space and is separate from the
+download caches used by PR, push and release workflows.
+
+Both paths build fresh installers with release compression and stand-ins
+for the Delphi applications. Each clean job checks installation, both compiler
+targets, the installed inventory before and after testing, downgrade rejection
+and uninstall. Two additional jobs exercise upgrade, repair and ownership
+with the prepared inputs. Including preparation, one round uses seven Windows
+jobs and three rounds use fifteen. A Linux job reads the completed job times.
+
+The report includes checkout, cache transfer, staging or input verification,
+packaging, testing and cleanup. It excludes queue time and lists shared
+preparation separately. Each kit must have a negative median paired difference
+(reuse minus staging) and a median reuse job **under 60 seconds**. Account
+for the preparation job when evaluating total workflow time. A shorter clean
+job alone does not establish a faster release.
+
+To check the workflow, report and synthetic package inputs without building
+installers, use PowerShell 7 with the project YAML parser available.
+
+```powershell
+./scripts/Test-BuildMode.ps1 -CheckWorkflow
+```
+
 #### Profile WinLibs packaging on GitHub Actions
 
 Under **Actions → Benchmark WinLibs packaging → Run workflow**, choose one
 round for a smoke test or three rounds for a comparison. Leave
-`compare_lifecycle`, `compare_archive_reuse`, `compare_native_archive` and
-`compare_parallel_restore` off for these measurements. They use
+`compare_lifecycle`, `compare_archive_reuse`, `compare_native_archive`,
+`compare_parallel_restore` and `compare_prepared_inputs` off for these measurements. They use
 uncompressed test packaging and stop if the verified inputs exceed the
 NSIS size budget. Choose one comparison at a time, or combine **both font
 variants** with **PE version resource reads** to test both readers on both kits.
@@ -1326,7 +1367,7 @@ The WinLibs, MinGW-Builds and TDM-GCC compiler jobs download the pinned
 before reading the toolchain manifest. These jobs need no registered `PSGallery`
 repository or NSIS installation.
 
-Only runs on `master` save new entries. A pull request can reuse those entries
+Only runs on `master` save new download entries. A pull request can reuse those entries
 as soon as a run on `master` has populated them. Keys include the runner OS and
 architecture. The shared key hashes [dependencies.yaml](installer/dependencies.yaml)
 and [DistributionYaml.psm1](scripts/DistributionYaml.psm1), which pin NSIS and
@@ -1335,7 +1376,9 @@ the parser. Compiler keys hash [toolchains.yaml](installer/toolchains.yaml).
 Every run checks the pinned SHA-256 values before extraction. A missing or
 corrupt archive triggers a fresh download and another checksum check. Extracted
 tools, the extracted YAML module, staged files and build outputs stay out of
-the cache. A cache hit preserves all checks selected for the run.
+the download cache. A cache hit preserves all checks selected for the run.
+The [prepared-input comparison](#compare-complete-winlibs-clean-install-jobs)
+uses its own cache exclusively for that manual run attempt.
 
 ### Testing the Windows installer
 

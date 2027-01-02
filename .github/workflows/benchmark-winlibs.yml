@@ -49,12 +49,17 @@ on:
         description: Compare sequential and parallel native ZIP restoration on both WinLibs kits (select alone)
         type: boolean
         default: false
+      compare_prepared_inputs:
+        description: Compare complete WinLibs clean jobs with full staging vs verified prepared inputs (select alone)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   benchmark:
+    if: ${{ !inputs.compare_prepared_inputs }}
     name: >-
       NSIS (${{ inputs.compare_parallel_restore && 'sequential vs parallel ZIP lifecycle, both font variants' ||
       inputs.compare_native_archive && 'release zlib vs native ZIP lifecycle, both font variants' ||
@@ -83,7 +88,8 @@ jobs:
       VARIANT: ${{ matrix.variant }}
       ROUNDS: ${{ inputs.rounds }}
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout-inputs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           sparse-checkout-cone-mode: true
@@ -117,7 +123,8 @@ jobs:
           inputs.compare_lifecycle || inputs.compare_archive_reuse || inputs.compare_native_archive))
         run: throw 'Only the fonts and PE version resource comparisons can run together.'
 
-      - name: Restore NSIS and YAML parser downloads
+      - &restore-tools
+        name: Restore NSIS and YAML parser downloads
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         timeout-minutes: 2
@@ -127,11 +134,12 @@ jobs:
             build/downloads/nsis
             build/downloads/powershell-yaml
 
-      - name: Restore WinLibs downloads
+      - &restore-winlibs
+        name: Restore WinLibs downloads
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
         timeout-minutes: 2
-        with:
+        with: &winlibs-downloads
           key: downloads-v1-${{ runner.os }}-${{ runner.arch }}-winlibs-${{ hashFiles('installer/toolchains.yaml') }}
           path: |
             build/downloads/7zip
@@ -184,3 +192,115 @@ jobs:
             CompareVersionResource = $env:COMPARE_VERSION_RESOURCE -eq 'true'
           }
           ./scripts/Benchmark-InstallerCompression.ps1 -WinLibsPackaging -Variant $variants -Iterations $env:ROUNDS @comparison
+
+  prepare:
+    if: inputs.compare_prepared_inputs
+    name: Prepare verified WinLibs inputs
+    runs-on: windows-2022
+    timeout-minutes: 15
+    env:
+      DEVCPP_BUILD_SHA: ${{ github.sha }}
+      ROUNDS: ${{ inputs.rounds }}
+    outputs:
+      sha256: ${{ steps.prepare.outputs.sha256 }}
+      matrix: ${{ steps.prepare.outputs.matrix }}
+    steps:
+      - name: Reject conflicting comparisons
+        if: >-
+          inputs.compare_fonts || inputs.compare_uninstall || inputs.compare_buffers ||
+          inputs.compare_version_readers || inputs.repeat_version_reads || inputs.compare_version_resource ||
+          inputs.compare_lifecycle || inputs.compare_archive_reuse || inputs.compare_native_archive || inputs.compare_parallel_restore
+        run: throw 'Select prepared inputs alone.'
+      - *checkout-inputs
+      - *restore-tools
+      - *restore-winlibs
+      - name: Prepare verified compiler inputs
+        id: prepare
+        run: |
+          ./scripts/Install-DistributionDependencies.ps1 -UseParserArchive
+          Import-Module ./scripts/WinLibsInputBenchmark.psm1
+          New-WinLibsInputBenchmark -Rounds $env:ROUNDS
+      - name: Save inputs for this attempt only
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: &prepared-cache
+          key: winlibs-inputs-v1-${{ github.run_id }}-${{ github.run_attempt }}-${{ github.sha }}
+          path: build/winlibs-inputs.zip
+
+  trials:
+    needs: prepare
+    if: inputs.compare_prepared_inputs
+    name: ${{ matrix.variant }} / ${{ matrix.scenario }} / ${{ matrix.mode }} / ${{ matrix.round }}
+    runs-on: windows-2022
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix: ${{ fromJSON(needs.prepare.outputs.matrix) }}
+    env:
+      DEVCPP_BUILD_SHA: ${{ github.sha }}
+      VARIANT: ${{ matrix.variant }}
+      SCENARIO: ${{ matrix.scenario }}
+    steps:
+      - *checkout-inputs
+      - *restore-tools
+      - name: Restore prepared WinLibs inputs
+        if: matrix.mode == 'reuse'
+        id: prepared
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: *prepared-cache
+      - name: Restore original WinLibs downloads
+        if: steps.prepared.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        continue-on-error: true
+        timeout-minutes: 2
+        with: *winlibs-downloads
+      - name: Install distribution dependencies
+        run: ./scripts/Install-DistributionDependencies.ps1 -UseParserArchive
+      - name: Test verified WinLibs inputs
+        if: steps.prepared.outputs.cache-hit == 'true'
+        env:
+          CACHE_HIT: 'true'
+          INPUT_SHA256: ${{ needs.prepare.outputs.sha256 }}
+        run: &test-winlibs-inputs |
+          $options = @{}
+          if ($env:CACHE_HIT -eq 'true') {
+            if (!$env:INPUT_SHA256) { throw 'Missing independent prepared input pin.' }
+            $options.BenchmarkInputsSha256 = $env:INPUT_SHA256
+          }
+          elseif ($env:TRIAL_MODE -eq 'reuse') { Write-Warning 'Cache miss. Exclude this comparison from scoring.' }
+          $packaging = @{}
+          $lifecycle = [Collections.Generic.List[object]]::new()
+          ./scripts/Test-Installer.ps1 -Variant $env:VARIANT -PrepareBundle -RunInstaller -BundleOnly `
+            -BundleScenario $env:SCENARIO -PackagingMetrics $packaging -LifecycleMetrics $lifecycle @options
+          if ($packaging.Mode -cne 'winlibs-zip-parallel') { throw 'Wrong WinLibs packaging mode.' }
+          $packaging.Timings | ConvertTo-Json -Depth 3 -Compress | Write-Host
+          $lifecycle | Format-Table -AutoSize
+      - name: Test fully staged WinLibs inputs
+        if: steps.prepared.outputs.cache-hit != 'true'
+        env:
+          TRIAL_MODE: ${{ matrix.mode }}
+        run: *test-winlibs-inputs
+
+  compare:
+    name: Compare WinLibs job timings
+    needs: [prepare, trials]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - *checkout-inputs
+      - name: Compare completed jobs from this attempt
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROUNDS: ${{ inputs.rounds }}
+        run: |
+          Import-Module ./scripts/WinLibsInputBenchmark.psm1
+          $path = "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/attempts/$env:GITHUB_RUN_ATTEMPT/jobs?per_page=100"
+          $response = gh api $path
+          if ($LASTEXITCODE) { throw 'Unable to read current workflow jobs.' }
+          $summary = Format-WinLibsInputReport -Jobs ($response | ConvertFrom-Json).jobs -Rounds $env:ROUNDS
+          $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          $summary | Write-Host

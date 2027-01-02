@@ -42,6 +42,9 @@ WinLibs runners on Full PRs, pushes and opt-in manual runs with -RunInstaller an
 .PARAMETER BenchmarkVersionReader
 Manual WinLibs lifecycle comparison only. Profile the selected bundle's version
 check with release compression. The compiler-free companion keeps its usual reader.
+.PARAMETER BenchmarkInputsSha256
+Manual WinLibs input comparison only. Authenticate the preparation job's cache
+before using its compiler inputs on a fresh Windows runner.
 #>
 [CmdletBinding()]
 param(
@@ -59,11 +62,17 @@ param(
     [hashtable]$PackagingMetrics,
     [Collections.Generic.List[object]]$LifecycleMetrics = [Collections.Generic.List[object]]::new(),
     [ValidateSet('Full', 'CleanInstall', 'UpgradeRepair')][string]$BundleScenario = 'Full',
-    [ValidateSet('Default','PowerShell','Resource')][string]$BenchmarkVersionReader = 'Default'
+    [ValidateSet('Default','PowerShell','Resource')][string]$BenchmarkVersionReader = 'Default',
+    [ValidatePattern('\A[0-9a-f]{64}\z')][string]$BenchmarkInputsSha256
 )
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
+if ($BenchmarkInputsSha256 -and (!$RunInstaller -or !$BundleOnly -or !$PrepareBundle -or
+    $FastPackaging -or $BenchmarkVersionReader -ne 'Default' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
+    $Variant -cnotin 'winlibs-no-fonts','winlibs-fonts' -or $BundleScenario -ceq 'Full')) {
+    throw 'Prepared inputs require a manual split WinLibs installer benchmark.'
+}
 if ($CheckRepairRollback -and (!$RunInstaller -or !$BundleOnly -or $FastPackaging -or
     $BundleScenario -cne 'Full' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
     $Variant -cnotin 'w64devkit-no-fonts','w64devkit-fonts')) {
@@ -557,7 +566,12 @@ function Test-InstallerLifecycle {
 }
 
 $manifest = $null
-if ($selected.Kit.Toolchains.Count) {
+$prepared = @{}
+if ($BenchmarkInputsSha256) {
+    if (!$WinLibsParallelRestore) { throw 'Prepared inputs require parallel WinLibs ZIPs.' }
+    $PackagingMetrics ??= @{}
+    $prepared.BenchmarkInputsSha256 = $BenchmarkInputsSha256
+} elseif ($selected.Kit.Toolchains.Count) {
     if ($PrepareBundle) {
         $PreparationMetrics.status = 'failure'
         $manifest = & "$PSScriptRoot/Prepare-InstallerTests.ps1" -Variant $selected.Kit.Id -Offline:$Offline -Metrics $PreparationMetrics -PassThru
@@ -600,7 +614,8 @@ try {
     if ($selected.Kit.Id -ne $layout.Kit.Id) {
         $setup = Invoke-InstallerCompiler $stage $selected $makeNsis -Manifest $manifest -FastPackaging:$FastPackaging `
             -Metrics $PackagingMetrics -BenchmarkVersionReader $BenchmarkVersionReader `
-            -WinLibsArchive:$WinLibsArchive -WinLibsParallelRestore:$WinLibsParallelRestore -W64devkitArchive:$W64devkitArchive
+            -WinLibsArchive:$WinLibsArchive -WinLibsParallelRestore:$WinLibsParallelRestore -W64devkitArchive:$W64devkitArchive @prepared
+        if ($BenchmarkInputsSha256) { $manifest = $PackagingMetrics.Archive.Manifest }
         $bundled = [pscustomobject]@{ Identity = $metadata; Setup = $setup }
     }
     if ($companion) {
