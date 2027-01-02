@@ -124,11 +124,12 @@ if ($benchmark.type -cne 'boolean' -or $benchmark.default -isnot [bool] -or $ben
     $selector.env.SPLIT_WINLIBS -cne '${{ inputs.split_winlibs }}' -or
     !$selector.run.Contains('./scripts/Get-InstallerMatrix.ps1 -Mode $mode -SplitWinLibs:($env:SPLIT_WINLIBS -eq ''true'')') -or
     !$selector.run.Contains('"installer_matrix=$matrix" >> $env:GITHUB_OUTPUT') -or
+    !$selector.run.Contains('($matrix | ConvertFrom-Json).include.scenario -ccontains ''CleanInstall''') -or
     $jobs.validation.outputs.installer_matrix -cne '${{ steps.select.outputs.installer_matrix }}' -or
     $installers.strategy.matrix -cne '${{ fromJSON(needs.validation.outputs.installer_matrix) }}' -or
     $installers.env.VARIANT -cne '${{ matrix.variant }}' -or $installers.env.BUNDLE_SCENARIO -cne '${{ matrix.scenario }}' -or
     $core.env.BUNDLE_SCENARIO -cne 'Full' -or !$bundled.run.Contains('-BundleScenario $env:BUNDLE_SCENARIO')) {
-    throw 'The manual WinLibs benchmark must be opt-in and pass each selected scenario to its own installer runner.'
+    throw 'Report the selected WinLibs layout, keep manual splitting opt-in and pass each scenario to its own runner.'
 }
 
 # Compiler-only runners start without an installed parser or a guaranteed PSGallery registration.
@@ -237,19 +238,24 @@ function Assert-InstallerMatrix {
         }
         "$($entry.variant)/$($entry.scenario)"
     }
-    if ($matrix.Count -ne 1 -or (Compare-Object $Expected $actual -CaseSensitive)) {
+    if ($matrix.Count -ne 1 -or $actual.Count -ne $Expected.Count -or (Compare-Object $Expected $actual -CaseSensitive)) {
         throw "Unexpected installer scenarios for $EventName $Mode (split=$SplitWinLibs): $actual"
     }
 }
+Assert-InstallerMatrix pull_request full -Expected $split
+Assert-InstallerMatrix pull_request full -SplitWinLibs -Expected $split
+Assert-InstallerMatrix push full
+Assert-InstallerMatrix push full -SplitWinLibs
 Assert-InstallerMatrix workflow_dispatch full
 Assert-InstallerMatrix workflow_dispatch full -SplitWinLibs -Expected $split
-foreach ($eventName in 'push', 'pull_request') {
-    Assert-InstallerMatrix $eventName full
-    Assert-InstallerMatrix $eventName full -SplitWinLibs
+foreach ($eventName in 'push', 'pull_request', 'workflow_dispatch') {
+    foreach ($mode in 'quick', 'fast') {
+        Assert-InstallerMatrix $eventName $mode
+        Assert-InstallerMatrix $eventName $mode -SplitWinLibs
+    }
 }
-foreach ($mode in 'quick', 'fast') { Assert-InstallerMatrix workflow_dispatch $mode -SplitWinLibs }
 Write-Host "[OK] Four protected checks, $($available.Count) NSIS kits and one shared installer suite in Full validation."
-Write-Host "[OK] $($standard.Count) bundle jobs by default and $($split.Count) for the manual Full WinLibs benchmark."
+Write-Host "[OK] $($split.Count) bundle jobs on Full PRs and opt-in manual runs, $($standard.Count) on pushes and default manual runs."
 
 $profiling = Read-DistributionYaml -Path "$PSScriptRoot/../.github/workflows/benchmark-winlibs.yml" -Offline
 $probe = $profiling.jobs.benchmark

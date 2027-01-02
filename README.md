@@ -698,10 +698,13 @@ The [selection rules](scripts/Get-BuildMode.ps1) use the most comprehensive
 mode required by any changed path, including both sides of a rename. Pushes
 to `master` and PRs with an empty or unavailable diff always use Full.
 
-By default, Full validation runs up to eight Windows jobs in parallel. The core job tests
-both compiler-free kits and runs the shared header, branding and upgrade checks
-once. Three jobs test the additional compiler distributions. Four separate
-runners test the w64devkit and WinLibs installers, each with and without fonts.
+Full validation runs up to ten Windows jobs in parallel on pull requests
+and eight on pushes to `master`. The core job tests both compiler-free kits
+and runs the shared header, branding and upgrade checks once. Three jobs
+test the additional compiler distributions. Each w64devkit kit gets one
+installer job. On Full PRs, each WinLibs kit gets two parallel jobs for
+clean installation and upgrade/repair. Pushes and default manual runs
+combine both scenarios in one job per kit.
 
 Each bundled installer runner checks out the repository's top-level files
 and the directories containing scripts, installer metadata, fonts and assets.
@@ -719,7 +722,8 @@ settings and shortcuts.
 In Full validation, pull requests use `-FastPackaging` for disposable installers.
 Pushes to `master` use release compression, the default for manual Full runs.
 Select **Use pull request packaging** (`fast_packaging`) on a manual Full run
-to match PR builds across all six kits. Both policies run the same checks.
+to match PR packaging across all six kits. Also enable `split_winlibs`
+to reproduce the Full PR job layout. Both policies run the same checks.
 Each installer job reports the selected kit's compression mode, size in bytes
 and NSIS compile time separately from the total test duration.
 
@@ -852,8 +856,10 @@ Quick and Fast skip installer tests and ignore both options.
 For each WinLibs kit, `CleanInstall` tests the installed compiler, downgrade
 rejection and removal.
 `UpgradeRepair` starts from the compiler-free kit and tests upgrade, repair,
-file ownership and removal. Splitting adds two Windows jobs that repeat
-preparation and packaging. PRs and pushes keep both scenarios together per kit.
+file ownership and removal. Full PRs use this split to shorten the wait
+for the required checks. It adds two Windows jobs that repeat preparation
+and packaging, increasing total runner time. Pushes keep both scenarios
+together per kit.
 
 Collect three pairs of runs with matching cache hits and NSIS modes. For each
 run, record elapsed workflow time, the duration of the slowest WinLibs installer
@@ -1307,9 +1313,10 @@ runner builds both installers in parallel. It checks both files and their
 embedded versions before starting any installation. The packaging metrics
 report NSIS time and output size for the selected kit only.
 
-Each matrix job tests upgrading to a bundle, rejecting a compiler-free
+For each kit, the matrix tests upgrading to a bundle, rejecting a compiler-free
 downgrade, running the installed compiler, repairing and removing the bundle,
-and preserving user files. Omit `-BundleOnly` to include shared checks in a
+and preserving user files. Full PRs distribute these checks across two
+runners per WinLibs kit. Omit `-BundleOnly` to include shared checks in a
 standalone run.
 
 By default, [Test-Installer.ps1](scripts/Test-Installer.ps1) compiles
