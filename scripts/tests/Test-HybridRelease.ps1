@@ -51,10 +51,10 @@ if ($LASTEXITCODE) { throw 'Installer build failed.' }
 $layout = Get-InstallerLayout (Get-ReleaseMetadata) -Variant no-compiler-no-fonts
 "installer=build/installers/$($layout.FileName)" >> $env:GITHUB_OUTPUT
 '@
-if ($package.id -cne 'package' -or ($package.run.Trim() -replace '`r') -cne ($packageCommand -replace '`r') -or
+if ($package.id -cne 'package' -or ($package.run.Trim() -replace '\r') -cne ($packageCommand -replace '\r') -or
     $upload.uses -cne 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9' -or
     $upload.with.Count -ne 5 -or $upload.with.'retention-days' -ne 1 -or $upload.with.'if-no-files-found' -cne 'error' -or
-    $upload.with.'compression-level' -ne 0 -or ($upload.with.path.Trim() -replace '`r') -cne "$paths`n$paths.sha256") {
+    $upload.with.'compression-level' -ne 0 -or ($upload.with.path.Trim() -replace '\r') -cne "$paths`n$paths.sha256") {
     throw 'Expected the compiler-free release build and only its installer and checksum for one day.'
 }
 
