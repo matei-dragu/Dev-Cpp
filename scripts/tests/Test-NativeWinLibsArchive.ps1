@@ -228,6 +228,7 @@ function Assert-Install([string]$Expected, [int]$Existing = 1) {
 $planOptions = @{}
 if ($PSBoundParameters.ContainsKey('ParallelRestore')) { $planOptions.WinLibsParallelRestore = $ParallelRestore }
 $expectedMode = if ($ParallelRestore) { 'winlibs-zip-parallel' } else { 'winlibs-zip' }
+$plans = [ordered]@{}
 foreach ($variant in 'winlibs-no-fonts','winlibs-fonts') {
     $layout = Get-InstallerLayout $Release $variant
     $output = Join-Path $Work $variant
@@ -248,6 +249,10 @@ foreach ($variant in 'winlibs-no-fonts','winlibs-fonts') {
     if ($plan.Mode -cne $expectedMode -or '/DDEVCPP_WINLIBS_ARCHIVE' -cnotin $plan.Arguments -or
         '/DDEVCPP_LARGE_PAYLOAD' -cnotin $plan.Arguments -or
         ('/DDEVCPP_FONTS' -cin $plan.Arguments) -ne $layout.Kit.Fonts) { throw "Wrong flags for $variant." }
+    $plans[$variant] = $plan
+}
+
+function Test-NativeInputs($variant, $output, $plan) {
     # Both readers produce the same files. Check the built DLL independently of its mode label.
     $imports = Invoke-FixtureTool "$bin/objdump.exe" @('-p', "$output/WinLibs/WinLibsArchive.dll")
     if ($imports.Contains('CreateThreadpoolWork') -ne $ParallelRestore -or
@@ -333,4 +338,31 @@ foreach ($variant in 'winlibs-no-fonts','winlibs-fonts') {
     }
     [IO.File]::Delete($settings)
     Write-Host "[OK] $variant ($expectedMode) clean install, compiler-free upgrade, missing bundle, intact scan, tamper rejection, rollback and selective repair."
+}
+
+foreach ($variant in $plans.Keys) {
+    Test-NativeInputs $variant (Join-Path $Work $variant) $plans[$variant]
+}
+if ($ParallelRestore) {
+    # The scanner pins its own build's DLLs. Authenticate both restored kits
+    # against the one producer's hashes, then check each installed inventory.
+    Import-Module "$PSScriptRoot/../WinLibsPreparedInputs.psm1" -Scope Local
+    $commit = 'a' * 40
+    $producer = $plans['winlibs-no-fonts']
+    $pin = Write-WinLibsPreparedInputs "$Work/winlibs-no-fonts" $producer "$Work/staging/winlibs-no-fonts/manifest.json" `
+        "$Work/winlibs-inputs.zip" $commit
+    foreach ($variant in $plans.Keys) {
+        $layout = Get-InstallerLayout $Release $variant
+        $output = Join-Path $Work $variant
+        $restored = "$output/prepared"
+        $null = [IO.Directory]::CreateDirectory("$restored/installer")
+        [IO.File]::Copy("$Work/winlibs-inputs.zip","$output/winlibs-inputs.zip")
+        $null = Restore-WinLibsPreparedInputs $output $restored $layout $pin $commit
+        foreach ($file in 'ToolchainRepair.dat','WinLibsUninstall.nsh','ToolchainFiles.nsh','WinLibsFiles.nsh') {
+            if ((Get-FileHash -LiteralPath "$output/installer/$file").Hash -cne
+                (Get-FileHash -LiteralPath "$restored/installer/$file").Hash) { throw "Changed $variant input $file." }
+        }
+        Write-Host "Testing prepared inputs for $variant."
+        Test-NativeInputs $variant $restored $producer
+    }
 }

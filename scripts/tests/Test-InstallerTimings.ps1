@@ -12,8 +12,8 @@ $buildModule = Import-Module "$PSScriptRoot/../WindowsBuild.psm1" -Scope Local -
     }
     $requested = @{}
     function Get-InstallerCompilerPlan($Stage, $Layout, $Manifest, [switch]$FastPackaging,
-        [switch]$WinLibsArchive, [switch]$W64devkitArchive, [switch]$WinLibsParallelRestore) {
-        foreach ($option in 'WinLibsArchive','W64devkitArchive','WinLibsParallelRestore') {
+        [switch]$WinLibsArchive, [switch]$W64devkitArchive, [switch]$WinLibsParallelRestore, [string]$BenchmarkInputsSha256) {
+        foreach ($option in 'WinLibsArchive','W64devkitArchive','WinLibsParallelRestore','BenchmarkInputsSha256') {
             if ($PSBoundParameters.ContainsKey($option) -ne $requested.ContainsKey($option) -or
                 $PSBoundParameters[$option] -ne $requested[$option]) {
                 throw "Compiler invocation changed the requested $option setting."
@@ -70,7 +70,8 @@ $buildModule = Import-Module "$PSScriptRoot/../WindowsBuild.psm1" -Scope Local -
     foreach ($requested in @(@{ W64devkitArchive = $false }, @{ W64devkitArchive = $true },
                              @{ WinLibsArchive = $false }, @{ WinLibsArchive = $true },
                              @{ WinLibsArchive = $true; WinLibsParallelRestore = $true },
-                             @{ WinLibsArchive = $true; WinLibsParallelRestore = $false })) {
+                             @{ WinLibsArchive = $true; WinLibsParallelRestore = $false },
+                             @{ BenchmarkInputsSha256 = ('a' * 64) })) {
         $null = Invoke-InstallerCompiler $fixture.DirectoryName $layout Invoke-TestCompiler @requested 6>$null
     }
     $requested = @{}

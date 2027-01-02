@@ -463,10 +463,14 @@ function New-WinLibsInstallerInputs([string]$Stage, $Kit, $Manifest, [string]$Pa
 }
 
 function Get-InstallerCompilerPlan([string]$Stage, $Layout, $Manifest, [switch]$FastPackaging,
-    [switch]$WinLibsArchive, [switch]$W64devkitArchive, [switch]$WinLibsParallelRestore) {
+    [switch]$WinLibsArchive, [switch]$W64devkitArchive, [switch]$WinLibsParallelRestore,
+    [string]$BenchmarkInputsSha256) {
     $W64devkitArchive = Resolve-W64devkitArchive $Layout.Kit.Id -Requested $PSBoundParameters['W64devkitArchive'] -FastPackaging:$FastPackaging
     $WinLibsArchive = Resolve-WinLibsArchive $Layout.Kit.Id -Requested $PSBoundParameters['WinLibsArchive'] -FastPackaging:$FastPackaging
     $WinLibsParallelRestore = Resolve-WinLibsParallelRestore $WinLibsArchive -Requested $PSBoundParameters['WinLibsParallelRestore']
+    if ($BenchmarkInputsSha256 -and (!$WinLibsParallelRestore -or $Manifest)) {
+        throw 'Prepared inputs require parallel WinLibs ZIPs without a separate stage.'
+    }
     $archive = $null
     $options = @('/V2', "/DDEVCPP_VARIANT=$($Layout.Kit.Tag)")
     if ($Layout.Kit.Fonts) { $options += '/DDEVCPP_FONTS' }
@@ -474,17 +478,22 @@ function Get-InstallerCompilerPlan([string]$Stage, $Layout, $Manifest, [switch]$
     if ($Layout.Kit.Toolchains.Count) {
         $payload = Join-Path $repo "build/staging/$($Layout.Kit.StageId)/payload"
         $modes = @{ WinLibsArchive = $WinLibsArchive; W64devkitArchive = $W64devkitArchive }
-        Write-ToolchainInclude $Stage $Layout.Kit $Manifest $payload @modes
-        if ($WinLibsArchive) {
-            $archive = New-WinLibsInstallerInputs $Stage $Layout.Kit $Manifest $payload "$repo/build/downloads/winlibs" `
-                -WinLibsParallelRestore:$WinLibsParallelRestore
-            $options += '/DDEVCPP_WINLIBS_ARCHIVE'
-        } elseif ($W64devkitArchive) {
-            [IO.File]::Copy("$repo/installer/W64devkitArchive.h", "$Stage/installer/W64devkitArchive.h")
-            $archive = New-W64devkitInstallerInputs $Stage $Layout.Kit $Manifest "$repo/build/downloads"
-            $options += '/DDEVCPP_W64DEVKIT_ARCHIVE'
+        if ($BenchmarkInputsSha256) {
+            Import-Module "$PSScriptRoot/WinLibsPreparedInputs.psm1" -Scope Local
+            $archive = Restore-WinLibsPreparedInputs "$repo/build" $Stage $Layout $BenchmarkInputsSha256 $env:DEVCPP_BUILD_SHA
+        } else {
+            Write-ToolchainInclude $Stage $Layout.Kit $Manifest $payload @modes
+            if ($WinLibsArchive) {
+                $archive = New-WinLibsInstallerInputs $Stage $Layout.Kit $Manifest $payload "$repo/build/downloads/winlibs" `
+                    -WinLibsParallelRestore:$WinLibsParallelRestore
+            } elseif ($W64devkitArchive) {
+                [IO.File]::Copy("$repo/installer/W64devkitArchive.h", "$Stage/installer/W64devkitArchive.h")
+                $archive = New-W64devkitInstallerInputs $Stage $Layout.Kit $Manifest "$repo/build/downloads"
+                $options += '/DDEVCPP_W64DEVKIT_ARCHIVE'
+            }
+            Build-ToolchainScanner $Stage $Manifest @modes
         }
-        Build-ToolchainScanner $Stage $Manifest @modes
+        if ($WinLibsArchive) { $options += '/DDEVCPP_WINLIBS_ARCHIVE' }
         $options += "/DDEVCPP_PAYLOAD=$payload"
         $toolchainBytes = (Get-Item -LiteralPath "$Stage\installer\ToolchainRepair.dat").Length
         $toolchainBytes += (Get-Item -LiteralPath "$Stage\installer\ToolchainScan.dll").Length
@@ -539,11 +548,12 @@ function Measure-InstallerPackagingStep([hashtable]$Metrics, [string]$Operation,
 function Invoke-InstallerCompiler([string]$Stage, $Layout, [string]$Compiler, $Manifest,
     [switch]$FastPackaging, [hashtable]$Metrics, [switch]$WinLibsArchive,
     [switch]$W64devkitArchive, [switch]$WinLibsParallelRestore,
+    [string]$BenchmarkInputsSha256,
     [ValidateSet('Default','PowerShell','Resource')][string]$BenchmarkVersionReader = 'Default') {
     $Metrics ??= @{}
     # Preserve explicit opt-outs from archive packaging or parallel restoration.
     $archiveOption = @{}
-    foreach ($option in 'WinLibsArchive','W64devkitArchive','WinLibsParallelRestore') {
+    foreach ($option in 'WinLibsArchive','W64devkitArchive','WinLibsParallelRestore','BenchmarkInputsSha256') {
         if ($PSBoundParameters.ContainsKey($option)) { $archiveOption[$option] = $PSBoundParameters[$option] }
     }
     $plan = Measure-InstallerPackagingStep $Metrics 'Prepare NSIS inputs' {
