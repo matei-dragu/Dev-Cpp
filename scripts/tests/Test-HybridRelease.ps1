@@ -15,7 +15,7 @@ $job = $workflow.jobs.package
 $verify = $workflow.jobs.verify
 $gate = "github.event_name == 'workflow_dispatch' && github.repository == 'matei-dragu/Dev-Cpp-Build' && " +
     "github.event.repository.private == true && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)"
-if ($workflow.on.Count -ne 1 -or $inputs.Count -ne 6 -or $workflow.jobs.Count -ne 6 -or $workflow['env'] -or
+if ($workflow.on.Count -ne 1 -or $inputs.Count -ne 6 -or $workflow.jobs.Count -ne 8 -or $workflow['env'] -or
     $workflow.permissions.Count -ne 1 -or $workflow.permissions.contents -cne 'read' -or
     $draftJob.if -cne $gate -or $draftJob.'runs-on' -cne 'ubuntu-24.04' -or $draftJob.steps.Count -ne 2 -or
     $draftJob.env.Count -ne 2 -or $draftJob.outputs.Count -ne 1 -or $job.env.Count -ne 5 -or $verify.env.Count -ne 1 -or
@@ -335,9 +335,10 @@ try {
         # Run the exact packaging command with a stand-in. No NSIS invocation.
         '# Modules already loaded by the test harness.' | Set-Content -LiteralPath "$source/scripts/Import-BuildModules.ps1"
         @'
-param([string]$Variant, [switch]$BenchmarkParallelInspection, [string]$BenchmarkInputsSha256)
+param([string]$Variant, [switch]$BenchmarkParallelInspection, [string]$BenchmarkInputsSha256, [switch]$BenchmarkStream)
 if ($Variant -cne $row.variant -or $env:GH_TOKEN) { throw 'Unexpected variant or credentials.' }
 if ($BenchmarkParallelInspection.IsPresent -ne ($env:MODE -cin 'parallel','prepared') -or
+    $BenchmarkStream.IsPresent -ne ($env:MODE -cin 'stream','combined') -or
     ($env:MODE -ceq 'prepared' -and $BenchmarkInputsSha256 -cne ('d' * 64)) -or
     ($env:MODE -cne 'prepared' -and $PSBoundParameters.ContainsKey('BenchmarkInputsSha256'))) {
     throw 'Wrong inspection mode or prepared input pin.'
@@ -382,16 +383,17 @@ exit 0
             throw 'The hybrid report must identify all six kits, the public commit and the shared export.'
         }
         Write-Host '[OK] Six fixture packages and checksums collected from one export and verified together.'
-        $trials = $workflow.jobs.trials
-        $trialStep = [scriptblock]::Create($trials.steps[9].run)
-        foreach ($row in $matrix | Where-Object toolchain -CEQ 'winlibs') {
-            $env:VARIANT = $row.variant
-            foreach ($mode in $trials.strategy.matrix.mode) {
-                $env:MODE = $mode
-                $env:GITHUB_OUTPUT = "$FixtureRoot/$env:VARIANT-$mode.txt"
-                & $trialStep
-                $expected = [IO.File]::ReadAllText("$FixtureRoot/$env:VARIANT.txt")
-                if ([IO.File]::ReadAllText($env:GITHUB_OUTPUT) -cne $expected) { throw 'Wrong benchmark installer path.' }
+        foreach ($trials in $workflow.jobs.stream_trials,$workflow.jobs.trials) {
+            $trialStep = [scriptblock]::Create($trials.steps[-2].run)
+            foreach ($row in $matrix | Where-Object toolchain -CEQ 'winlibs') {
+                $env:VARIANT = $row.variant
+                foreach ($mode in $trials.strategy.matrix.mode) {
+                    $env:MODE = $mode
+                    $env:GITHUB_OUTPUT = "$FixtureRoot/$env:VARIANT-$($trials.steps.Count)-$mode.txt"
+                    & $trialStep
+                    $expected = [IO.File]::ReadAllText("$FixtureRoot/$env:VARIANT.txt")
+                    if ([IO.File]::ReadAllText($env:GITHUB_OUTPUT) -cne $expected) { throw 'Wrong benchmark installer path.' }
+                }
             }
         }
         $env:MODE = 'prepared'
@@ -399,7 +401,7 @@ exit 0
         $message = ''
         try { & $trialStep } catch { $message = $_.Exception.Message }
         if ($message -cne 'Missing independent input digest.') { throw 'Prepared trial silently used ordinary staging.' }
-        Write-Host '[OK] All eight WinLibs trial commands selected the correct installer, inspection mode and pin.'
+        Write-Host '[OK] All fourteen WinLibs trial commands selected the correct installer, staging, inspection and pin.'
     } finally { Pop-Location }
     Write-Host '[OK] Exact public checkout, independent ZIP pin, clean atomic import, receipts and collision protection.'
 } finally {

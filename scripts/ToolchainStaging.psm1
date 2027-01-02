@@ -18,14 +18,19 @@ function Assert-PlainPath([string]$Path) {
 # WinLibs 16.2.0-r3 wraps default-manifest.o%s in %:if-exists, which splits
 # the resolved path at spaces. Use GCC's ordinary object lookup for executables.
 # Keep the reviewed *endfile rule portable without running gcc during staging.
-function Set-WinLibsSpecs($Spec, $Package, [string]$Directory, [switch]$CheckOnly) {
+function Set-WinLibsSpecs($Spec, $Package, [string]$Directory, [switch]$CheckOnly, $ArchiveSizes) {
     if ($Spec.compiler -cne 'gcc' -or $Spec.version -cne '16.2.0-r3' -or $Spec.compilerVersion -cne '16.2.0' -or
         $Package.targets.Count -ne 1 -or $Package.targets[0] -cnotin 'x86','x64') {
         throw 'Review the WinLibs GCC *endfile rule before staging this compiler or target.'
     }
     $triple = if ($Package.targets[0] -eq 'x86') { 'i686-w64-mingw32' } else { 'x86_64-w64-mingw32' }
-    $object = [IO.FileInfo]::new((Join-Path $Directory "$triple/lib/default-manifest.o"))
-    if (!$object.Exists -or !$object.Length) { throw "Missing or empty WinLibs object $($object.FullName)." }
+    $relative = "$triple/lib/default-manifest.o"
+    if ($null -ne $ArchiveSizes) {
+        if (!$ArchiveSizes["$($Package.installDirectory)/$relative"]) { throw "Missing or empty WinLibs object $relative." }
+    } else {
+        $object = [IO.FileInfo]::new((Join-Path $Directory $relative))
+        if (!$object.Exists -or !$object.Length) { throw "Missing or empty WinLibs object $($object.FullName)." }
+    }
 
     $file = Join-Path $Directory "lib/gcc/$triple/$($Spec.compilerVersion)/specs"
     $template = [IO.File]::ReadAllText("$PSScriptRoot/../installer/winlibs-$($Spec.version).specs")
@@ -37,6 +42,9 @@ function Set-WinLibsSpecs($Spec, $Package, [string]$Directory, [switch]$CheckOnl
         }
     } else {
         # Never overwrite an upstream specs file.
+        if ($null -ne $ArchiveSizes) {
+            $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($file))
+        }
         $stream = [IO.File]::Open($file, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
         try {
             $bytes = [Text.Encoding]::ASCII.GetBytes($content)
@@ -45,8 +53,11 @@ function Set-WinLibsSpecs($Spec, $Package, [string]$Directory, [switch]$CheckOnl
     }
 }
 
-function New-PayloadManifest($Release, $Kit, [string]$Root, [switch]$Packaged) {
-    if ($Packaged) {
+function New-PayloadManifest($Release, $Kit, [string]$Root, [switch]$Packaged, $Stream) {
+    if ($Stream) {
+        if ($Packaged -or $Kit.Id -cne 'winlibs-no-fonts') { throw 'Invalid streamed compiler stage.' }
+        $inventory = $Stream.Inventory
+    } elseif ($Packaged) {
         # Only the toolchains subtree belongs to this inventory. The IDE and
         # its other assets live alongside it in an extracted or installed kit.
         $tools = Join-Path $Root 'toolchains'
@@ -67,8 +78,15 @@ function New-PayloadManifest($Release, $Kit, [string]$Root, [switch]$Packaged) {
             }
             foreach ($pkg in $spec.packages) {
                 $directory = Join-Path $Root $pkg.installDirectory
-                if ($id -eq 'winlibs') { Set-WinLibsSpecs $spec $pkg $directory -CheckOnly }
+                if ($id -eq 'winlibs') {
+                    $sizes = if ($Stream) { $Stream.Sizes }
+                    Set-WinLibsSpecs $spec $pkg $directory -CheckOnly -ArchiveSizes $sizes
+                }
                 foreach ($file in @($spec.tools.Values) + $pkg.requiredFiles) {
+                    if ($Stream) {
+                        if (!$Stream.Sizes["$($pkg.installDirectory)/$file"]) { throw "Missing or empty $($pkg.installDirectory)/$file." }
+                        continue
+                    }
                     $required = [IO.FileInfo]::new((Join-Path $directory $file))
                     if (!$required.Exists -or !$required.Length) {
                         throw "Missing or empty $($pkg.installDirectory)/$file."
@@ -92,7 +110,7 @@ function New-PayloadManifest($Release, $Kit, [string]$Root, [switch]$Packaged) {
         }
     )
 
-    $inventory = Get-PayloadInventory $Root $paths
+    if (!$Stream) { $inventory = Get-PayloadInventory $Root $paths }
     return [ordered]@{
         schemaVersion = 2
         product = $Release.Name
@@ -103,6 +121,57 @@ function New-PayloadManifest($Release, $Kit, [string]$Root, [switch]$Packaged) {
         totalBytes = $inventory.TotalBytes
         files = $inventory.Files
     }
+}
+
+# A private trial owns a fresh runner. Publish only its complete verification
+# record. The small compiler workspace lives and dies with the packaging job.
+function New-WinLibsBenchmarkStage($Release, [string]$Build, [string]$Stage, [string]$Reader, [switch]$Offline) {
+    Import-Module "$PSScriptRoot/WinLibsStreamBenchmark.psm1" -Scope Local
+    $kit = $Release.Installers['winlibs-no-fonts']
+    $spec = $kit.Toolchains.winlibs
+    $record = Join-Path $Build 'staging/winlibs-no-fonts'
+    foreach ($path in $Build, (Join-Path $Build 'staging'), $Stage) { Assert-PlainPath $path }
+    if (Test-Path -LiteralPath $record) { throw 'Streaming requires a fresh runner without an existing stage.' }
+    $root = (New-Item -ItemType Directory -Path (Join-Path $Stage 'WinLibsBuild')).FullName
+    $stream = Read-WinLibsBenchmarkArchives $spec "$Build/downloads/winlibs" $root $Reader -Offline:$Offline
+    $extras = @('toolchains/winlibs/default-runtime.txt')
+    foreach ($pkg in $spec.packages) {
+        $triple = if ($pkg.host -ceq 'x86') { 'i686-w64-mingw32' } else { 'x86_64-w64-mingw32' }
+        $extras += "$($pkg.installDirectory)/lib/gcc/$triple/$($spec.compilerVersion)/specs"
+        Set-WinLibsSpecs $spec $pkg (Join-Path $root $pkg.installDirectory) -ArchiveSizes $stream.Sizes
+    }
+    [IO.File]::WriteAllText((Join-Path $root $extras[0]), $spec.defaultRuntime)
+    foreach ($name in $extras) {
+        if ($stream.Sizes.ContainsKey($name)) { throw "Unexpected upstream file '$name'." }
+        $stream.Materialized.Add($name)
+    }
+    $stream.Materialized.Sort([StringComparer]::Ordinal)
+    $actual = Get-PayloadFiles $root
+    if (![Linq.Enumerable]::SequenceEqual($stream.Materialized, $actual, [StringComparer]::Ordinal)) {
+        throw 'Unexpected WinLibs build inputs.'
+    }
+    # Independently re-hash the files that GCC will execute or read.
+    foreach ($file in (Get-PayloadInventory $root $actual).Files) {
+        if ($file.path -cin $extras) {
+            $stream.Records.Add($file.path, $file)
+            $stream.Sizes.Add($file.path, $file.size)
+        } elseif ($stream.Records[$file.path].sha256 -cne $file.sha256) {
+            throw "Changed WinLibs build input '$($file.path)'."
+        }
+    }
+    $names = [string[]]$stream.Sizes.Keys
+    [array]::Sort($names, [StringComparer]::Ordinal)
+    $total = 0L
+    $files = @(foreach ($name in $names) {
+        $total += $stream.Sizes[$name]
+        $stream.Records[$name]
+    })
+    $stream.Inventory = @{ Files = $files; TotalBytes = $total }
+    $manifest = New-PayloadManifest $Release $kit $root -Stream $stream
+    $null = New-Item -ItemType Directory -Path $record
+    [IO.File]::WriteAllText("$record/manifest.json", (ConvertTo-PayloadJson $manifest))
+    Write-Host "[OK] Verified $($names.Count) compiler files, materialized $($actual.Count) build inputs."
+    @{ Manifest = $manifest; Payload = $root; Paths = $names; Materialized = $actual }
 }
 
 function Get-PayloadInventory([string]$Root, $Paths, [ValidateRange('Positive')][int]$BatchSize = 500) {
@@ -326,4 +395,4 @@ function Assert-PackagedToolchains($Release, [string]$Variant, [string]$Root, [s
     Write-Host "[OK] Verified $($manifest.fileCount) packaged compiler files against the staging manifest."
 }
 
-Export-ModuleMember -Function Invoke-ToolchainStaging, Assert-PackagedToolchains
+Export-ModuleMember -Function Invoke-ToolchainStaging, Assert-PackagedToolchains, New-WinLibsBenchmarkStage

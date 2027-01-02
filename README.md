@@ -745,6 +745,39 @@ Both kits must have a median below 60 seconds, beat their baseline medians
 and improve the median paired difference. Check the full six-kit workflow
 for regressions before adopting a faster mode.
 
+### Compare streamed WinLibs staging
+
+Phase 10.11.8 adds two choices to the same private workflow. Use the five
+approved Delphi export inputs and append `-f winlibs_rounds=stream-1` for
+a smoke test or `-f winlibs_rounds=stream-3` for a scored comparison.
+The default `0` still builds all six release kits with normal staging.
+
+Each round runs these three modes with and without fonts. Six Windows
+jobs can run concurrently. The smoke test uses six Windows jobs and the
+three-round comparison uses 18. All start directly after the private
+Delphi transfer. There is no shared compiler preparation job.
+
+| Mode | Checkout and compiler downloads | Compiler inventory |
+| --- | --- | --- |
+| `baseline` | Full checkout and the usual compiler cache | Expand and hash both compiler trees |
+| `stream` | Same checkout and cache as baseline | Hash files from both pinned ZIPs in parallel |
+| `combined` | Sparse checkout including all Delphi receipt sources, parallel ZIP downloads during Delphi import | Same streamed inventory |
+
+Both streamed modes check the archive pins and 7-Zip listings, then write
+the x86 C build inputs for the embedded DLLs and the three generated
+runtime and GCC files. The full file list, sizes and SHA-256 hashes still
+drive repair and uninstall. Each job uses release compression, expands
+the packaged ZIPs and verifies the entire installed compiler tree before
+and after the x86 and x64 compiler, debugger and profiler tests.
+
+The summary splits each job into setup, build and inspection, and upload
+and cleanup. The build log also records ZIP inventory time. Scoring uses
+the full job duration and the same paired improvement and strict 60-second
+limits for both kits. Mixed compiler cache hits and misses across baseline
+and stream jobs suppress scoring. Combined jobs always download directly.
+Trial artifacts remain private for one day. No trial writes caches,
+creates a release manifest or publishes a release.
+
 Run `./scripts/Test-BuildMode.ps1 -CheckWorkflow` with the local parser
 installed to exercise the offline workflow, synthetic ZIP and timing fixtures.
 
