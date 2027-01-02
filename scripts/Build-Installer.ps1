@@ -23,6 +23,8 @@ Use -W64devkitArchive:$false to package grouped files with solid LZMA.
 Private WinLibs comparison only. Inspect the two packaged ZIPs concurrently.
 .PARAMETER BenchmarkInputsSha256
 Independent digest from the same run's WinLibs preparation job.
+.PARAMETER BenchmarkStream
+Private WinLibs comparison only. Inventory pinned ZIP streams before packaging.
 #>
 [CmdletBinding(DefaultParameterSetName='Build')]
 param(
@@ -33,14 +35,16 @@ param(
     [Parameter(ParameterSetName='Build')][switch]$WinLibsParallelRestore,
     [Parameter(ParameterSetName='Build')][switch]$W64devkitArchive,
     [Parameter(ParameterSetName='Build')][switch]$BenchmarkParallelInspection,
+    [Parameter(ParameterSetName='Build')][switch]$BenchmarkStream,
     [Parameter(ParameterSetName='Build')][ValidatePattern('\A[0-9a-f]{64}\z')][string]$BenchmarkInputsSha256,
     [switch]$Offline
 )
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
-if (($BenchmarkParallelInspection -or $BenchmarkInputsSha256) -and
-    (!$BenchmarkParallelInspection -or $CheckOnly -or $Offline -or
+if (($BenchmarkParallelInspection -or $BenchmarkInputsSha256 -or $BenchmarkStream) -and
+    (($BenchmarkInputsSha256 -and !$BenchmarkParallelInspection) -or
+     ($BenchmarkStream -and $BenchmarkParallelInspection) -or $CheckOnly -or $Offline -or
      $Variant -cnotin 'winlibs-no-fonts','winlibs-fonts' -or
      $env:GITHUB_REPOSITORY -cne 'matei-dragu/Dev-Cpp-Build' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
      $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:DEVCPP_BUILD_SHA -cnotmatch '\A[0-9a-f]{40}\z')) {
@@ -57,7 +61,9 @@ $layout = Get-InstallerLayout $metadata -Variant $Variant
 $W64devkitArchive = Resolve-W64devkitArchive $layout.Kit.Id -Requested $PSBoundParameters['W64devkitArchive']
 $WinLibsArchive = Resolve-WinLibsArchive $layout.Kit.Id -Requested $PSBoundParameters['WinLibsArchive']
 $WinLibsParallelRestore = Resolve-WinLibsParallelRestore $WinLibsArchive -Requested $PSBoundParameters['WinLibsParallelRestore']
-if ($BenchmarkParallelInspection -and !$WinLibsParallelRestore) { throw 'Benchmark requires parallel WinLibs ZIP packaging.' }
+if (($BenchmarkParallelInspection -or $BenchmarkStream) -and !$WinLibsParallelRestore) {
+    throw 'Benchmark requires parallel WinLibs ZIP packaging.'
+}
 $repo = Split-Path -Parent $PSScriptRoot
 $build = Join-Path $repo 'build'
 $output = Join-Path $build 'installers'
@@ -83,10 +89,10 @@ $manifest = $null
 $prepared = @{}
 if ($BenchmarkInputsSha256) {
     $prepared.BenchmarkInputsSha256 = $BenchmarkInputsSha256
-} elseif ($layout.Kit.Toolchains.Count) {
+} elseif ($layout.Kit.Toolchains.Count -and !$BenchmarkStream) {
     $manifest = Invoke-ToolchainStaging -Release $metadata -Variant $layout.Kit.Id -Offline:$Offline -CheckOnly:$CheckOnly -PassThru
 }
-if (($WinLibsArchive -or $W64devkitArchive) -and !$BenchmarkInputsSha256) {
+if (($WinLibsArchive -or $W64devkitArchive) -and !$BenchmarkInputsSha256 -and !$BenchmarkStream) {
     $id = if ($W64devkitArchive) { 'w64devkit' } else { 'winlibs' }
     foreach ($pkg in $layout.Kit.Toolchains[$id].packages) {
         # An existing stage can outlive the download cache. The packaging step
@@ -113,12 +119,20 @@ try {
         Copy-Item -LiteralPath "$applications\$file" -Destination $stage
     }
     $metrics = @{}
+    if ($BenchmarkStream) {
+        $reader = Get-ArchiveReader $tools.sevenZip "$build\downloads" $stage
+        $prepared.BenchmarkStream = Measure-InstallerPackagingStep $metrics 'Inventory WinLibs ZIP streams' {
+            New-WinLibsBenchmarkStage $metadata $build $stage $reader
+        }
+        $manifest = $prepared.BenchmarkStream.Manifest
+        Write-Host "[OK] ZIP inventory and build inputs took $($metrics.Timings['Inventory WinLibs ZIP streams'].Duration.TotalMilliseconds) ms."
+    }
     $installer = Invoke-InstallerCompiler $stage $layout $compiler -Manifest $manifest -Metrics $metrics `
         -WinLibsArchive:$WinLibsArchive -WinLibsParallelRestore:$WinLibsParallelRestore -W64devkitArchive:$W64devkitArchive @prepared
     if ($BenchmarkInputsSha256) { $manifest = $metrics.Archive.Manifest }
 
     # Inspect the archive without executing setup or changing the registry.
-    $reader = Get-ArchiveReader $tools.sevenZip "$build\downloads" $stage -Offline:$Offline
+    if (!$BenchmarkStream) { $reader = Get-ArchiveReader $tools.sevenZip "$build\downloads" $stage -Offline:$Offline }
     # Exercise the compiler under a real path with spaces, as in Program Files.
     $extracted = Join-Path $stage 'Installed Dev-Cpp'
     & $reader x -tNsis -y -bso0 "-o$extracted" -- $installer

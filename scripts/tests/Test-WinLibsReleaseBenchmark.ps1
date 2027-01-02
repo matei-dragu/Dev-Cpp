@@ -11,6 +11,8 @@ $release = $workflow.jobs.package
 $producer = $workflow.jobs.prepare
 $trials = $workflow.jobs.trials
 $compare = $workflow.jobs.compare
+$streamTrials = $workflow.jobs.stream_trials
+$streamCompare = $workflow.jobs.stream_compare
 $matrix = $trials.strategy.matrix
 $steps = $trials.steps
 
@@ -20,7 +22,7 @@ function Assert-Rejected([scriptblock]$Action, [string]$Reason) {
     throw "Expected failure for '$Reason'."
 }
 
-if ($selector.type -cne 'choice' -or $selector.default -cne '0' -or ($selector.options -join ',') -cne '0,1,3' -or
+if ($selector.type -cne 'choice' -or $selector.default -cne '0' -or ($selector.options -join ',') -cne '0,1,3,stream-1,stream-3' -or
     $producer.needs -cne 'fetch' -or $producer.if -cne ("(inputs.winlibs_rounds == '1' || inputs.winlibs_rounds == '3') && " +
         "needs.fetch.result == 'success' && needs.fetch.outputs.artifact_id != ''") -or
     ($trials.needs -join ',') -cne 'fetch,prepare' -or ($compare.needs -join ',') -cne 'prepare,trials' -or
@@ -31,7 +33,7 @@ if ($selector.type -cne 'choice' -or $selector.default -cne '0' -or ($selector.o
     $producer.steps.Count -ne 6 -or $steps.Count -ne 11 -or $compare.steps.Count -ne 3) {
     throw 'Expected only explicitly requested one- or three-round comparisons.'
 }
-foreach ($job in $producer,$trials,$compare) {
+foreach ($job in $producer,$trials,$compare,$streamTrials,$streamCompare) {
     if ($job.permissions.contents -cne 'read' -or $job['continue-on-error'] -or
         $job.env.DEVCPP_BUILD_SHA -cne '${{ inputs.source_sha }}') { throw 'Invalid private benchmark permissions or source.' }
     foreach ($step in $job.steps) {
@@ -43,7 +45,7 @@ foreach ($job in $producer,$trials,$compare) {
             $release.steps[3].uses,$release.steps[8].uses)) { throw 'Unexpected benchmark action.' }
     }
 }
-foreach ($job in $producer,$trials) {
+foreach ($job in $producer,$trials,$streamTrials) {
     if ($job.permissions.Count -ne 1 -or $job.'runs-on' -cne 'windows-2022' -or
         $job.steps[-1].with.'retention-days' -ne 1 -or $job.steps[-1].with.'compression-level' -ne 0 -or
         $job.steps[-1].with.'if-no-files-found' -cne 'error' -or $job.steps[-1].uses -cne $release.steps[8].uses) {
@@ -77,6 +79,48 @@ foreach ($index in 0,1,2,3,8) {
 }
 Assert-Rejected { & "$scripts/Build-Installer.ps1" -BenchmarkInputsSha256 ('0' * 64) } 'private WinLibs'
 Assert-Rejected { & "$scripts/Build-Installer.ps1" -Variant w64devkit-fonts -BenchmarkParallelInspection } 'private WinLibs'
+Assert-Rejected { & "$scripts/Build-Installer.ps1" -Variant w64devkit-fonts -BenchmarkStream } 'private WinLibs'
+Assert-Rejected { & "$scripts/Build-Installer.ps1" -Variant winlibs-fonts -BenchmarkStream -CheckOnly } 'private WinLibs'
+Assert-Rejected { & "$scripts/Build-Installer.ps1" -Variant winlibs-fonts -BenchmarkStream -BenchmarkParallelInspection } 'private WinLibs'
+$streamSteps = $streamTrials.steps
+$streamMatrix = $streamTrials.strategy.matrix
+if ($streamTrials.needs -cne 'fetch' -or $streamTrials.if -cne
+    ("(inputs.winlibs_rounds == 'stream-1' || inputs.winlibs_rounds == 'stream-3') && " +
+     "needs.fetch.result == 'success' && needs.fetch.outputs.artifact_id != ''") -or
+    $streamTrials.strategy.'fail-fast' -ne $false -or $streamTrials.strategy.'max-parallel' -ne 6 -or
+    $streamMatrix.Count -ne 4 -or ($streamMatrix.mode -join ',') -cne 'baseline,stream,combined' -or
+    ($streamMatrix.variant -join ',') -cne 'winlibs-no-fonts,winlibs-fonts' -or
+    ($streamMatrix.toolchain -join ',') -cne 'winlibs' -or $streamSteps.Count -ne 12 -or
+    $streamMatrix.round -cne '${{ fromJSON(inputs.winlibs_rounds == ''stream-3'' && ''[1,2,3]'' || ''[1]'') }}' -or
+    $streamCompare.needs -cne 'stream_trials' -or $streamCompare['if'] -or
+    $streamCompare.permissions.Count -ne 2 -or $streamCompare.permissions.actions -cne 'read' -or
+    ($streamCompare.steps | ConvertTo-Json -Depth 6) -cne ($compare.steps | ConvertTo-Json -Depth 6) -or
+    ($streamTrials.env | ConvertTo-Json) -cne ($release.env | ConvertTo-Json)) {
+    throw 'Invalid streamed trials, dependencies, permissions or timing source.'
+}
+$sparse = $streamSteps[2].with
+$patterns = $sparse.'sparse-checkout'.Trim() -split '\r?\n'
+foreach ($path in '/.gitignore','/Source/','/Lang/','/installer/','/scripts/','/Templates/','/Help/','/Icons/','/AStyle/',
+    '/devcppnocompilerNoFonts.nsi','/devcpp.ico','/devcpp.exe.manifest','/COPYING.txt','/NEWS.txt',
+    '/Fonts/Heebo-Regular.ttf','/Fonts/SourceCodePro-Regular.ttf','/Fonts/Heebo/OFL.txt','/Fonts/Source_Code_Pro/OFL.txt') {
+    if ($path -cnotin $patterns) { throw "Missing receipt or installer input $path." }
+}
+if ($streamSteps[0].with.'artifact-ids' -cne $steps[0].with.'artifact-ids' -or
+    $streamSteps[0].with.'digest-mismatch' -cne 'error' -or $streamSteps[1].if -cne "matrix.mode != 'combined'" -or
+    $streamSteps[2].if -cne "matrix.mode == 'combined'" -or $sparse.repository -cne 'matei-dragu/Dev-Cpp' -or
+    $sparse.ref -cne 'refs/heads/master' -or $sparse.'persist-credentials' -ne $false -or
+    $sparse.'sparse-checkout-cone-mode' -ne $false -or $streamSteps[3].run -cne $steps[2].run -or
+    $streamSteps[4].with.key -cne $steps[3].with.key -or $streamSteps[5].with.key -cne $steps[4].with.key -or
+    $streamSteps[5].if -cne $streamSteps[1].if -or $streamSteps[5].id -cne 'compiler' -or
+    $streamSteps[6].if -cne "matrix.mode != 'combined' && steps.compiler.outputs.cache-hit == 'true'" -or
+    $streamSteps[7].if -cne "matrix.mode == 'combined' || steps.compiler.outputs.cache-hit != 'true'" -or
+    $streamSteps[6].run -cne $steps[6].run -or $streamSteps[7].run -cne $steps[7].run -or
+    $streamSteps[8].if -cne $streamSteps[1].if -or $streamSteps[8].run -cne $steps[8].run -or
+    $streamSteps[9].if -cne $streamSteps[2].if -or !$streamSteps[9].run.Contains($steps[8].run.Trim()) -or
+    !$streamSteps[9].run.Contains('Invoke-WinLibsParallelSetup') -or $streamSteps[10].run -cne $steps[9].run -or
+    $streamSteps[11].with.name -cne $steps[10].with.name -or $streamSteps[11].with.path -cne $steps[10].with.path) {
+    throw 'Invalid streamed checkout, cache, Delphi import or artifact.'
+}
 Write-Host '[OK] Private comparison is opt-in, uses the release import and separates trials from release artifacts.'
 
 function New-FixtureJob($Name, $Offset, $Seconds, $Success) {
@@ -127,3 +171,46 @@ if ((& $format) -match 'Median|Both kits improved') { throw 'Mixed cache states 
 $jobs[-1].steps[1].conclusion = 'skipped'
 Assert-Rejected $format 'missing verification/upload'
 Write-Host '[OK] Smoke and paired reports, cache states, shared preparation, exact 60s boundary and incomplete runs.'
+
+function New-StreamJobs($Rounds) {
+    New-FixtureJob $workflow.jobs.fetch.name 0 5 @()
+    $times = @{ baseline = 80,100,76; stream = 58,59,70; combined = 53,55,57 }
+    foreach ($round in 1..$Rounds) {
+        foreach ($variant in $streamMatrix.variant) {
+            foreach ($mode in $streamMatrix.mode) {
+                $name = $streamTrials.name.Replace('${{ matrix.variant }}',$variant).Replace('${{ matrix.mode }}',$mode).Replace('${{ matrix.round }}',"$round")
+                $path = if ($mode -eq 'combined') { 2,3,4,7,9,10,11 } else { 1,3,4,5,6,8,10,11 }
+                $seconds = $times[$mode][$round-1]
+                if ($variant -ceq 'winlibs-fonts') { $seconds++ }
+                $job = New-FixtureJob $name (5 + ($round-1)*110) $seconds $streamSteps[$path].name
+                $job.steps[-2].started_at = $job.started_at.AddSeconds(10)
+                $job.steps[-2].completed_at = $job.completed_at.AddSeconds(-7)
+                $job
+            }
+        }
+    }
+}
+$smoke = @(New-StreamJobs 1)
+$jobs = @(New-StreamJobs 3)
+$format = { Format-WinLibsReleaseReport $jobs 3 -Streaming }
+$summary = & $format
+if ($smoke.Count -ne 7 -or $jobs.Count -ne 19 -or
+    (Format-WinLibsReleaseReport $smoke 1 -Streaming) -match 'Median|Both kits improved' -or
+    $summary -cnotcontains '| winlibs-no-fonts | **Median** | hit | combined | 80 | 55 | 55 | -27 |' -or
+    $summary -cnotcontains '| winlibs-fonts | **Median** | hit | stream | 81 | 60 | 60 | -22 |' -or
+    $summary -cnotcontains '| winlibs-no-fonts | 1 | combined | direct | 10 | 36 | 7 | 53 |' -or
+    @($summary -match 'Both kits improved').Count -ne 1 -or !($summary -match 'combined.*Both kits improved') -or
+    $summary -match 'Shared preparation') { throw "Incorrect streaming medians, smoke or 60s verdict. $summary" }
+Assert-Rejected { Format-WinLibsReleaseReport $jobs[0..17] 3 -Streaming } 'Incomplete'
+Assert-Rejected { Format-WinLibsReleaseReport ($jobs[0..17] + $jobs[1]) 3 -Streaming } 'Missing or repeated'
+$jobs[2].steps[4].name = $streamSteps[7].name
+if ((& $format) -match 'Median|Both kits improved') { throw 'Mixed streamed caches must not qualify.' }
+$jobs[3].steps[4].conclusion = 'skipped'
+Assert-Rejected $format 'Incorrect checkout or Delphi import'
+$jobs[3].steps[4].conclusion = 'success'
+$jobs[3].steps[-2].started_at = $jobs[3].started_at.AddSeconds(-1)
+Assert-Rejected $format 'Invalid build timing'
+$jobs[3].steps[-2].started_at = $jobs[3].started_at.AddSeconds(10)
+$jobs[-1].conclusion = 'failure'
+Assert-Rejected $format 'unsuccessful'
+Write-Host '[OK] Streamed smoke and paired jobs, no producer, sparse checkout, cache matching, import and strict sub-60s gate.'

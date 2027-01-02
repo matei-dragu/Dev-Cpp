@@ -25,9 +25,9 @@ on:
         required: true
         type: string
       winlibs_rounds:
-        description: '0 builds the six release kits. 1 or 3 runs only the WinLibs comparison.'
+        description: '0 builds six release kits. 1/3 compares shared inputs. stream-1/stream-3 compares ZIP staging.'
         type: choice
-        options: ['0', '1', '3']
+        options: ['0', '1', '3', 'stream-1', 'stream-3']
         default: '0'
 
 permissions:
@@ -155,7 +155,7 @@ jobs:
       - &source
         name: Check out Dev-Cpp master
         uses: &checkout actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
+        with: &full-source
           repository: matei-dragu/Dev-Cpp
           ref: refs/heads/master
           persist-credentials: false
@@ -198,7 +198,7 @@ jobs:
       - &import-apps
         name: Verify and import both Win32 applications
         shell: pwsh
-        run: |
+        run: &import-command |
           ./scripts/Import-DelphiRelease.ps1 -InputDirectory "$env:RUNNER_TEMP/delphi-input" -ExpectedCommit $env:DEVCPP_BUILD_SHA -ExpectedSha256 $env:ARCHIVE_SHA256
 
       - name: Build and inspect the release installer
@@ -394,9 +394,10 @@ jobs:
           VARIANT: ${{ matrix.variant }}
           MODE: ${{ matrix.mode }}
           PREPARED_SHA256: ${{ needs.prepare.outputs.sha256 }}
-        run: |
+        run: &trial-command |
           $options = @{}
-          if ($env:MODE -cnotin 'baseline','direct','parallel','prepared') { throw 'Invalid trial mode.' }
+          if ($env:MODE -cnotin 'baseline','direct','parallel','prepared','stream','combined') { throw 'Invalid trial mode.' }
+          if ($env:MODE -cin 'stream','combined') { $options.BenchmarkStream = $true }
           if ($env:MODE -cin 'parallel','prepared') { $options.BenchmarkParallelInspection = $true }
           if ($env:MODE -ceq 'prepared') {
             if ($env:PREPARED_SHA256 -notmatch '\A[0-9a-f]{64}\z') { throw 'Missing independent input digest.' }
@@ -407,7 +408,8 @@ jobs:
           . ./scripts/Import-BuildModules.ps1
           $layout = Get-InstallerLayout (Get-ReleaseMetadata) -Variant $env:VARIANT
           "installer=build/installers/$($layout.FileName)" >> $env:GITHUB_OUTPUT
-      - name: Save the trial installer and checksum
+      - &trial-upload
+        name: Save the trial installer and checksum
         uses: *upload
         with:
           name: trial-${{ needs.fetch.outputs.artifact_id }}-${{ matrix.variant }}-${{ matrix.mode }}-${{ matrix.round }}
@@ -415,6 +417,99 @@ jobs:
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
+
+  # No producer job on this path. Each trial pays for its own compiler inputs.
+  stream_trials:
+    name: WinLibs stream / ${{ matrix.variant }} / ${{ matrix.mode }} / ${{ matrix.round }}
+    needs: fetch
+    if: >-
+      (inputs.winlibs_rounds == 'stream-1' || inputs.winlibs_rounds == 'stream-3') &&
+      needs.fetch.result == 'success' && needs.fetch.outputs.artifact_id != ''
+    permissions:
+      contents: read
+    runs-on: windows-2022
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        round: ${{ fromJSON(inputs.winlibs_rounds == 'stream-3' && '[1,2,3]' || '[1]') }}
+        variant: [winlibs-no-fonts, winlibs-fonts]
+        mode: [baseline, stream, combined]
+        toolchain: [winlibs]
+    env: *package-env
+    steps:
+      - *receive
+      - name: Check out Dev-Cpp master
+        if: matrix.mode != 'combined'
+        uses: *checkout
+        with: *full-source
+      - name: Check out release inputs and Delphi receipt sources
+        if: matrix.mode == 'combined'
+        uses: *checkout
+        with:
+          repository: matei-dragu/Dev-Cpp
+          ref: refs/heads/master
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.gitignore
+            /Source/
+            /scripts/
+            /installer/
+            /Lang/
+            /Templates/
+            /Help/
+            /Icons/
+            /AStyle/
+            /Fonts/Heebo-Regular.ttf
+            /Fonts/SourceCodePro-Regular.ttf
+            /Fonts/Heebo/OFL.txt
+            /Fonts/Source_Code_Pro/OFL.txt
+            /devcppnocompilerNoFonts.nsi
+            /devcpp.ico
+            /devcpp.exe.manifest
+            /COPYING.txt
+            /NEWS.txt
+      - *confirm-source
+      - *restore-tools
+      - name: Restore compiler downloads
+        id: compiler
+        if: matrix.mode != 'combined'
+        uses: *restore
+        continue-on-error: true
+        timeout-minutes: 2
+        with: *compiler
+      - name: Install pinned dependencies after compiler cache hit
+        if: matrix.mode != 'combined' && steps.compiler.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: *install-dependencies
+      - name: Install pinned dependencies without compiler cache hit
+        if: matrix.mode == 'combined' || steps.compiler.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: *install-dependencies
+      - name: Verify and import both Win32 applications
+        if: matrix.mode != 'combined'
+        shell: pwsh
+        run: *import-command
+      - name: Import Delphi applications while downloading both compilers
+        if: matrix.mode == 'combined'
+        shell: pwsh
+        run: |
+          Import-Module ./scripts/ToolchainMetadata.psm1
+          Import-Module ./scripts/WinLibsStreamBenchmark.psm1
+          $spec = (Get-ToolchainMetadata -Offline).toolchains.winlibs
+          Invoke-WinLibsParallelSetup $spec "$PWD/build/downloads/winlibs" {
+            ./scripts/Import-DelphiRelease.ps1 -InputDirectory "$env:RUNNER_TEMP/delphi-input" -ExpectedCommit $env:DEVCPP_BUILD_SHA -ExpectedSha256 $env:ARCHIVE_SHA256
+          }
+      - name: Build and inspect the WinLibs release installer
+        id: package
+        shell: pwsh
+        env:
+          VARIANT: ${{ matrix.variant }}
+          MODE: ${{ matrix.mode }}
+        run: *trial-command
+      - *trial-upload
 
   compare:
     name: Compare WinLibs release jobs
@@ -426,7 +521,7 @@ jobs:
     timeout-minutes: 5
     env:
       DEVCPP_BUILD_SHA: ${{ inputs.source_sha }}
-    steps:
+    steps: &compare-steps
       - *report-source
       - *confirm-source
       - name: Report complete jobs from this attempt
@@ -439,6 +534,20 @@ jobs:
           $path = "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/attempts/$env:GITHUB_RUN_ATTEMPT/jobs?per_page=100"
           $response = gh api $path
           if ($LASTEXITCODE) { throw 'Cannot read the benchmark jobs.' }
-          $summary = Format-WinLibsReleaseReport -Jobs ($response | ConvertFrom-Json).jobs -Rounds $env:ROUNDS
+          $streaming = $env:ROUNDS.StartsWith('stream-')
+          $rounds = [int]($env:ROUNDS -replace '^stream-', '')
+          $summary = Format-WinLibsReleaseReport -Jobs ($response | ConvertFrom-Json).jobs -Rounds $rounds -Streaming:$streaming
           $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
           $summary | Write-Host
+
+  stream_compare:
+    name: Compare streamed WinLibs release jobs
+    needs: stream_trials
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      DEVCPP_BUILD_SHA: ${{ inputs.source_sha }}
+    steps: *compare-steps

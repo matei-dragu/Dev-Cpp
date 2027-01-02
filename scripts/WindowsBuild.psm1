@@ -214,7 +214,7 @@ function Write-ToolchainRepairIndex([string]$Path, $Manifest, [string]$Digest, [
 }
 
 function Write-ToolchainInclude([string]$Stage, $Kit, $Manifest, [string]$Payload,
-    [switch]$WinLibsArchive, [switch]$W64devkitArchive) {
+    [switch]$WinLibsArchive, [switch]$W64devkitArchive, $BenchmarkStream) {
     # Compile the verified list into the uninstaller. Never interpret a list
     # of paths from the installed machine or recursively delete toolchains.
     if (!$Manifest -or $Manifest.schemaVersion -ne 2 -or $Manifest.variant -cne $Kit.StageId -or
@@ -304,6 +304,15 @@ function Write-ToolchainInclude([string]$Stage, $Kit, $Manifest, [string]$Payloa
     # Only use nonrecursive wildcards on the exact verified inventory.
     # Compare names in ordinal manifest order without hashing the files again.
     $actual = Get-PayloadFiles $Payload
+    if ($BenchmarkStream) {
+        # Only the build subset is on disk. Compare the complete uninstall
+        # list with the independent 7-Zip inventory plus generated inputs.
+        if (!$WinLibsArchive -or ![Linq.Enumerable]::SequenceEqual(
+                $BenchmarkStream.Materialized, $actual, [StringComparer]::Ordinal)) {
+            throw 'Changed streamed WinLibs build file list.'
+        }
+        $actual = $BenchmarkStream.Paths
+    }
     if (![Linq.Enumerable]::SequenceEqual([string[]]$paths, $actual, [StringComparer]::Ordinal)) {
         throw "Compiler payload file list differs from the verified '$($Kit.Id)' manifest."
     }
@@ -368,12 +377,13 @@ function Get-InstallerCompression([long]$ToolchainBytes, [long]$OtherBytes, [swi
     return 'solid-lzma'
 }
 
-function Get-ScannerBin($Manifest) {
+function Get-ScannerBin($Manifest, [string]$Payload) {
     # NSIS runs as a 32-bit process even on x64 hosts. Use the compiler from
     # the verified stage, including w64devkit's multilib target.
     $package = $Manifest.packages | Where-Object { 'x86' -in $_.targets } | Select-Object -First 1
     if (!$package) { throw 'No staged x86 compiler for the NSIS repair scanner.' }
-    Join-Path $repo "build/staging/$($Manifest.variant)/payload/$($package.installDirectory)/bin"
+    if (!$Payload) { $Payload = Join-Path $repo "build/staging/$($Manifest.variant)/payload" }
+    Join-Path $Payload "$($package.installDirectory)/bin"
 }
 
 function Build-PrivateDll([string]$Stage, [string]$Bin, [string]$Output, [string[]]$Options) {
@@ -394,11 +404,11 @@ function Build-PrivateDll([string]$Stage, [string]$Bin, [string]$Output, [string
     } finally { $process.Dispose() }
 }
 
-function Build-ToolchainScanner([string]$Stage, $Manifest, [switch]$WinLibsArchive, [switch]$W64devkitArchive) {
+function Build-ToolchainScanner([string]$Stage, $Manifest, [switch]$WinLibsArchive, [switch]$W64devkitArchive, [string]$Payload) {
     $options = @('ToolchainScan.c','-lcrypt32')
     if ($WinLibsArchive) { $options += '-DDEVCPP_WINLIBS_ARCHIVE' }
     if ($W64devkitArchive) { $options += '-DDEVCPP_W64DEVKIT_ARCHIVE' }
-    Build-PrivateDll $Stage (Get-ScannerBin $Manifest) 'ToolchainScan.dll' $options
+    Build-PrivateDll $Stage (Get-ScannerBin $Manifest $Payload) 'ToolchainScan.dll' $options
 }
 
 function Copy-WinLibsRuntime([string]$Bin, $Manifest, [string]$Dir) {
@@ -423,7 +433,7 @@ function New-WinLibsInstallerInputs([string]$Stage, $Kit, $Manifest, [string]$Pa
     [switch]$WinLibsParallelRestore) {
     $dir = Join-Path $Stage 'WinLibs'
     $archive = New-WinLibsArchiveInputs $dir $Manifest $Kit.Toolchains.winlibs.packages $Cache
-    $bin = Get-ScannerBin $Manifest
+    $bin = Get-ScannerBin $Manifest $Payload
     foreach ($name in 'WinLibsArchive.c','WinLibsArchive.h') {
         [IO.File]::Copy("$repo/installer/$name", "$Stage/installer/$name")
     }
@@ -464,12 +474,15 @@ function New-WinLibsInstallerInputs([string]$Stage, $Kit, $Manifest, [string]$Pa
 
 function Get-InstallerCompilerPlan([string]$Stage, $Layout, $Manifest, [switch]$FastPackaging,
     [switch]$WinLibsArchive, [switch]$W64devkitArchive, [switch]$WinLibsParallelRestore,
-    [string]$BenchmarkInputsSha256) {
+    [string]$BenchmarkInputsSha256, $BenchmarkStream) {
     $W64devkitArchive = Resolve-W64devkitArchive $Layout.Kit.Id -Requested $PSBoundParameters['W64devkitArchive'] -FastPackaging:$FastPackaging
     $WinLibsArchive = Resolve-WinLibsArchive $Layout.Kit.Id -Requested $PSBoundParameters['WinLibsArchive'] -FastPackaging:$FastPackaging
     $WinLibsParallelRestore = Resolve-WinLibsParallelRestore $WinLibsArchive -Requested $PSBoundParameters['WinLibsParallelRestore']
     if ($BenchmarkInputsSha256 -and (!$WinLibsParallelRestore -or $Manifest)) {
         throw 'Prepared inputs require parallel WinLibs ZIPs without a separate stage.'
+    }
+    if ($BenchmarkStream -and (!$WinLibsParallelRestore -or $BenchmarkInputsSha256 -or !$Manifest)) {
+        throw 'Streamed inputs require parallel WinLibs ZIPs and a complete manifest.'
     }
     $archive = $null
     $options = @('/V2', "/DDEVCPP_VARIANT=$($Layout.Kit.Tag)")
@@ -482,7 +495,8 @@ function Get-InstallerCompilerPlan([string]$Stage, $Layout, $Manifest, [switch]$
             Import-Module "$PSScriptRoot/WinLibsPreparedInputs.psm1" -Scope Local
             $archive = Restore-WinLibsPreparedInputs "$repo/build" $Stage $Layout $BenchmarkInputsSha256 $env:DEVCPP_BUILD_SHA
         } else {
-            Write-ToolchainInclude $Stage $Layout.Kit $Manifest $payload @modes
+            if ($BenchmarkStream) { $payload = $BenchmarkStream.Payload }
+            Write-ToolchainInclude $Stage $Layout.Kit $Manifest $payload @modes -BenchmarkStream $BenchmarkStream
             if ($WinLibsArchive) {
                 $archive = New-WinLibsInstallerInputs $Stage $Layout.Kit $Manifest $payload "$repo/build/downloads/winlibs" `
                     -WinLibsParallelRestore:$WinLibsParallelRestore
@@ -491,7 +505,7 @@ function Get-InstallerCompilerPlan([string]$Stage, $Layout, $Manifest, [switch]$
                 $archive = New-W64devkitInstallerInputs $Stage $Layout.Kit $Manifest "$repo/build/downloads"
                 $options += '/DDEVCPP_W64DEVKIT_ARCHIVE'
             }
-            Build-ToolchainScanner $Stage $Manifest @modes
+            Build-ToolchainScanner $Stage $Manifest @modes -Payload $payload
         }
         if ($WinLibsArchive) { $options += '/DDEVCPP_WINLIBS_ARCHIVE' }
         $options += "/DDEVCPP_PAYLOAD=$payload"
@@ -549,11 +563,11 @@ function Invoke-InstallerCompiler([string]$Stage, $Layout, [string]$Compiler, $M
     [switch]$FastPackaging, [hashtable]$Metrics, [switch]$WinLibsArchive,
     [switch]$W64devkitArchive, [switch]$WinLibsParallelRestore,
     [string]$BenchmarkInputsSha256,
-    [ValidateSet('Default','PowerShell','Resource')][string]$BenchmarkVersionReader = 'Default') {
+    [ValidateSet('Default','PowerShell','Resource')][string]$BenchmarkVersionReader = 'Default', $BenchmarkStream) {
     $Metrics ??= @{}
     # Preserve explicit opt-outs from archive packaging or parallel restoration.
     $archiveOption = @{}
-    foreach ($option in 'WinLibsArchive','W64devkitArchive','WinLibsParallelRestore','BenchmarkInputsSha256') {
+    foreach ($option in 'WinLibsArchive','W64devkitArchive','WinLibsParallelRestore','BenchmarkInputsSha256','BenchmarkStream') {
         if ($PSBoundParameters.ContainsKey($option)) { $archiveOption[$option] = $PSBoundParameters[$option] }
     }
     $plan = Measure-InstallerPackagingStep $Metrics 'Prepare NSIS inputs' {
