@@ -138,4 +138,71 @@ function Get-ApplicationRelease($Metadata, [string]$Directory = (Join-Path $repo
     return $directory
 }
 
-Export-ModuleMember -Function Set-DelphiRelease, Get-DelphiSourceHash, Assert-DelphiOutput, Get-ApplicationRelease
+$transferFiles = foreach ($app in 'devcpp','Packman') {
+    foreach ($ext in 'exe','map','build.json') { "$app.$ext" }
+}
+
+function New-DelphiReleaseArchive([string]$Directory, [string]$Path, [string]$Commit) {
+    $folder = Get-Item -LiteralPath $Directory -Force
+    if (!$folder.PSIsContainer -or $folder.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or
+        $folder.GetFileSystemInfos().Count -ne $transferFiles.Count) {
+        throw 'Expected exactly six fresh Delphi transfer files.'
+    }
+    $zip = [IO.Compression.ZipFile]::Open($Path, [IO.Compression.ZipArchiveMode]::Create)
+    try {
+        foreach ($name in $transferFiles) {
+            $file = Get-Item -LiteralPath "$Directory/$name" -Force
+            if ($file.PSIsContainer -or $file.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or !$file.Length) {
+                throw "Expected a nonempty, regular transfer file $name."
+            }
+            # Bind all 40 characters of the source SHA to the archive bytes.
+            $null = [IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                $zip, $file.FullName, "$commit/$name", [IO.Compression.CompressionLevel]::Fastest)
+        }
+    } finally { $zip.Dispose() }
+}
+
+# Both export readback and hosted import must verify the same six entries.
+function Expand-DelphiReleaseArchive {
+    param(
+        [Parameter(Mandatory)][string]$Path,
+        [Parameter(Mandatory)][string]$Directory,
+        [Parameter(Mandatory)]$Metadata,
+        [Parameter(Mandatory)][ValidatePattern('\A[0-9a-f]{40}\z')][string]$Commit,
+        [ValidatePattern('\A[0-9a-f]{64}\z')][string]$ExpectedSha256
+    )
+    $filename = "delphi-win32-$Commit.zip"
+    foreach ($file in $Path,"$Path.sha256") {
+        $item = Get-Item -LiteralPath $file -Force -ErrorAction Ignore
+        if (!$item -or $item.PSIsContainer -or $item.Attributes.HasFlag([IO.FileAttributes]::ReparsePoint) -or !$item.Length) {
+            throw 'Expected a regular Delphi ZIP and SHA-256 file.'
+        }
+    }
+    $checksum = [IO.File]::ReadAllText("$Path.sha256")
+    $stream = [IO.File]::OpenRead($Path)
+    try {
+        $digest = (Get-FileHash -InputStream $stream -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($ExpectedSha256 -and $digest -ne $ExpectedSha256) { throw 'Delphi ZIP differs from the approved SHA-256.' }
+        if ($checksum -cnotmatch ('\A' + [regex]::Escape("$digest  $filename") + '(?:\r?\n)?\z')) {
+            throw 'Delphi transfer SHA-256 or filename mismatch.'
+        }
+        $stream.Position = 0
+        $zip = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Read)
+        try {
+            if ($zip.Entries.Count -ne $transferFiles.Count) { throw 'Unexpected Delphi ZIP entry count.' }
+            $null = New-Item -ItemType Directory -Path $Directory
+            # Only write known basenames. Never use a path supplied by the ZIP.
+            foreach ($name in $transferFiles) {
+                $entry = $zip.GetEntry("$commit/$name")
+                if (!$entry -or !$entry.Length) { throw "Missing or empty Delphi ZIP entry for $commit/$name." }
+                [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, "$Directory/$name", $false)
+            }
+        } finally { $zip.Dispose() }
+    } finally { $stream.Dispose() }
+    # Validate the bytes read back from the ZIP using the installer's verifier.
+    $null = Get-ApplicationRelease $Metadata -Directory $Directory
+    return $digest
+}
+
+Export-ModuleMember -Function Set-DelphiRelease, Get-DelphiSourceHash, Assert-DelphiOutput, Get-ApplicationRelease,
+    New-DelphiReleaseArchive, Expand-DelphiReleaseArchive
