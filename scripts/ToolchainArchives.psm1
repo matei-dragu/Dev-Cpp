@@ -127,13 +127,18 @@ function Invoke-ArchiveCommand([string]$Program, [string[]]$Arguments, [Diagnost
     }
 }
 
-function Get-ArchiveReader($Config, [string]$Downloads, [string]$Workspace, [switch]$Offline) {
+function Get-ArchiveReader($Config, [string]$Downloads, [string]$Workspace, [switch]$Offline, [switch]$ForWindowsInstaller) {
     $arch = [Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
     if ($env:OS -eq 'Windows_NT') { $os = 'windows' }
     elseif ($IsLinux) { $os = 'linux' }
     elseif ($IsMacOS) { $os = 'macos' }
     else { throw 'Unsupported extraction platform.' }
     $platform = "$os-$arch"
+    if ($ForWindowsInstaller) {
+        if ($os -ne 'windows') { throw 'The bundled w64devkit reader requires Windows.' }
+        # Ship the same x64 reader on every build host.
+        $platform = 'windows-x64'
+    }
     $asset = $Config.packages[$platform]
     if (!$asset) { throw "No 7-Zip release configured for $platform." }
     $archive = Get-ReleaseArchive $asset (Join-Path $Downloads '7zip') -Offline:$Offline
@@ -144,6 +149,8 @@ function Get-ArchiveReader($Config, [string]$Downloads, [string]$Workspace, [swi
     $timer = [Diagnostics.Stopwatch]::StartNew()
     if ($os -eq 'windows') {
         $reader = Join-Path $dir '7z.exe'
+        $members = @('7z.exe', '7z.dll')
+        if ($ForWindowsInstaller) { $members += 'License.txt' }
         # Windows Server 2022 ships tar without LZMA support. Use an installed
         # 7-Zip only to unpack the verified reader used for all toolchains.
         $bootstrap = Join-Path $env:ProgramFiles '7-Zip\7z.exe'
@@ -153,10 +160,10 @@ function Get-ArchiveReader($Config, [string]$Downloads, [string]$Workspace, [swi
         }
         if ($bootstrap) {
             Write-Host "  Unpacking 7-Zip $($Config.version) with $bootstrap"
-            $null = Invoke-ArchiveCommand $bootstrap @('e', '-t7z', '-y', '-bso0', "-o$dir", $archive, '7z.exe', '7z.dll') $timer
+            $null = Invoke-ArchiveCommand $bootstrap (@('e', '-t7z', '-y', '-bso0', "-o$dir", $archive) + $members) $timer
         } else {
             Write-Host "  Unpacking 7-Zip $($Config.version) with tar.exe"
-            $null = Invoke-ArchiveCommand 'tar.exe' @('-xf', $archive, '-C', $dir, '7z.exe', '7z.dll') $timer
+            $null = Invoke-ArchiveCommand 'tar.exe' (@('-xf', $archive, '-C', $dir) + $members) $timer
         }
         if (!(Test-Path -LiteralPath $reader -PathType Leaf) -or
             !(Test-Path -LiteralPath (Join-Path $dir '7z.dll') -PathType Leaf)) {
@@ -172,7 +179,7 @@ function Get-ArchiveReader($Config, [string]$Downloads, [string]$Workspace, [swi
     return $reader
 }
 
-function Expand-CheckedArchive($Reader, $Type, $Archive, $Destination, $Timer) {
+function Get-CheckedArchiveEntries($Reader, $Type, $Archive, $Timer) {
     $listing = Invoke-ArchiveCommand $Reader @('l', $Type, '-ba', '-slt', '-sccUTF-8', $Archive) $Timer
     $entries = [regex]::Matches($listing, '(?m)^Path = ([^\r\n]+)((?:\r?\n[^\r\n]+)*)')
     if (!$entries.Count) { throw "No entries found in $Archive." }
@@ -207,6 +214,11 @@ function Expand-CheckedArchive($Reader, $Type, $Archive, $Destination, $Timer) {
     if ($Type -eq '-ttar' -and [regex]::Matches($listing, '(?m)^Mode = [-d]').Count -ne $entries.Count) {
         throw "Unexpected entry type in $Archive."
     }
+    return ,$entries
+}
+
+function Expand-CheckedArchive($Reader, $Type, $Archive, $Destination, $Timer) {
+    $null = Get-CheckedArchiveEntries $Reader $Type $Archive $Timer
     $null = Invoke-ArchiveCommand $Reader @('x', $Type, '-y', '-bso0', "-o$Destination", $Archive) $Timer
 }
 
@@ -307,4 +319,4 @@ function Expand-ToolchainPackages([string]$Reader, [string]$Id, $Packages, [stri
     $results | Sort-Object Index
 }
 
-Export-ModuleMember -Function Assert-ReleaseAsset, Get-ReleaseArchive, Get-ArchiveReader, Expand-ToolchainArchive, Expand-ToolchainPackages
+Export-ModuleMember -Function Assert-ReleaseAsset, Get-ReleaseArchive, Get-ArchiveReader, Get-CheckedArchiveEntries, Expand-ToolchainArchive, Expand-ToolchainPackages

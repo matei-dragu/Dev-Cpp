@@ -3,6 +3,7 @@ Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
 Import-Module "$PSScriptRoot/ReleaseMetadata.psm1" -Scope Local
 Import-Module "$PSScriptRoot/WinLibsArchive.psm1" -Scope Local
+Import-Module "$PSScriptRoot/W64devkitArchive.psm1" -Scope Local
 $repo = Split-Path -Parent $PSScriptRoot
 # Package the two regular faces used by the IDE, with distinct license files.
 $fontSources = [ordered]@{
@@ -212,7 +213,8 @@ function Write-ToolchainRepairIndex([string]$Path, $Manifest, [string]$Digest, [
     [IO.File]::WriteAllText($Path, $index.ToString(), [Text.Encoding]::ASCII)
 }
 
-function Write-ToolchainInclude([string]$Stage, $Kit, $Manifest, [string]$Payload, [switch]$WinLibsArchive) {
+function Write-ToolchainInclude([string]$Stage, $Kit, $Manifest, [string]$Payload,
+    [switch]$WinLibsArchive, [switch]$W64devkitArchive) {
     # Compile the verified list into the uninstaller. Never interpret a list
     # of paths from the installed machine or recursively delete toolchains.
     if (!$Manifest -or $Manifest.schemaVersion -ne 2 -or $Manifest.variant -cne $Kit.StageId -or
@@ -266,10 +268,11 @@ function Write-ToolchainInclude([string]$Stage, $Kit, $Manifest, [string]$Payloa
     $lines.Add('!define BUNDLE_SHA256 "' + $digest + '"')
     $lines.Add('Var BundleParent')
     $lines.Add('!macro InstallBundledFiles')
-    if ($WinLibsArchive) {
+    if ($WinLibsArchive -or $W64devkitArchive) {
         # NSIS only sees the private archives. Account for the expanded tree too.
         $lines.Add('  AddSize ' + [long][math]::Ceiling($Manifest.totalBytes / 1KB))
-        $lines.Add('  !insertmacro RestoreWinLibsArchive')
+        if ($W64devkitArchive) { $lines.Add('  !insertmacro RestoreW64devkitArchive') }
+        else { $lines.Add('  !insertmacro RestoreWinLibsArchive') }
     }
     $remove = [Collections.Generic.List[string]]::new()
     $previousParent = $null
@@ -284,7 +287,7 @@ function Write-ToolchainInclude([string]$Stage, $Kit, $Manifest, [string]$Payloa
             throw "Unsafe NSIS payload path '$($file.path)'."
         }
         $parent = [IO.Path]::GetDirectoryName($file.path)
-        if (!$WinLibsArchive -and $sources.Add($parent)) {
+        if (!$WinLibsArchive -and !$W64devkitArchive -and $sources.Add($parent)) {
             $dir = $parent.Replace('/', '\')
             $lines.Add('  SetOutPath "$INSTDIR\' + $dir + '"')
             $lines.Add('  File "${DEVCPP_PAYLOAD}\' + $dir + '\*"')
@@ -385,9 +388,10 @@ function Build-PrivateDll([string]$Stage, [string]$Bin, [string]$Output, [string
     } finally { $process.Dispose() }
 }
 
-function Build-ToolchainScanner([string]$Stage, $Manifest, [switch]$WinLibsArchive) {
+function Build-ToolchainScanner([string]$Stage, $Manifest, [switch]$WinLibsArchive, [switch]$W64devkitArchive) {
     $options = @('ToolchainScan.c','-lcrypt32')
     if ($WinLibsArchive) { $options += '-DDEVCPP_WINLIBS_ARCHIVE' }
+    if ($W64devkitArchive) { $options += '-DDEVCPP_W64DEVKIT_ARCHIVE' }
     Build-PrivateDll $Stage (Get-ScannerBin $Manifest) 'ToolchainScan.dll' $options
 }
 
@@ -450,7 +454,8 @@ function New-WinLibsInstallerInputs([string]$Stage, $Kit, $Manifest, [string]$Pa
 }
 
 function Get-InstallerCompilerPlan([string]$Stage, $Layout, $Manifest, [switch]$FastPackaging,
-    [switch]$WinLibsArchive) {
+    [switch]$WinLibsArchive, [switch]$W64devkitArchive) {
+    if ($W64devkitArchive) { Assert-W64devkitArchiveOption $Layout.Kit.Id -FastPackaging:$FastPackaging }
     $WinLibsArchive = Resolve-WinLibsArchive $Layout.Kit.Id -Requested $PSBoundParameters['WinLibsArchive'] -FastPackaging:$FastPackaging
     $archive = $null
     $options = @('/V2', "/DDEVCPP_VARIANT=$($Layout.Kit.Tag)")
@@ -458,19 +463,24 @@ function Get-InstallerCompilerPlan([string]$Stage, $Layout, $Manifest, [switch]$
     $toolchainBytes = 0L
     if ($Layout.Kit.Toolchains.Count) {
         $payload = Join-Path $repo "build/staging/$($Layout.Kit.StageId)/payload"
-        Write-ToolchainInclude $Stage $Layout.Kit $Manifest $payload -WinLibsArchive:$WinLibsArchive
+        $modes = @{ WinLibsArchive = $WinLibsArchive; W64devkitArchive = $W64devkitArchive }
+        Write-ToolchainInclude $Stage $Layout.Kit $Manifest $payload @modes
         if ($WinLibsArchive) {
             $archive = New-WinLibsInstallerInputs $Stage $Layout.Kit $Manifest $payload "$repo/build/downloads/winlibs"
             $options += '/DDEVCPP_WINLIBS_ARCHIVE'
+        } elseif ($W64devkitArchive) {
+            [IO.File]::Copy("$repo/installer/W64devkitArchive.h", "$Stage/installer/W64devkitArchive.h")
+            $archive = New-W64devkitInstallerInputs $Stage $Layout.Kit $Manifest "$repo/build/downloads"
+            $options += '/DDEVCPP_W64DEVKIT_ARCHIVE'
         }
-        Build-ToolchainScanner $Stage $Manifest -WinLibsArchive:$WinLibsArchive
+        Build-ToolchainScanner $Stage $Manifest @modes
         $options += "/DDEVCPP_PAYLOAD=$payload"
         $toolchainBytes = (Get-Item -LiteralPath "$Stage\installer\ToolchainRepair.dat").Length
         $toolchainBytes += (Get-Item -LiteralPath "$Stage\installer\ToolchainScan.dll").Length
         if ($archive) {
             $archive | Add-Member NoteProperty ScannerHash (Get-FileHash -LiteralPath "$Stage/installer/ToolchainScan.dll").Hash
             foreach ($file in Get-ChildItem -LiteralPath $archive.Directory -File) { $toolchainBytes += $file.Length }
-            if ($toolchainBytes -gt (2GB - 256MB)) { throw 'WinLibs ZIP inputs exceed the NSIS size budget.' }
+            if ($toolchainBytes -gt (2GB - 256MB)) { throw 'Archive inputs exceed the NSIS size budget.' }
         } else { $toolchainBytes += $Manifest.totalBytes }
     }
     $otherBytes = 0L
@@ -482,8 +492,8 @@ function Get-InstallerCompilerPlan([string]$Stage, $Layout, $Manifest, [switch]$
     $mode = Get-InstallerCompression $toolchainBytes $otherBytes -FastPackaging:$FastPackaging
     if ($mode -eq 'store') { $options += '/DDEVCPP_FAST_PACKAGING' }
     if ($archive) {
-        # Non-solid mode lets SetCompress off preserve the two ZIP streams.
-        $mode = 'winlibs-zip'
+        # Non-solid mode lets SetCompress off preserve the upstream streams.
+        $mode = if ($W64devkitArchive) { 'w64devkit-7z' } else { 'winlibs-zip' }
         $options += '/DDEVCPP_LARGE_PAYLOAD'
     } elseif ($mode -eq 'zlib') {
         if ($FastPackaging) { Write-Host 'Uncompressed test payload too close to the NSIS size limit. Using zlib.' }
@@ -516,14 +526,15 @@ function Measure-InstallerPackagingStep([hashtable]$Metrics, [string]$Operation,
 
 function Invoke-InstallerCompiler([string]$Stage, $Layout, [string]$Compiler, $Manifest,
     [switch]$FastPackaging, [hashtable]$Metrics, [switch]$WinLibsArchive,
+    [switch]$W64devkitArchive,
     [ValidateSet('Default','PowerShell','Resource')][string]$BenchmarkVersionReader = 'Default') {
     $Metrics ??= @{}
-    $archiveOption = @{}
+    $archiveOption = @{ W64devkitArchive = $W64devkitArchive }
     if ($PSBoundParameters.ContainsKey('WinLibsArchive')) { $archiveOption.WinLibsArchive = $WinLibsArchive }
     $plan = Measure-InstallerPackagingStep $Metrics 'Prepare NSIS inputs' {
         Get-InstallerCompilerPlan $Stage $Layout $Manifest -FastPackaging:$FastPackaging @archiveOption
     }
-    if ($plan.Mode -ceq 'winlibs-zip') { $Metrics.Archive = $plan.Archive }
+    if ($plan.Mode -cin 'winlibs-zip','w64devkit-7z') { $Metrics.Archive = $plan.Archive }
     $options = $plan.Arguments
     $mode = $plan.Mode
     Write-Host "Compiling $($Layout.FileName) with NSIS ($mode)"

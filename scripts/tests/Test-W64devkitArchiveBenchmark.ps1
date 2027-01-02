@@ -1,7 +1,12 @@
 #requires -Version 7.0
-# Offline fixtures only. No NSIS, GCC, setup or self-extractor execution.
+# Offline fixtures only. -Native also compiles the scanner and its x86 test
+# host with the staged w64devkit. -Preprocess checks NSIS macro expansion only.
+[CmdletBinding()]
+param([switch]$Native, [switch]$Preprocess)
+
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
+if ($Preprocess -and !$Native) { throw '-Preprocess requires -Native.' }
 $scripts = Split-Path -Parent $PSScriptRoot
 . "$scripts/Import-BuildModules.ps1"
 Import-Module "$scripts/ArchiveBenchmark.psm1" -Scope Local
@@ -72,6 +77,8 @@ try {
     foreach ($name in 'README.md','Dockerfile','COPYING.MinGW-w64-runtime.txt','include/windows.h','include/with spaces.h') {
         [IO.File]::WriteAllText("$work/w64devkit/$name", "fixture $name")
     }
+    [IO.File]::WriteAllText("$work/w64devkit/include/empty.h", '')
+    [IO.File]::WriteAllText("$work/w64devkit/include/large [1].h", ('many buffers' * 60000))
     Push-Location -LiteralPath $work
     try {
         & $reader a -t7z -bso0 data.7z w64devkit
@@ -137,6 +144,10 @@ try {
         [IO.File]::AppendAllText("$root/toolchains/w64devkit/include/windows.h",'changed')
         Assert-Rejected { Assert-PackagedToolchains $release $id $root $work } 'differ'
         Write-Host "[OK] $id package commands, exact manifest, tamper checks and unchanged repair and uninstall data."
+    }
+    if ($Native) {
+        & "$PSScriptRoot/Test-NativeW64devkitArchive.ps1" -Work $work -Release $release -Manifest $manifest `
+            -Reader $reader -Preprocess:$Preprocess
     }
     $null = Get-ReleaseArchive $pkg $cache -Offline
 } finally {

@@ -12,6 +12,11 @@
 #ifdef DEVCPP_WINLIBS_ARCHIVE
 #include "WinLibsArchive.h"
 #include "WinLibsPins.h"
+#elif defined(DEVCPP_W64DEVKIT_ARCHIVE)
+#include "W64devkitPins.h"
+#endif
+#if defined(DEVCPP_WINLIBS_ARCHIVE) || defined(DEVCPP_W64DEVKIT_ARCHIVE)
+#define DEVCPP_ARCHIVE
 #endif
 
 typedef struct {
@@ -25,10 +30,14 @@ typedef struct {
     BCRYPT_HASH_HANDLE hash;
     BYTE buffer[256 * 1024];
     int count, corrupt, missing;
-#ifdef DEVCPP_WINLIBS_ARCHIVE
+#ifdef DEVCPP_ARCHIVE
     WCHAR root[MAX_PATH];
     BOOL existing;
+#ifdef DEVCPP_W64DEVKIT_ARCHIVE
+    Entry **requested;
+#else
     BYTE *requested;
+#endif
 #endif
     /* Damaged entries grow from the start, missing entries from the end. */
     Entry files[];
@@ -113,7 +122,7 @@ __declspec(dllexport) void WINAPI FreePlan(Plan *plan)
     if (!plan) return;
     if (plan->hash) BCryptDestroyHash(plan->hash);
     if (plan->provider) BCryptCloseAlgorithmProvider(plan->provider, 0);
-#ifdef DEVCPP_WINLIBS_ARCHIVE
+#ifdef DEVCPP_ARCHIVE
     free(plan->requested);
 #endif
     free(plan);
@@ -155,9 +164,9 @@ __declspec(dllexport) Plan *WINAPI ScanBundle(const WCHAR *root, const WCHAR *in
         !BCRYPT_SUCCESS(BCryptCreateHash(plan->provider, &plan->hash, NULL, 0,
               NULL, 0, BCRYPT_HASH_REUSABLE_FLAG))) goto failed;
     plan->count = count;
-#ifdef DEVCPP_WINLIBS_ARCHIVE
+#ifdef DEVCPP_ARCHIVE
     if (wcslen(root) >= MAX_PATH || strcmp(digest, index_pin)) goto failed;
-    plan->requested = calloc(count, 1);
+    plan->requested = calloc(count, sizeof *plan->requested);
     if (!plan->requested) goto failed;
     wcscpy(plan->root, root);
     plan->existing = existing;
@@ -179,6 +188,11 @@ __declspec(dllexport) Plan *WINAPI ScanBundle(const WCHAR *root, const WCHAR *in
         case DAMAGED_FILE: plan->files[plan->corrupt++] = entry; break;
         default: goto failed;
         }
+#ifdef DEVCPP_W64DEVKIT_ARCHIVE
+        /* Keep the repair rows addressable in the reader's stream order. */
+        if (state == MISSING_FILE) plan->requested[i] = &plan->files[count - plan->missing];
+        if (state == DAMAGED_FILE) plan->requested[i] = &plan->files[plan->corrupt - 1];
+#endif
     }
     if (*line) goto failed;
     free(data);
@@ -207,21 +221,26 @@ __declspec(dllexport) BOOL WINAPI VerifyBundle(Plan *plan)
     return TRUE;
 }
 
-#ifdef DEVCPP_WINLIBS_ARCHIVE
+#ifdef DEVCPP_W64DEVKIT_ARCHIVE
+#include "W64devkitArchive.h"
+#endif
+
+#ifdef DEVCPP_ARCHIVE
 /* Hold every pinned image open without write/delete sharing through unload.
    Never search PATH, the current directory or the installed compiler tree. */
 __declspec(dllexport) int WINAPI RestoreCompiler(Plan *plan, const WCHAR *source)
 {
     HANDLE locks[ARRAYSIZE(images)] = {0};
-    HMODULE reader = NULL;
-    int result = WINLIBS_INVALID_INPUT;
+    int result = -3; /* Invalid private input */
     if (!plan || !source || !*source) return result;
     DWORD attr = GetFileAttributesW(source);
     if ((attr & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != FILE_ATTRIBUTE_DIRECTORY)
         return result;
     for (size_t i = 0; i < ARRAYSIZE(images); ++i) {
-        if (GetModuleHandleW(images[i].name) ||
-            wcslen(source) + 1 + wcslen(images[i].name) >= MAX_PATH) goto done;
+        if (wcslen(source) + 1 + wcslen(images[i].name) >= MAX_PATH) goto done;
+#ifdef DEVCPP_WINLIBS_ARCHIVE
+        if (GetModuleHandleW(images[i].name)) goto done;
+#endif
         Entry entry;
         entry.size = images[i].size;
         if (!decode(images[i].sha, entry.hash)) goto done;
@@ -237,13 +256,17 @@ __declspec(dllexport) int WINAPI RestoreCompiler(Plan *plan, const WCHAR *source
     wcscpy(path, source);
     wcscat(path, L"\\");
     wcscat(path, images[0].name);
-    reader = LoadLibraryExW(path, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+#ifdef DEVCPP_W64DEVKIT_ARCHIVE
+    result = restore_w64devkit(plan, source, path);
+#else
+    HMODULE reader = LoadLibraryExW(path, NULL, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
     if (!reader) goto done;
     InstallWinLibsProc *install = (InstallWinLibsProc *)(void *)GetProcAddress(reader, "InstallWinLibs");
     if (install) result = install(source, plan->root, index_pin, x86_pin, x64_pin, map_pin,
                                   plan->requested, plan->count, plan->existing);
+    FreeLibrary(reader);
+#endif
 done:
-    if (reader) FreeLibrary(reader);
     for (size_t i = 0; i < ARRAYSIZE(locks); ++i)
         if (locks[i] && locks[i] != INVALID_HANDLE_VALUE) CloseHandle(locks[i]);
     return result;
