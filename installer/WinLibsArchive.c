@@ -338,7 +338,7 @@ done:
     return archive_read_free(zip) == ARCHIVE_OK && ok;
 }
 
-#ifdef DEVCPP_BENCHMARK_PARALLEL_RESTORE
+#ifdef DEVCPP_WINLIBS_PARALLEL_RESTORE
 typedef struct {
     Restore reader;
     int fd;
@@ -462,7 +462,7 @@ static int restore(const WCHAR *source, const WCHAR *root,
         (x64 = pinned(r, source, L"x64.zip", x64_sha, NULL)) < 0) goto done;
     result = WINLIBS_INVALID_ROOT;
     if (!prepare_root(r, existing)) goto done;
-#ifdef DEVCPP_BENCHMARK_PARALLEL_RESTORE
+#ifdef DEVCPP_WINLIBS_PARALLEL_RESTORE
     /* Create the only shared parent before either reader starts. Keep
        selective repairs on the normal path, even for a missing root. */
     WCHAR shared[MAX_PATH];
@@ -485,7 +485,7 @@ static int restore(const WCHAR *source, const WCHAR *root,
         result = WINLIBS_COPY_ERROR;
     if (result != WINLIBS_RESTORED) {
         cleanup(r);
-#ifdef DEVCPP_BENCHMARK_PARALLEL_RESTORE
+#ifdef DEVCPP_WINLIBS_PARALLEL_RESTORE
         if (made_shared) RemoveDirectoryW(shared);
 #endif
         if (r->created) RemoveDirectoryW(r->root);

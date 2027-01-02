@@ -19,6 +19,9 @@ Optional hashtable for preparation status and timings.
 .PARAMETER WinLibsArchive
 Both WinLibs kits use native ZIP restoration by default outside -FastPackaging.
 Use -WinLibsArchive:$false to test the grouped zlib fallback.
+.PARAMETER WinLibsParallelRestore
+Fresh WinLibs installations and compiler-free upgrades restore both ZIPs in parallel.
+Use -WinLibsParallelRestore:$false to test sequential ZIP restoration. Repairs stay sequential.
 .PARAMETER W64devkitArchive
 Both w64devkit kits use native 7z restoration by default outside -FastPackaging.
 Use -W64devkitArchive:$false to test the grouped solid LZMA fallback.
@@ -39,8 +42,6 @@ WinLibs runners on Full PRs, pushes and opt-in manual runs with -RunInstaller an
 .PARAMETER BenchmarkVersionReader
 Manual WinLibs lifecycle comparison only. Profile the selected bundle's version
 check with release compression. The compiler-free companion keeps its usual reader.
-.PARAMETER BenchmarkParallelRestore
-Manual WinLibs lifecycle comparison only. Build the native reader with two ZIP workers for fresh roots.
 #>
 [CmdletBinding()]
 param(
@@ -52,7 +53,7 @@ param(
     [hashtable]$PreparationMetrics = @{},
     [switch]$FastPackaging,
     [switch]$WinLibsArchive,
-    [switch]$BenchmarkParallelRestore,
+    [Alias('BenchmarkParallelRestore')][switch]$WinLibsParallelRestore,
     [switch]$W64devkitArchive,
     [switch]$CheckRepairRollback,
     [hashtable]$PackagingMetrics,
@@ -63,12 +64,6 @@ param(
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
-if ($BenchmarkParallelRestore -and (!$RunInstaller -or !$BundleOnly -or $FastPackaging -or
-    $BundleScenario -cne 'Full' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
-    $BenchmarkVersionReader -ne 'Default' -or !$WinLibsArchive -or
-    $Variant -cnotin 'winlibs-no-fonts','winlibs-fonts')) {
-    throw 'Parallel restoration requires a manual full native WinLibs ZIP lifecycle.'
-}
 if ($CheckRepairRollback -and (!$RunInstaller -or !$BundleOnly -or $FastPackaging -or
     $BundleScenario -cne 'Full' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
     $Variant -cnotin 'w64devkit-no-fonts','w64devkit-fonts')) {
@@ -103,6 +98,7 @@ $layout = Get-InstallerLayout $metadata
 $selected = Get-InstallerLayout $metadata -Variant $Variant
 $W64devkitArchive = Resolve-W64devkitArchive $selected.Kit.Id -Requested $PSBoundParameters['W64devkitArchive'] -FastPackaging:$FastPackaging
 $WinLibsArchive = Resolve-WinLibsArchive $selected.Kit.Id -Requested $PSBoundParameters['WinLibsArchive'] -FastPackaging:$FastPackaging
+$WinLibsParallelRestore = Resolve-WinLibsParallelRestore $WinLibsArchive -Requested $PSBoundParameters['WinLibsParallelRestore']
 if ($BundleOnly -and !$selected.Kit.Toolchains.Count) {
     throw '-BundleOnly requires a compiler bundle. Select one with -Variant.'
 }
@@ -604,7 +600,7 @@ try {
     if ($selected.Kit.Id -ne $layout.Kit.Id) {
         $setup = Invoke-InstallerCompiler $stage $selected $makeNsis -Manifest $manifest -FastPackaging:$FastPackaging `
             -Metrics $PackagingMetrics -BenchmarkVersionReader $BenchmarkVersionReader `
-            -WinLibsArchive:$WinLibsArchive -W64devkitArchive:$W64devkitArchive -BenchmarkParallelRestore:$BenchmarkParallelRestore
+            -WinLibsArchive:$WinLibsArchive -WinLibsParallelRestore:$WinLibsParallelRestore -W64devkitArchive:$W64devkitArchive
         $bundled = [pscustomobject]@{ Identity = $metadata; Setup = $setup }
     }
     if ($companion) {

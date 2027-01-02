@@ -1,13 +1,17 @@
 #requires -Version 7.0
 # Synthetic timings, text-only compiler trees and tiny ZIPs. Never run NSIS.
 # -Native also builds and exercises the x86 reader with staged WinLibs tools.
-# Add -ParallelRestore to exercise the opt-in two-reader build.
+# -Native uses the default parallel reader. Add -ParallelRestore:$false for sequential ZIPs.
 [CmdletBinding()]
 param([switch]$Native, [switch]$ParallelRestore)
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
-if ($ParallelRestore -and !$Native) { throw 'Parallel restoration fixtures require -Native.' }
+$restoreOptions = @{}
+if ($PSBoundParameters.ContainsKey('ParallelRestore')) {
+    if (!$Native) { throw 'ZIP restoration fixtures require -Native.' }
+    $restoreOptions.ParallelRestore = $ParallelRestore
+}
 $scripts = Split-Path -Parent $PSScriptRoot
 . "$scripts/Import-BuildModules.ps1"
 Import-Module "$scripts/WinLibsArchiveBenchmark.psm1" -Scope Local
@@ -71,17 +75,23 @@ $release = Get-ReleaseMetadata -Commit ('a' * 40)
 $kits = Get-InstallerOptions $release | Where-Object { $_.Format -eq 'nsis' -and $_.Status -eq 'Available' }
 foreach ($id in $kits.Variant) {
     $isWinLibs = $id -cin 'winlibs-no-fonts','winlibs-fonts'
-    if ((Resolve-WinLibsArchive $id) -ne $isWinLibs -or (Resolve-WinLibsArchive $id -FastPackaging) -or
-        (Resolve-WinLibsArchive $id -Requested $false)) {
+    $archive = Resolve-WinLibsArchive $id
+    if ($archive -ne $isWinLibs -or (Resolve-WinLibsArchive $id -FastPackaging) -or
+        (Resolve-WinLibsArchive $id -Requested $false) -or
+        (Resolve-WinLibsParallelRestore $archive) -ne $isWinLibs -or
+        (Resolve-WinLibsParallelRestore $archive -Requested $false)) {
         throw "Wrong release, fast or fallback packaging for $id."
     }
     if ($isWinLibs) {
-        if (!(Resolve-WinLibsArchive $id -Requested $true)) { throw "Explicit ZIP selection failed for $id." }
+        if (!(Resolve-WinLibsArchive $id -Requested $true) -or !(Resolve-WinLibsParallelRestore $archive -Requested $true)) {
+            throw "Explicit parallel ZIP selection failed for $id."
+        }
     } else {
         Assert-Rejected { Resolve-WinLibsArchive $id -Requested $true } 'requires a WinLibs kit'
+        Assert-Rejected { Resolve-WinLibsParallelRestore $archive -Requested $true } 'requires native WinLibs ZIPs'
     }
 }
-Write-Host '[OK] Native ZIP defaults only for both WinLibs release kits. Fast packaging and explicit fallback use grouped files.'
+Write-Host '[OK] Parallel ZIP defaults only for both WinLibs kits. Sequential ZIP and grouped fallbacks remain available.'
 $kit = $release.Installers['winlibs-no-fonts']
 $spec = $kit.Toolchains.winlibs
 $spec.tools = @{}
@@ -143,8 +153,8 @@ try {
     foreach ($id in 'winlibs-no-fonts','winlibs-fonts') {
         $layout = Get-InstallerLayout $release $id
         Assert-Rejected { Get-InstallerCompilerPlan $stage $layout $manifest -FastPackaging -WinLibsArchive } 'without -FastPackaging'
-        Assert-Rejected { Get-InstallerCompilerPlan $stage $layout $manifest -WinLibsArchive:$false -BenchmarkParallelRestore } 'requires native WinLibs ZIPs'
-        Assert-Rejected { Get-InstallerCompilerPlan $stage $layout $manifest -FastPackaging -BenchmarkParallelRestore } 'requires native WinLibs ZIPs'
+        Assert-Rejected { Get-InstallerCompilerPlan $stage $layout $manifest -WinLibsArchive:$false -WinLibsParallelRestore } 'requires native WinLibs ZIPs'
+        Assert-Rejected { Get-InstallerCompilerPlan $stage $layout $manifest -FastPackaging -WinLibsParallelRestore } 'requires native WinLibs ZIPs'
         & $windows { Write-ToolchainInclude @args -WinLibsArchive } $stage $layout.Kit $manifest $payload
         $nativeInclude = [IO.File]::ReadAllText("$stage/installer/ToolchainFiles.nsh")
         if (!$nativeInclude.Contains('!insertmacro RestoreWinLibsArchive') -or
@@ -158,7 +168,7 @@ try {
     foreach ($id in 'no-compiler-no-fonts','w64devkit-no-fonts') {
         $layout = Get-InstallerLayout $release $id
         Assert-Rejected { Get-InstallerCompilerPlan $stage $layout $manifest -WinLibsArchive } 'requires a WinLibs kit'
-        Assert-Rejected { Get-InstallerCompilerPlan $stage $layout $manifest -BenchmarkParallelRestore } 'requires native WinLibs ZIPs'
+        Assert-Rejected { Get-InstallerCompilerPlan $stage $layout $manifest -WinLibsParallelRestore } 'requires native WinLibs ZIPs'
     }
     & $prepare
     Write-Host '[OK] Both WinLibs defaults preserve the grouped fallback repair, ownership and removal commands.'
@@ -196,7 +206,7 @@ try {
     Assert-PackagedToolchains $release 'winlibs-fonts' $extracted $work
     if ($Native) {
         & "$PSScriptRoot/Test-NativeWinLibsArchive.ps1" -Work $work -Stage $stage -Probe $probe -Release $release `
-            -Reference $extracted -ParallelRestore:$ParallelRestore
+            -Reference $extracted @restoreOptions
     }
     [IO.File]::WriteAllText("$extracted/toolchains/winlibs/ucrt/x64/include/other.h", 'changed')
     Assert-Rejected { Assert-PackagedToolchains $release 'winlibs-fonts' $extracted $work } 'differ from the verified'

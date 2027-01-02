@@ -124,7 +124,8 @@ $module = Import-Module "$PSScriptRoot/../InstallerLifecycle.psm1" -Scope Local 
         if (!$options.RunInstaller -or !$options.BundleOnly -or $options.BundleScenario -cne 'Full' -or
             $options.Variant -cne $trial.Variant -or $options.ContainsKey('FastPackaging') -or
             $options.ContainsKey('BenchmarkVersionReader') -or $trial.VersionReader -cne 'Default' -or
-            $options.WinLibsArchive -ne $zip) {
+            $options.WinLibsArchive -ne $zip -or $options.ContainsKey('WinLibsParallelRestore') -ne $zip -or
+            ($zip -and $options.WinLibsParallelRestore -ne $false)) {
             throw 'Wrong settings for the native ZIP lifecycle comparison.'
         }
         $i = $trial.Iteration - 1
@@ -194,7 +195,7 @@ $module = Import-Module "$PSScriptRoot/../InstallerLifecycle.psm1" -Scope Local 
             $trial.Iteration -ne $native[$n].Iteration -or !$options.WinLibsArchive -or
             $options.BundleScenario -cne 'Full' -or !$options.RunInstaller -or !$options.BundleOnly -or
             $options.ContainsKey('FastPackaging') -or $options.ContainsKey('BenchmarkVersionReader') -or
-            [bool]$options['BenchmarkParallelRestore'] -ne $candidate) {
+            !$options.ContainsKey('WinLibsParallelRestore') -or $options.WinLibsParallelRestore -ne $candidate) {
             throw 'Expected alternating sequential and parallel native ZIP trials.'
         }
         $packaging.Mode = $trial.Mode
@@ -229,4 +230,4 @@ $module = Import-Module "$PSScriptRoot/../InstallerLifecycle.psm1" -Scope Local 
     Assert-Rejected $sample 'Inconsistent clean scenario'
 }
 Write-Host '[OK] Native ZIP and zlib full lifecycle options, alternating pairs, smoke report, timings and size limits for both kits.'
-Write-Host '[OK] Parallel ZIP opt-in, full lifecycle, reversal, clean verification, separate paired medians and missing trials.'
+Write-Host '[OK] Explicit sequential and parallel ZIP readers, full lifecycle, reversal, clean verification, paired medians and missing trials.'
