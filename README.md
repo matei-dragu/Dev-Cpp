@@ -706,6 +706,48 @@ in x64 PowerShell 7 on Windows. They simulate the transfer and packaging,
 check the workflow permissions and matrix, and verify plain-text samples
 without invoking Delphi, NSIS or GitHub.
 
+### Compare WinLibs release build times
+
+Phase 10.11.6 adds an optional `winlibs_rounds` choice to the private
+[hybrid workflow](scripts/workflows/release-hybrid.yml). Leave it at
+`0` for the normal six-kit build. After deploying the reviewed template,
+use the same five inputs and append `-f winlibs_rounds=1` for a smoke test
+or `-f winlibs_rounds=3` for paired medians. These options run the
+comparison alone and consume Windows runner minutes.
+
+| Mode | WinLibs inputs | ZIP inspection |
+| --- | --- | --- |
+| `baseline` | Restore the usual compiler download cache, fetch on a miss and stage each kit | Sequential |
+| `direct` | Download the pinned ZIPs and stage each kit | Sequential |
+| `parallel` | Download the pinned ZIPs and stage each kit | Concurrent x86 and x64 |
+| `prepared` | Share one verified set of compiler inputs across both kits and all rounds | Concurrent x86 and x64 |
+
+One Windows job stages the pinned downloads and prepares the compiler
+inputs. Only the prepared trials fetch that artifact by ID and check its
+SHA-256 against the producer's separate job output. They also check the
+source commit, toolchain pins and inventory. Both ZIPs must pass their
+hash checks before extraction. Copies between architectures wait for
+both workers. Every trial imports the same Delphi export, builds with
+release compression and runs the usual payload, compiler, debugger and
+profiler checks.
+
+Each round uses eight Windows jobs across the two font variants. Including
+preparation, the smoke test uses nine Windows jobs and three rounds use 25.
+The comparison reads existing caches without updating them. Each installer
+and checksum is saved in a separate private `trial-` artifact for one day.
+The comparison creates no release manifest and publishes nothing.
+
+The Actions summary shows elapsed time through the last trial, total
+Windows job time and per-kit timings through upload. The prepared path
+includes the full one-time preparation cost in each comparison. Three
+rounds with consistent baseline cache results are required for a verdict.
+Both kits must have a median below 60 seconds, beat their baseline medians
+and improve the median paired difference. Check the full six-kit workflow
+for regressions before adopting a faster mode.
+
+Run `./scripts/Test-BuildMode.ps1 -CheckWorkflow` with the local parser
+installed to exercise the offline workflow, synthetic ZIP and timing fixtures.
+
 ### Prepare a Delphi runner offline
 
 Phase 10.11.0 checks a dedicated Windows machine **before registration**.

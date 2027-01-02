@@ -19,6 +19,10 @@ Use -WinLibsParallelRestore:$false to restore them sequentially. Repairs stay se
 .PARAMETER W64devkitArchive
 Both w64devkit kits restore the pinned 7z archive by default.
 Use -W64devkitArchive:$false to package grouped files with solid LZMA.
+.PARAMETER BenchmarkParallelInspection
+Private WinLibs comparison only. Inspect the two packaged ZIPs concurrently.
+.PARAMETER BenchmarkInputsSha256
+Independent digest from the same run's WinLibs preparation job.
 #>
 [CmdletBinding(DefaultParameterSetName='Build')]
 param(
@@ -28,11 +32,20 @@ param(
     [Parameter(ParameterSetName='Build')][switch]$WinLibsArchive,
     [Parameter(ParameterSetName='Build')][switch]$WinLibsParallelRestore,
     [Parameter(ParameterSetName='Build')][switch]$W64devkitArchive,
+    [Parameter(ParameterSetName='Build')][switch]$BenchmarkParallelInspection,
+    [Parameter(ParameterSetName='Build')][ValidatePattern('\A[0-9a-f]{64}\z')][string]$BenchmarkInputsSha256,
     [switch]$Offline
 )
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
+if (($BenchmarkParallelInspection -or $BenchmarkInputsSha256) -and
+    (!$BenchmarkParallelInspection -or $CheckOnly -or $Offline -or
+     $Variant -cnotin 'winlibs-no-fonts','winlibs-fonts' -or
+     $env:GITHUB_REPOSITORY -cne 'matei-dragu/Dev-Cpp-Build' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
+     $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:DEVCPP_BUILD_SHA -cnotmatch '\A[0-9a-f]{40}\z')) {
+    throw 'Expected the private WinLibs release benchmark on a fresh hosted runner.'
+}
 . "$PSScriptRoot/Import-BuildModules.ps1"
 $metadata = Get-ReleaseMetadata
 if ($List) {
@@ -44,6 +57,7 @@ $layout = Get-InstallerLayout $metadata -Variant $Variant
 $W64devkitArchive = Resolve-W64devkitArchive $layout.Kit.Id -Requested $PSBoundParameters['W64devkitArchive']
 $WinLibsArchive = Resolve-WinLibsArchive $layout.Kit.Id -Requested $PSBoundParameters['WinLibsArchive']
 $WinLibsParallelRestore = Resolve-WinLibsParallelRestore $WinLibsArchive -Requested $PSBoundParameters['WinLibsParallelRestore']
+if ($BenchmarkParallelInspection -and !$WinLibsParallelRestore) { throw 'Benchmark requires parallel WinLibs ZIP packaging.' }
 $repo = Split-Path -Parent $PSScriptRoot
 $build = Join-Path $repo 'build'
 $output = Join-Path $build 'installers'
@@ -66,10 +80,13 @@ foreach ($file in $sources) {
 }
 $payload = @(Get-InstallerPayload $repo $layout)
 $manifest = $null
-if ($layout.Kit.Toolchains.Count) {
+$prepared = @{}
+if ($BenchmarkInputsSha256) {
+    $prepared.BenchmarkInputsSha256 = $BenchmarkInputsSha256
+} elseif ($layout.Kit.Toolchains.Count) {
     $manifest = Invoke-ToolchainStaging -Release $metadata -Variant $layout.Kit.Id -Offline:$Offline -CheckOnly:$CheckOnly -PassThru
 }
-if ($WinLibsArchive -or $W64devkitArchive) {
+if (($WinLibsArchive -or $W64devkitArchive) -and !$BenchmarkInputsSha256) {
     $id = if ($W64devkitArchive) { 'w64devkit' } else { 'winlibs' }
     foreach ($pkg in $layout.Kit.Toolchains[$id].packages) {
         # An existing stage can outlive the download cache. The packaging step
@@ -97,7 +114,8 @@ try {
     }
     $metrics = @{}
     $installer = Invoke-InstallerCompiler $stage $layout $compiler -Manifest $manifest -Metrics $metrics `
-        -WinLibsArchive:$WinLibsArchive -WinLibsParallelRestore:$WinLibsParallelRestore -W64devkitArchive:$W64devkitArchive
+        -WinLibsArchive:$WinLibsArchive -WinLibsParallelRestore:$WinLibsParallelRestore -W64devkitArchive:$W64devkitArchive @prepared
+    if ($BenchmarkInputsSha256) { $manifest = $metrics.Archive.Manifest }
 
     # Inspect the archive without executing setup or changing the registry.
     $reader = Get-ArchiveReader $tools.sevenZip "$build\downloads" $stage -Offline:$Offline
@@ -105,7 +123,11 @@ try {
     $extracted = Join-Path $stage 'Installed Dev-Cpp'
     & $reader x -tNsis -y -bso0 "-o$extracted" -- $installer
     if ($LASTEXITCODE) { throw "Cannot inspect $installer." }
-    if ($WinLibsArchive) { Expand-WinLibsInstaller $extracted $metrics.Archive }
+    if ($WinLibsArchive) {
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        Expand-WinLibsInstaller $extracted $metrics.Archive -Parallel:$BenchmarkParallelInspection
+        Write-Host "[OK] Inspected WinLibs ZIPs in $($timer.ElapsedMilliseconds) ms (parallel=$BenchmarkParallelInspection)."
+    }
     if ($W64devkitArchive) { Expand-W64devkitInstaller $extracted $metrics.Archive $reader }
     if (!$layout.Kit.Fonts -and (Test-Path -LiteralPath "$extracted\BundledFonts")) {
         throw 'Unexpected fonts in the font-free installer.'
@@ -119,7 +141,8 @@ try {
     Assert-NoLegacyLaunchers $extracted
     if (!(Get-Item -LiteralPath "$extracted\uninstall.exe").Length) { throw 'Empty uninstaller.' }
     Write-Host "[OK] Verified $($payload.Count) packaged files and the presence of the uninstaller."
-    if ($manifest) {
+    if ($layout.Kit.Toolchains.Count) {
+        if (!$manifest) { throw 'Missing compiler inventory for release verification.' }
         & "$PSScriptRoot\Test-Toolchains.ps1" -StagedVariant $layout.Kit.Id -InstalledRoot $extracted
     } elseif (Test-Path -LiteralPath "$extracted\toolchains") {
         throw 'Unexpected compiler payload in the compiler-free installer.'
