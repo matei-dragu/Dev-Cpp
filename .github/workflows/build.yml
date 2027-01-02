@@ -18,7 +18,7 @@ on:
         type: boolean
         default: false
       fast_packaging:
-        description: Use pull request packaging for disposable installer tests (Full only)
+        description: Use uncompressed test installers with a size fallback (Full only)
         type: boolean
         default: false
 
@@ -78,10 +78,9 @@ jobs:
           "installer_matrix=$matrix" >> $env:GITHUB_OUTPUT
           "Validation mode — $mode" >> $env:GITHUB_STEP_SUMMARY
           if ($mode -eq 'full') {
-            $manual = $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch'
-            $fastPackaging = $env:GITHUB_EVENT_NAME -eq 'pull_request' -or ($manual -and $env:FAST_PACKAGING -eq 'true')
+            $fastPackaging = $env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $env:FAST_PACKAGING -eq 'true'
             "fast_packaging=$fastPackaging" >> $env:GITHUB_OUTPUT
-            $policy = if ($fastPackaging) { 'pull request' } else { 'release' }
+            $policy = if ($fastPackaging) { 'uncompressed with size fallback' } else { 'release' }
             $layout = if (($matrix | ConvertFrom-Json).include.scenario -ccontains 'CleanInstall') { 'split' } else { 'combined' }
             "Installer packaging policy — $policy. WinLibs scenarios — $layout." >> $env:GITHUB_STEP_SUMMARY
           }

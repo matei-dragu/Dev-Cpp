@@ -35,7 +35,7 @@ Optional list of live installer operations, results and timings in execution ord
 Compile-only runs leave this list empty.
 .PARAMETER BundleScenario
 Full runs both bundle scenarios. CleanInstall and UpgradeRepair are for separate
-WinLibs runners on Full PRs and opt-in manual runs with -RunInstaller and -BundleOnly.
+WinLibs runners on Full PRs, pushes and opt-in manual runs with -RunInstaller and -BundleOnly.
 .PARAMETER BenchmarkVersionReader
 Manual WinLibs lifecycle comparison only. Profile the selected bundle's version
 check with release compression. The compiler-free companion keeps its usual reader.
