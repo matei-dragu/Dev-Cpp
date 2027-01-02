@@ -350,6 +350,12 @@ function Resolve-WinLibsArchive([string]$Variant, [Nullable[bool]]$Requested, [s
     return $Requested ?? $eligible
 }
 
+function Resolve-WinLibsParallelRestore([bool]$WinLibsArchive, [Nullable[bool]]$Requested) {
+    # An explicit false keeps native ZIP packaging with the sequential reader.
+    if ($Requested -and !$WinLibsArchive) { throw 'Parallel restoration requires native WinLibs ZIPs.' }
+    return $Requested ?? $WinLibsArchive
+}
+
 function Get-InstallerCompression([long]$ToolchainBytes, [long]$OtherBytes, [switch]$FastPackaging) {
     if ($FastPackaging) {
         # Reserve 128 MiB below the NSIS 2 GiB limit for headers, file tables
@@ -414,7 +420,7 @@ function Copy-WinLibsRuntime([string]$Bin, $Manifest, [string]$Dir) {
 }
 
 function New-WinLibsInstallerInputs([string]$Stage, $Kit, $Manifest, [string]$Payload, [string]$Cache,
-    [switch]$BenchmarkParallelRestore) {
+    [switch]$WinLibsParallelRestore) {
     $dir = Join-Path $Stage 'WinLibs'
     $archive = New-WinLibsArchiveInputs $dir $Manifest $Kit.Toolchains.winlibs.packages $Cache
     $bin = Get-ScannerBin $Manifest
@@ -433,7 +439,7 @@ function New-WinLibsInstallerInputs([string]$Stage, $Kit, $Manifest, [string]$Pa
         }
     }
     $readerOptions = @('WinLibsArchive.c',"$dir/libarchive-13.dll")
-    if ($BenchmarkParallelRestore) { $readerOptions += '-DDEVCPP_BENCHMARK_PARALLEL_RESTORE' }
+    if ($WinLibsParallelRestore) { $readerOptions += '-DDEVCPP_WINLIBS_PARALLEL_RESTORE' }
     Build-PrivateDll $Stage $bin "$dir/WinLibsArchive.dll" $readerOptions
     $pins['WinLibsArchive.dll'] = (Get-FileHash -LiteralPath "$dir/WinLibsArchive.dll").Hash
     $pins['ToolchainRepair.dat'] = (Get-FileHash -LiteralPath "$Stage/installer/ToolchainRepair.dat").Hash
@@ -457,10 +463,10 @@ function New-WinLibsInstallerInputs([string]$Stage, $Kit, $Manifest, [string]$Pa
 }
 
 function Get-InstallerCompilerPlan([string]$Stage, $Layout, $Manifest, [switch]$FastPackaging,
-    [switch]$WinLibsArchive, [switch]$W64devkitArchive, [switch]$BenchmarkParallelRestore) {
+    [switch]$WinLibsArchive, [switch]$W64devkitArchive, [switch]$WinLibsParallelRestore) {
     $W64devkitArchive = Resolve-W64devkitArchive $Layout.Kit.Id -Requested $PSBoundParameters['W64devkitArchive'] -FastPackaging:$FastPackaging
     $WinLibsArchive = Resolve-WinLibsArchive $Layout.Kit.Id -Requested $PSBoundParameters['WinLibsArchive'] -FastPackaging:$FastPackaging
-    if ($BenchmarkParallelRestore -and !$WinLibsArchive) { throw 'Parallel restoration requires native WinLibs ZIPs.' }
+    $WinLibsParallelRestore = Resolve-WinLibsParallelRestore $WinLibsArchive -Requested $PSBoundParameters['WinLibsParallelRestore']
     $archive = $null
     $options = @('/V2', "/DDEVCPP_VARIANT=$($Layout.Kit.Tag)")
     if ($Layout.Kit.Fonts) { $options += '/DDEVCPP_FONTS' }
@@ -471,7 +477,7 @@ function Get-InstallerCompilerPlan([string]$Stage, $Layout, $Manifest, [switch]$
         Write-ToolchainInclude $Stage $Layout.Kit $Manifest $payload @modes
         if ($WinLibsArchive) {
             $archive = New-WinLibsInstallerInputs $Stage $Layout.Kit $Manifest $payload "$repo/build/downloads/winlibs" `
-                -BenchmarkParallelRestore:$BenchmarkParallelRestore
+                -WinLibsParallelRestore:$WinLibsParallelRestore
             $options += '/DDEVCPP_WINLIBS_ARCHIVE'
         } elseif ($W64devkitArchive) {
             [IO.File]::Copy("$repo/installer/W64devkitArchive.h", "$Stage/installer/W64devkitArchive.h")
@@ -499,7 +505,7 @@ function Get-InstallerCompilerPlan([string]$Stage, $Layout, $Manifest, [switch]$
     if ($archive) {
         # Non-solid mode lets SetCompress off preserve the upstream streams.
         $mode = if ($W64devkitArchive) { 'w64devkit-7z' } else { 'winlibs-zip' }
-        if ($BenchmarkParallelRestore) { $mode = 'winlibs-zip-parallel' }
+        if ($WinLibsParallelRestore) { $mode = 'winlibs-zip-parallel' }
         $options += '/DDEVCPP_LARGE_PAYLOAD'
     } elseif ($mode -eq 'zlib') {
         if ($FastPackaging) { Write-Host 'Uncompressed test payload too close to the NSIS size limit. Using zlib.' }
@@ -532,12 +538,12 @@ function Measure-InstallerPackagingStep([hashtable]$Metrics, [string]$Operation,
 
 function Invoke-InstallerCompiler([string]$Stage, $Layout, [string]$Compiler, $Manifest,
     [switch]$FastPackaging, [hashtable]$Metrics, [switch]$WinLibsArchive,
-    [switch]$W64devkitArchive, [switch]$BenchmarkParallelRestore,
+    [switch]$W64devkitArchive, [switch]$WinLibsParallelRestore,
     [ValidateSet('Default','PowerShell','Resource')][string]$BenchmarkVersionReader = 'Default') {
     $Metrics ??= @{}
-    # Omitted switches use the kit default. Explicit false selects grouped files.
+    # Preserve explicit opt-outs from archive packaging or parallel restoration.
     $archiveOption = @{}
-    foreach ($option in 'WinLibsArchive','W64devkitArchive','BenchmarkParallelRestore') {
+    foreach ($option in 'WinLibsArchive','W64devkitArchive','WinLibsParallelRestore') {
         if ($PSBoundParameters.ContainsKey($option)) { $archiveOption[$option] = $PSBoundParameters[$option] }
     }
     $plan = Measure-InstallerPackagingStep $Metrics 'Prepare NSIS inputs' {
@@ -572,4 +578,4 @@ function Invoke-InstallerCompiler([string]$Stage, $Layout, [string]$Compiler, $M
     return $package.FullName
 }
 
-Export-ModuleMember -Function Remove-BuildStage, Set-InstallerRelease, Get-NsisScripts, Get-InstallerOptions, Get-InstallerLayout, Copy-InstallerInputs, Copy-InstallerFonts, New-InstallerTestInputs, Assert-NoLegacyLaunchers, Get-InstallerPayload, Get-PayloadFiles, Resolve-WinLibsArchive, Get-InstallerCompression, Get-InstallerCompilerPlan, Measure-InstallerPackagingStep, Invoke-InstallerCompiler
+Export-ModuleMember -Function Remove-BuildStage, Set-InstallerRelease, Get-NsisScripts, Get-InstallerOptions, Get-InstallerLayout, Copy-InstallerInputs, Copy-InstallerFonts, New-InstallerTestInputs, Assert-NoLegacyLaunchers, Get-InstallerPayload, Get-PayloadFiles, Resolve-WinLibsArchive, Resolve-WinLibsParallelRestore, Get-InstallerCompression, Get-InstallerCompilerPlan, Measure-InstallerPackagingStep, Invoke-InstallerCompiler

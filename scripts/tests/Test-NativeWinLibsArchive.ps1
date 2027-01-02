@@ -7,7 +7,7 @@ param(
     [Parameter(Mandatory)]$Probe,
     [Parameter(Mandatory)]$Release,
     [Parameter(Mandatory)][string]$Reference,
-    [switch]$ParallelRestore
+    [switch]$ParallelRestore = $true
 )
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
@@ -39,7 +39,7 @@ $flags = '-m32','-std=c11','-Os','-Wall','-Wextra','-Werror','-static-libgcc'
 $dll = Join-Path $Work 'WinLibsArchive.dll'
 $driver = Join-Path $Work 'WinLibsArchiveHost.exe'
 $readerFlags = $flags
-if ($ParallelRestore) { $readerFlags += '-DDEVCPP_BENCHMARK_PARALLEL_RESTORE' }
+if ($ParallelRestore) { $readerFlags += '-DDEVCPP_WINLIBS_PARALLEL_RESTORE' }
 $null = Invoke-FixtureTool "$bin/gcc.exe" ($readerFlags + @('-shared','-Wl,--kill-at',
     "$repo/installer/WinLibsArchive.c","$bin/libarchive-13.dll",'-lbcrypt','-o',$dll))
 $null = Invoke-FixtureTool "$bin/gcc.exe" ($flags + @('-municode',"$PSScriptRoot/WinLibsArchiveHost.c",'-o',$driver))
@@ -224,6 +224,10 @@ function Assert-Install([string]$Expected, [int]$Existing = 1) {
     }
 }
 
+# Exercise the production default unless the caller explicitly selects a reader.
+$planOptions = @{}
+if ($PSBoundParameters.ContainsKey('ParallelRestore')) { $planOptions.WinLibsParallelRestore = $ParallelRestore }
+$expectedMode = if ($ParallelRestore) { 'winlibs-zip-parallel' } else { 'winlibs-zip' }
 foreach ($variant in 'winlibs-no-fonts','winlibs-fonts') {
     $layout = Get-InstallerLayout $Release $variant
     $output = Join-Path $Work $variant
@@ -235,16 +239,21 @@ foreach ($variant in 'winlibs-no-fonts','winlibs-fonts') {
         if (!(Get-Item -LiteralPath "$output/installer/ToolchainScan.dll").Length) { throw 'Empty scanner.' }
     }
     $plan = & (Get-Module WindowsBuild) {
-        param($repo,$compilerBin,$toolStage,$stage,$layout,$manifest,$parallel)
+        param($repo,$compilerBin,$toolStage,$stage,$layout,$manifest,$options)
         $copyRuntime = ${function:Copy-WinLibsRuntime}
         function Get-ScannerBin { $compilerBin }
         function Copy-WinLibsRuntime { & $copyRuntime $args[0] $toolStage $args[2] }
-        Get-InstallerCompilerPlan $stage $layout $manifest -BenchmarkParallelRestore:$parallel
-    } $fixture $bin $tools $output $layout $inventory $ParallelRestore
-    $expectedMode = if ($ParallelRestore) { 'winlibs-zip-parallel' } else { 'winlibs-zip' }
+        Get-InstallerCompilerPlan $stage $layout $manifest @options
+    } $fixture $bin $tools $output $layout $inventory $planOptions
     if ($plan.Mode -cne $expectedMode -or '/DDEVCPP_WINLIBS_ARCHIVE' -cnotin $plan.Arguments -or
         '/DDEVCPP_LARGE_PAYLOAD' -cnotin $plan.Arguments -or
         ('/DDEVCPP_FONTS' -cin $plan.Arguments) -ne $layout.Kit.Fonts) { throw "Wrong flags for $variant." }
+    # Both readers produce the same files. Check the built DLL independently of its mode label.
+    $imports = Invoke-FixtureTool "$bin/objdump.exe" @('-p', "$output/WinLibs/WinLibsArchive.dll")
+    if ($imports.Contains('CreateThreadpoolWork') -ne $ParallelRestore -or
+        $imports.Contains('WaitForThreadpoolWorkCallbacks') -ne $ParallelRestore) {
+        throw "Unexpected ZIP reader for $variant ($expectedMode)."
+    }
     # Recreate 7-Zip's private file tree from the exact generated file list.
     $raw = Join-Path $output 'inspected'
     $plugins = Join-Path $raw '$PLUGINSDIR'
@@ -311,5 +320,17 @@ foreach ($variant in 'winlibs-no-fonts','winlibs-fonts') {
     [IO.File]::Delete("$root/user.txt")
     Assert-PackagedToolchains $Release $variant $kit $Work
     Remove-BuildStage $root $parent
-    Write-Host "[OK] $variant private dependencies, raw inspection, clean restore, intact scan, tamper rejection, rollback and selective retry."
+
+    # A compiler-free upgrade and a missing owned tree both start without a
+    # compiler directory. Only the upgrade has no registered bundle.
+    $settings = "$kit/settings.ini"
+    [IO.File]::WriteAllText($settings, 'preserve')
+    foreach ($existing in 0,1) {
+        Assert-Install "$($inventory.fileCount) 0 1" $existing
+        Assert-PackagedToolchains $Release $variant $kit $Work
+        if ([IO.File]::ReadAllText($settings) -cne 'preserve') { throw 'Existing application settings changed.' }
+        Remove-BuildStage $root $parent
+    }
+    [IO.File]::Delete($settings)
+    Write-Host "[OK] $variant ($expectedMode) clean install, compiler-free upgrade, missing bundle, intact scan, tamper rejection, rollback and selective repair."
 }

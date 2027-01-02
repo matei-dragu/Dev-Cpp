@@ -945,15 +945,22 @@ apply to each kit independently.
 
 #### Native WinLibs ZIP restoration
 
-As of Phase 10.9.2, `Build-Installer.ps1` and `Test-Installer.ps1` use
-`winlibs-zip` for both WinLibs variants by default. This includes GitHub
-release builds and automatic Full validation. To use the previous grouped
-zlib packaging, pass `-WinLibsArchive:$false` to either script. Missing or
-invalid ZIP inputs fail verification instead of silently changing modes.
+As of Phase 10.10.3, `Build-Installer.ps1` and `Test-Installer.ps1` default
+to `winlibs-zip-parallel` for both WinLibs kits, including GitHub release
+builds and automatic Full validation. Fresh installs and upgrades from a
+compiler-free kit extract the x86 and x64 ZIPs concurrently into separate
+directories. Each reader has its own buffer and SHA-256 state. Both finish
+before setup copies duplicates or rolls back a failure. Selective repairs
+of an existing bundle stay sequential.
+
+Both scripts support two explicit fallbacks. Use `-WinLibsParallelRestore:$false`
+to read the same ZIPs sequentially (`winlibs-zip`), or `-WinLibsArchive:$false`
+to package grouped files with zlib. Missing or invalid ZIP inputs fail
+verification. Setup never switches modes on a verification failure.
 
 The optional `-FastPackaging` mode uses grouped files. Explicit
-`-WinLibsArchive` requires a WinLibs kit and cannot be combined with
-`-FastPackaging`.
+`-WinLibsArchive` requires a WinLibs kit without `-FastPackaging`.
+Enabling `-WinLibsParallelRestore` requires native WinLibs ZIP packaging.
 
 The build removes duplicates from temporary ZIP copies and stores the
 remaining compressed entries directly in setup. It builds a private x86
@@ -994,10 +1001,11 @@ gh workflow run benchmark-winlibs.yml --repo matei-dragu/Dev-Cpp --ref master -f
 
 One disposable Windows runner tests the two WinLibs kits, first without
 fonts and then with fonts. Each kit gets a fresh grouped zlib build and
-a fresh native ZIP build. Both use the default version reader and
-stand-ins for the Delphi applications. Each trial runs the full clean
-install, compiler, downgrade, upgrade, repair, ownership and uninstall
-checks. A failed check stops the comparison. The job uploads no installers.
+a fresh native ZIP build with the original sequential reader. Both use
+the default version reader and stand-ins for the Delphi applications.
+Each trial runs the full clean install, compiler, downgrade, upgrade,
+repair, ownership and uninstall checks. A failed check stops the comparison.
+The job uploads no installers.
 
 Use `rounds=3` for twelve trials. Round two reverses both the kit order
 and the packaging order. The summary reports each kit separately, including
@@ -1015,23 +1023,19 @@ The comparison leaves PR, push and release settings unchanged.
 
 #### Compare sequential and parallel WinLibs ZIP restoration
 
-Phase 10.10.2 adds `compare_parallel_restore` to **Benchmark WinLibs packaging**.
-Select it alone. The default installer still reads the x86 and x64 ZIPs
-sequentially. The experimental reader extracts them concurrently into
-separate directories on fresh installs and compiler-free upgrades. Each
-reader has its own buffer and SHA-256 state. Both finish before duplicate
-files are copied or a failed restore is rolled back. Selective repair of an
-existing bundle stays sequential.
+Select `compare_parallel_restore` alone in **Benchmark WinLibs packaging**.
+The benchmark explicitly selects the sequential reader for the baseline
+and the parallel reader for the comparison, regardless of the kit default.
 
 For a local check with staged WinLibs x86 tools, run the synthetic archive
 fixtures in both modes. Neither command generates an installer.
 
 ```powershell
 ./scripts/tests/Test-WinLibsArchiveBenchmark.ps1 -Native
-./scripts/tests/Test-WinLibsArchiveBenchmark.ps1 -Native -ParallelRestore
+./scripts/tests/Test-WinLibsArchiveBenchmark.ps1 -Native -ParallelRestore:$false
 ```
 
-After merge, use this manual GitHub Actions command for a four-trial smoke test.
+Use this manual GitHub Actions command for a four-trial smoke test.
 
 ```powershell
 gh workflow run benchmark-winlibs.yml --repo matei-dragu/Dev-Cpp --ref master -f rounds=1 -f compare_parallel_restore=true
@@ -1046,7 +1050,7 @@ differences (parallel minus sequential) separately for each font variant.
 Look for a decrease in both clean setup time and the clean scenario total
 for both kits. The latter includes setup, compiler tests, downgrade rejection,
 removal and their verification steps. Review upgrade, repair and total trial
-times before rollout. The **under 60 seconds** goal applies to each complete
+times for regressions. The **under 60 seconds** goal applies to each complete
 CI clean-install job. Measure it separately since these trials share checkout,
 downloads and initial staging.
 

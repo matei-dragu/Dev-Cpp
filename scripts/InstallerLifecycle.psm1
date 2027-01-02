@@ -45,7 +45,8 @@ function Get-LifecycleInstallerOptions($Trial) {
         $options.CheckRepairRollback = $true
     } else {
         $options.WinLibsArchive = $Trial.Mode -cin 'winlibs-zip','winlibs-zip-parallel'
-        if ($Trial.Mode -ceq 'winlibs-zip-parallel') { $options.BenchmarkParallelRestore = $true }
+        # Keep the original native ZIP baseline sequential in both comparisons.
+        if ($options.WinLibsArchive) { $options.WinLibsParallelRestore = $Trial.Mode -ceq 'winlibs-zip-parallel' }
     }
     if ($Trial.VersionReader -cne 'Default') { $options.BenchmarkVersionReader = $Trial.VersionReader }
     return $options

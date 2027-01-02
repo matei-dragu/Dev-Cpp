@@ -13,6 +13,9 @@ Use only cached compiler archives and the pinned archive reader.
 .PARAMETER WinLibsArchive
 Both WinLibs kits restore the two pinned ZIPs by default. Use -WinLibsArchive:$false
 to package grouped files with zlib instead.
+.PARAMETER WinLibsParallelRestore
+Fresh WinLibs installations and compiler-free upgrades restore both ZIPs in parallel.
+Use -WinLibsParallelRestore:$false to restore them sequentially. Repairs stay sequential.
 .PARAMETER W64devkitArchive
 Both w64devkit kits restore the pinned 7z archive by default.
 Use -W64devkitArchive:$false to package grouped files with solid LZMA.
@@ -23,6 +26,7 @@ param(
     [Parameter(ParameterSetName='Build')][string]$Variant,
     [Parameter(ParameterSetName='Build')][switch]$CheckOnly,
     [Parameter(ParameterSetName='Build')][switch]$WinLibsArchive,
+    [Parameter(ParameterSetName='Build')][switch]$WinLibsParallelRestore,
     [Parameter(ParameterSetName='Build')][switch]$W64devkitArchive,
     [switch]$Offline
 )
@@ -39,6 +43,7 @@ if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw 'Use 64-bit PowerShe
 $layout = Get-InstallerLayout $metadata -Variant $Variant
 $W64devkitArchive = Resolve-W64devkitArchive $layout.Kit.Id -Requested $PSBoundParameters['W64devkitArchive']
 $WinLibsArchive = Resolve-WinLibsArchive $layout.Kit.Id -Requested $PSBoundParameters['WinLibsArchive']
+$WinLibsParallelRestore = Resolve-WinLibsParallelRestore $WinLibsArchive -Requested $PSBoundParameters['WinLibsParallelRestore']
 $repo = Split-Path -Parent $PSScriptRoot
 $build = Join-Path $repo 'build'
 $output = Join-Path $build 'installers'
@@ -92,7 +97,7 @@ try {
     }
     $metrics = @{}
     $installer = Invoke-InstallerCompiler $stage $layout $compiler -Manifest $manifest -Metrics $metrics `
-        -WinLibsArchive:$WinLibsArchive -W64devkitArchive:$W64devkitArchive
+        -WinLibsArchive:$WinLibsArchive -WinLibsParallelRestore:$WinLibsParallelRestore -W64devkitArchive:$W64devkitArchive
 
     # Inspect the archive without executing setup or changing the registry.
     $reader = Get-ArchiveReader $tools.sevenZip "$build\downloads" $stage -Offline:$Offline
