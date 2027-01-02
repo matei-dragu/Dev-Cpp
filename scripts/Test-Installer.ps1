@@ -39,6 +39,8 @@ WinLibs runners on Full PRs, pushes and opt-in manual runs with -RunInstaller an
 .PARAMETER BenchmarkVersionReader
 Manual WinLibs lifecycle comparison only. Profile the selected bundle's version
 check with release compression. The compiler-free companion keeps its usual reader.
+.PARAMETER BenchmarkParallelRestore
+Manual WinLibs lifecycle comparison only. Build the native reader with two ZIP workers for fresh roots.
 #>
 [CmdletBinding()]
 param(
@@ -50,6 +52,7 @@ param(
     [hashtable]$PreparationMetrics = @{},
     [switch]$FastPackaging,
     [switch]$WinLibsArchive,
+    [switch]$BenchmarkParallelRestore,
     [switch]$W64devkitArchive,
     [switch]$CheckRepairRollback,
     [hashtable]$PackagingMetrics,
@@ -60,6 +63,12 @@ param(
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
+if ($BenchmarkParallelRestore -and (!$RunInstaller -or !$BundleOnly -or $FastPackaging -or
+    $BundleScenario -cne 'Full' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
+    $BenchmarkVersionReader -ne 'Default' -or !$WinLibsArchive -or
+    $Variant -cnotin 'winlibs-no-fonts','winlibs-fonts')) {
+    throw 'Parallel restoration requires a manual full native WinLibs ZIP lifecycle.'
+}
 if ($CheckRepairRollback -and (!$RunInstaller -or !$BundleOnly -or $FastPackaging -or
     $BundleScenario -cne 'Full' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
     $Variant -cnotin 'w64devkit-no-fonts','w64devkit-fonts')) {
@@ -595,7 +604,7 @@ try {
     if ($selected.Kit.Id -ne $layout.Kit.Id) {
         $setup = Invoke-InstallerCompiler $stage $selected $makeNsis -Manifest $manifest -FastPackaging:$FastPackaging `
             -Metrics $PackagingMetrics -BenchmarkVersionReader $BenchmarkVersionReader `
-            -WinLibsArchive:$WinLibsArchive -W64devkitArchive:$W64devkitArchive
+            -WinLibsArchive:$WinLibsArchive -W64devkitArchive:$W64devkitArchive -BenchmarkParallelRestore:$BenchmarkParallelRestore
         $bundled = [pscustomobject]@{ Identity = $metadata; Setup = $setup }
     }
     if ($companion) {

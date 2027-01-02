@@ -45,7 +45,7 @@ $module = Import-Module "$PSScriptRoot/../InstallerLifecycle.psm1" -Scope Local 
         'Reject unmanaged compiler directory'
         'Total lifecycle'
     )) {
-        [pscustomobject]@{ Operation = $step; Result = 'success'; Duration = '00:00:00.10' }
+        [pscustomobject]@{ Operation = $step; Result = 'success'; Duration = '00:00:00.10'; Verification = '-' }
     })
     # A faster version check moves half a second into setup. Independent medians
     # would give a one-second difference on the first kit instead of two.
@@ -174,5 +174,59 @@ $module = Import-Module "$PSScriptRoot/../InstallerLifecycle.psm1" -Scope Local 
     $live[8].Result = 'success'
     $live[7].Duration = '-00:00:00.10'
     Assert-Rejected $sample 'Invalid lifecycle duration'
+
+    $parallel = @(Get-LifecycleSchedule 3 -CompareParallelRestore)
+    Assert-Rejected { Get-LifecycleSchedule 1 -CompareNativeArchive -CompareParallelRestore } 'alone'
+    Assert-Rejected { Get-LifecycleSchedule 1 -W64devkitVariant w64devkit-fonts -CompareParallelRestore } 'alone'
+    if ($parallel.Count -ne 12 -or @(Get-LifecycleSchedule 1 -CompareParallelRestore).Count -ne 4) {
+        throw 'Incorrect parallel ZIP trial count.'
+    }
+    foreach ($step in $live[0,2,3]) { $step.Verification = '00:00:00.10' }
+    $live[7].Duration = '00:00:00.10'
+    $live[-1].Duration = '00:00:40.00'
+    $packaging.Timings['Compile installer'].Duration = [timespan]::FromSeconds(10)
+    $pairs = @(for ($n = 0; $n -lt $parallel.Count; $n++) {
+        $trial = $parallel[$n]
+        $candidate = $native[$n].Mode -ceq 'winlibs-zip'
+        $expected = if ($candidate) { 'winlibs-zip-parallel' } else { 'winlibs-zip' }
+        $options = Get-LifecycleInstallerOptions $trial
+        if ($trial.Mode -cne $expected -or $trial.Variant -cne $native[$n].Variant -or
+            $trial.Iteration -ne $native[$n].Iteration -or !$options.WinLibsArchive -or
+            $options.BundleScenario -cne 'Full' -or !$options.RunInstaller -or !$options.BundleOnly -or
+            $options.ContainsKey('FastPackaging') -or $options.ContainsKey('BenchmarkVersionReader') -or
+            [bool]$options['BenchmarkParallelRestore'] -ne $candidate) {
+            throw 'Expected alternating sequential and parallel native ZIP trials.'
+        }
+        $packaging.Mode = $trial.Mode
+        $times = if (!$candidate) { 18,23,24 } elseif ($trial.Variant -ceq 'winlibs-fonts') { 19,24,25 } else { 12,22,10 }
+        $live[0].Duration = [timespan]::FromSeconds($times[$trial.Iteration - 1]).ToString()
+        Get-LifecycleSample $trial $packaging $live ([timespan]::FromSeconds(90)) -CompareParallelRestore
+    })
+    $report = { Format-LifecycleReport $pairs 3 -CompareParallelRestore }
+    $summary = & $report
+    $sections = ($summary -join "`n") -split '(?m)^### '
+    if ($sections.Count -ne 3 -or !$sections[1].Contains('| Clean setup run | 23 | 12 | -6 | -1 | -14 | -6 |') -or
+        !$sections[1].Contains('| Clean scenario including verification | 23.6 | 12.6 | -6 | -1 | -14 | -6 |') -or
+        !$sections[1].Contains('Paired medians improved') -or !$sections[2].Contains('No consistent improvement') -or
+        !$sections[2].Contains('| Clean setup run | 23 | 24 | 1 | 1 | 1 | 1 |') -or ($summary -match 'zlib|targets met')) {
+        throw 'Parallel restoration must report paired medians separately for each kit.'
+    }
+    $smoke = Format-LifecycleReport $pairs[0..3] 1 -CompareParallelRestore
+    if (!($smoke -match 'smoke test') -or ($smoke -match 'median|improvement') -or
+        $smoke -cnotcontains '| Metric | Sequential ZIP | Parallel ZIP | Difference |') {
+        throw 'A parallel restoration smoke test must not claim a speedup.'
+    }
+    Assert-Rejected { Format-LifecycleReport $pairs[0..10] 3 -CompareParallelRestore } 'Incomplete'
+    $pairs[1].Mode = 'winlibs-zip'
+    Assert-Rejected $report 'Mismatched'
+    $sample = { Get-LifecycleSample $parallel[1] $packaging $live ([timespan]::FromSeconds(90)) -CompareParallelRestore }
+    $packaging.Mode = 'winlibs-zip'
+    Assert-Rejected $sample 'Expected winlibs-zip-parallel'
+    $packaging.Mode = 'winlibs-zip-parallel'
+    $live[0].Verification = '-'
+    Assert-Rejected $sample 'Missing clean verification'
+    $live[0].Verification = '00:00:42.00'
+    Assert-Rejected $sample 'Inconsistent clean scenario'
 }
 Write-Host '[OK] Native ZIP and zlib full lifecycle options, alternating pairs, smoke report, timings and size limits for both kits.'
+Write-Host '[OK] Parallel ZIP opt-in, full lifecycle, reversal, clean verification, separate paired medians and missing trials.'

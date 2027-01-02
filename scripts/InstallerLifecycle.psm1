@@ -4,11 +4,18 @@ $ErrorActionPreference = 'Stop'
 Import-Module "$PSScriptRoot/WinLibsPackaging.psm1" -Scope Local
 Import-Module "$PSScriptRoot/ArchiveBenchmark.psm1" -Scope Local
 
-function Get-LifecycleSchedule([ValidateSet(1,3)][int]$Rounds, [switch]$CompareNativeArchive, [string]$W64devkitVariant) {
-    if ($CompareNativeArchive -or $W64devkitVariant) {
+function Get-LifecycleSchedule([ValidateSet(1,3)][int]$Rounds, [switch]$CompareNativeArchive, [string]$W64devkitVariant,
+    [switch]$CompareParallelRestore) {
+    if ($CompareParallelRestore -and ($CompareNativeArchive -or $W64devkitVariant)) {
+        throw 'Select the parallel WinLibs comparison alone.'
+    }
+    if ($CompareNativeArchive -or $W64devkitVariant -or $CompareParallelRestore) {
         # Reuse the alternating order, never the packaging-only probe or its extraction code.
         $toolchain = if ($W64devkitVariant) { 'w64devkit' } else { 'WinLibs' }
-        $nativeMode = if ($W64devkitVariant) { 'w64devkit-7z' } else { 'winlibs-zip' }
+        $baseline = if ($CompareParallelRestore) { 'winlibs-zip' } else { 'zlib' }
+        $nativeMode = if ($W64devkitVariant) { 'w64devkit-7z' }
+                      elseif ($CompareParallelRestore) { 'winlibs-zip-parallel' }
+                      else { 'winlibs-zip' }
         foreach ($trial in Get-ArchiveBenchmarkTrials $Rounds $toolchain) {
             if ($W64devkitVariant -and $trial.Variant -cne $W64devkitVariant) { continue }
             [pscustomobject]@{
@@ -17,7 +24,7 @@ function Get-LifecycleSchedule([ValidateSet(1,3)][int]$Rounds, [switch]$CompareN
                 VersionReader = 'Default'
                 Mode = switch -CaseSensitive ($trial.Mode) {
                     'reuse' { $nativeMode }
-                    'zlib' { 'zlib' }
+                    'zlib' { $baseline }
                     'solid-lzma' { 'solid-lzma' }
                     default { throw "Unknown archive trial '$($trial.Mode)'." }
                 }
@@ -37,13 +44,15 @@ function Get-LifecycleInstallerOptions($Trial) {
         $options.W64devkitArchive = $Trial.Mode -ceq 'w64devkit-7z'
         $options.CheckRepairRollback = $true
     } else {
-        $options.WinLibsArchive = $Trial.Mode -ceq 'winlibs-zip'
+        $options.WinLibsArchive = $Trial.Mode -cin 'winlibs-zip','winlibs-zip-parallel'
+        if ($Trial.Mode -ceq 'winlibs-zip-parallel') { $options.BenchmarkParallelRestore = $true }
     }
     if ($Trial.VersionReader -cne 'Default') { $options.BenchmarkVersionReader = $Trial.VersionReader }
     return $options
 }
 
-function Get-LifecycleSample($Trial, [hashtable]$Packaging, [object[]]$Lifecycle, [timespan]$Elapsed) {
+function Get-LifecycleSample($Trial, [hashtable]$Packaging, [object[]]$Lifecycle, [timespan]$Elapsed,
+    [switch]$CompareParallelRestore) {
     if ($Trial.Mode -and ($Packaging.Mode -cne $Trial.Mode -or $Packaging.ContainsKey('VersionProfile'))) {
         throw "Expected $($Trial.Mode) packaging with the default version reader."
     }
@@ -113,8 +122,23 @@ function Get-LifecycleSample($Trial, [hashtable]$Packaging, [object[]]$Lifecycle
         $sample.Repair = $duration['Repair compiler bundle']
         $sample.RemoveClean = $duration['Remove clean compiler bundle']
         $sample.RemoveRepaired = $duration['Remove repaired bundle and preserve user files']
-        if ($w64) {
-            $sample.Rollback = $duration['Roll back interrupted repair']
+        if ($CompareParallelRestore) {
+            # The first four operations are the clean-install scenario. Three
+            # time their verification separately, outside the operation timer.
+            $clean = [timespan]::Zero
+            foreach ($step in $Lifecycle[0..3]) {
+                $clean += [timespan]$step.Duration
+                if ($step.Operation -ceq $operations[1]) { continue }
+                if (!$step.Verification -or $step.Verification -ceq '-') { throw 'Missing clean verification time.' }
+                $verify = [timespan]$step.Verification
+                if ($verify.Ticks -lt 0) { throw 'Invalid clean verification time.' }
+                $clean += $verify
+            }
+            if ($clean.TotalSeconds -gt $live) { throw 'Inconsistent clean scenario timing.' }
+            $sample.CleanScenario = $clean.TotalSeconds
+        }
+        if ($w64) { $sample.Rollback = $duration['Roll back interrupted repair'] }
+        if ($w64 -or $CompareParallelRestore) {
             $sample.CompilerTests = $duration['Compiler tests including pre- and post-test integrity checks']
             $sample.VerifyUpgrade = $duration['Check compiler integrity after upgrade']
             $sample.VerifyRepair = $duration['Check compiler integrity after repair']
@@ -129,8 +153,9 @@ function Get-LifecycleSample($Trial, [hashtable]$Packaging, [object[]]$Lifecycle
 }
 
 function Format-LifecycleReport([object[]]$Samples, [ValidateSet(1,3)][int]$Rounds,
-    [switch]$CompareNativeArchive, [string]$W64devkitVariant) {
-    $expected = @(Get-LifecycleSchedule $Rounds -CompareNativeArchive:$CompareNativeArchive -W64devkitVariant $W64devkitVariant)
+    [switch]$CompareNativeArchive, [string]$W64devkitVariant, [switch]$CompareParallelRestore) {
+    $expected = @(Get-LifecycleSchedule $Rounds -CompareNativeArchive:$CompareNativeArchive `
+        -W64devkitVariant $W64devkitVariant -CompareParallelRestore:$CompareParallelRestore)
     $toolchain = if ($W64devkitVariant) { 'w64devkit' } else { 'WinLibs' }
     if (!$expected.Count -or $Samples.Count -ne $expected.Count) { throw "Incomplete $toolchain lifecycle comparison." }
     for ($i = 0; $i -lt $expected.Count; $i++) {
@@ -140,7 +165,7 @@ function Format-LifecycleReport([object[]]$Samples, [ValidateSet(1,3)][int]$Roun
             throw "Mismatched $toolchain lifecycle order or compression."
         }
     }
-    $archive = $CompareNativeArchive -or $W64devkitVariant
+    $archive = $CompareNativeArchive -or $W64devkitVariant -or $CompareParallelRestore
     if ($archive) {
         $columns = [ordered]@{
             Prepare = 'Prepare NSIS inputs'
@@ -158,20 +183,30 @@ function Format-LifecycleReport([object[]]$Samples, [ValidateSet(1,3)][int]$Roun
             $columns.RemoveClean = 'Uninstall after clean setup'
             $columns.RemoveRepaired = 'Uninstall after repair'
             $columns.Rollback = 'Interrupted repair rollback'
-            $columns.CompilerTests = 'Compiler tests and integrity checks'
-            $columns.VerifyUpgrade = 'Verify upgrade'
-            $columns.VerifyRepair = 'Verify repair'
             $baseName = 'Solid LZMA'
             $candidateName = 'Native 7z'
             '## w64devkit solid LZMA vs native 7z restoration'
             ''
             'Both methods ran on the same Windows runner for this kit. Each font variant has its own runner.'
+        } elseif ($CompareParallelRestore) {
+            $baseName = 'Sequential ZIP'
+            $candidateName = 'Parallel ZIP'
+            $columns.CleanScenario = 'Clean scenario including verification'
+            '## WinLibs sequential vs parallel ZIP restoration'
+            ''
+            'Both kits use one Windows runner. Fresh restores vary the reader count. Selective repair stays sequential.'
+            'The clean scenario sums setup, compiler tests, downgrade rejection, removal and their checks. The 60 s goal covers the entire CI job, which this benchmark does not measure.'
         } else {
             $baseName = 'zlib'
             $candidateName = 'Native ZIP'
             '## WinLibs release zlib vs native ZIP restoration'
             ''
             'Both kits use one Windows runner.'
+        }
+        if ($W64devkitVariant -or $CompareParallelRestore) {
+            $columns.CompilerTests = 'Compiler tests and integrity checks'
+            $columns.VerifyUpgrade = 'Verify upgrade'
+            $columns.VerifyRepair = 'Verify repair'
         }
         'Trials use disposable IDE fixtures and the default version reader. Times are in seconds.'
         'Packaging includes NSIS input preparation, compilation and the binary check. Setup, upgrade, repair and removal exclude their separate verification steps.'
@@ -242,7 +277,15 @@ function Format-LifecycleReport([object[]]$Samples, [ValidateSet(1,3)][int]$Roun
             $values = foreach ($value in $cells) { ($value / $scale).ToString($digits, [cultureinfo]::InvariantCulture) }
             "| $($columns[$key]) | $($values -join ' | ') |"
         }
-        if ($archive -and $Rounds -eq 3) {
+        if ($CompareParallelRestore -and $Rounds -eq 3) {
+            ''
+            if ($paired.Install -lt 0 -and $paired.CleanScenario -lt 0) {
+                'Paired medians improved for both clean setup and the clean scenario.'
+            } else { 'No consistent improvement across clean setup and the clean scenario.' }
+            foreach ($key in 'Upgrade','Repair','Total') {
+                if ($paired[$key] -gt 0) { "Review the slower $($columns[$key].ToLowerInvariant()) before rollout." }
+            }
+        } elseif ($archive -and $Rounds -eq 3) {
             $growth = for ($i = 0; $i -lt $Rounds; $i++) {
                 100.0 * ($candidate[$i].Bytes - $baseline[$i].Bytes) / $baseline[$i].Bytes
             }
@@ -276,7 +319,8 @@ function Invoke-LifecycleBenchmark([hashtable]$Comparison) {
         $timer = [Diagnostics.Stopwatch]::StartNew()
         & "$PSScriptRoot/Test-Installer.ps1" @options -PackagingMetrics $packaging -LifecycleMetrics $lifecycle | Out-Host
         $timer.Stop()
-        $sample = Get-LifecycleSample $trial $packaging $lifecycle $timer.Elapsed
+        $sample = Get-LifecycleSample $trial $packaging $lifecycle $timer.Elapsed `
+            -CompareParallelRestore:($Comparison['CompareParallelRestore'] -eq $true)
         Write-Host "[OK] $label $($sample | ConvertTo-Json -Compress)"
         $sample
     }
@@ -285,8 +329,10 @@ function Invoke-LifecycleBenchmark([hashtable]$Comparison) {
     $summary | Write-Host
 }
 
-function Invoke-WinLibsLifecycleBenchmark([ValidateSet(1,3)][int]$Rounds = 3, [switch]$CompareNativeArchive) {
-    Invoke-LifecycleBenchmark @{ Rounds = $Rounds; CompareNativeArchive = $CompareNativeArchive }
+function Invoke-WinLibsLifecycleBenchmark([ValidateSet(1,3)][int]$Rounds = 3, [switch]$CompareNativeArchive,
+    [switch]$CompareParallelRestore) {
+    Invoke-LifecycleBenchmark @{ Rounds = $Rounds; CompareNativeArchive = $CompareNativeArchive
+        CompareParallelRestore = $CompareParallelRestore }
 }
 
 function Invoke-W64devkitLifecycleBenchmark {

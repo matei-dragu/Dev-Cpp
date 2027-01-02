@@ -1013,11 +1013,49 @@ Initial staging and downloads are shared. The report flags slower clean
 installs, upgrades and repairs for review even when both targets are met.
 The comparison leaves PR, push and release settings unchanged.
 
+#### Compare sequential and parallel WinLibs ZIP restoration
+
+Phase 10.10.2 adds `compare_parallel_restore` to **Benchmark WinLibs packaging**.
+Select it alone. The default installer still reads the x86 and x64 ZIPs
+sequentially. The experimental reader extracts them concurrently into
+separate directories on fresh installs and compiler-free upgrades. Each
+reader has its own buffer and SHA-256 state. Both finish before duplicate
+files are copied or a failed restore is rolled back. Selective repair of an
+existing bundle stays sequential.
+
+For a local check with staged WinLibs x86 tools, run the synthetic archive
+fixtures in both modes. Neither command generates an installer.
+
+```powershell
+./scripts/tests/Test-WinLibsArchiveBenchmark.ps1 -Native
+./scripts/tests/Test-WinLibsArchiveBenchmark.ps1 -Native -ParallelRestore
+```
+
+After merge, use this manual GitHub Actions command for a four-trial smoke test.
+
+```powershell
+gh workflow run benchmark-winlibs.yml --repo matei-dragu/Dev-Cpp --ref master -f rounds=1 -f compare_parallel_restore=true
+```
+
+Use `rounds=3` for twelve trials on one Windows runner. Both modes build
+fresh native ZIP installers with the default version reader and disposable
+IDE fixtures. Each trial runs the full lifecycle. Round two reverses both
+kit and reader order. The summary reports the median of the three paired
+differences (parallel minus sequential) separately for each font variant.
+
+Look for a decrease in both clean setup time and the clean scenario total
+for both kits. The latter includes setup, compiler tests, downgrade rejection,
+removal and their verification steps. Review upgrade, repair and total trial
+times before rollout. The **under 60 seconds** goal applies to each complete
+CI clean-install job. Measure it separately since these trials share checkout,
+downloads and initial staging.
+
 #### Profile WinLibs packaging on GitHub Actions
 
 Under **Actions → Benchmark WinLibs packaging → Run workflow**, choose one
 round for a smoke test or three rounds for a comparison. Leave
-`compare_lifecycle`, `compare_archive_reuse` and `compare_native_archive` off for these measurements. They use
+`compare_lifecycle`, `compare_archive_reuse`, `compare_native_archive` and
+`compare_parallel_restore` off for these measurements. They use
 uncompressed test packaging and stop if the verified inputs exceed the
 NSIS size budget. Choose one comparison at a time, or combine **both font
 variants** with **PE version resource reads** to test both readers on both kits.

@@ -12,8 +12,8 @@ $buildModule = Import-Module "$PSScriptRoot/../WindowsBuild.psm1" -Scope Local -
     }
     $requested = @{}
     function Get-InstallerCompilerPlan($Stage, $Layout, $Manifest, [switch]$FastPackaging,
-        [switch]$WinLibsArchive, [switch]$W64devkitArchive) {
-        foreach ($option in 'WinLibsArchive','W64devkitArchive') {
+        [switch]$WinLibsArchive, [switch]$W64devkitArchive, [switch]$BenchmarkParallelRestore) {
+        foreach ($option in 'WinLibsArchive','W64devkitArchive','BenchmarkParallelRestore') {
             if ($PSBoundParameters.ContainsKey($option) -ne $requested.ContainsKey($option) -or
                 $PSBoundParameters[$option] -ne $requested[$option]) {
                 throw "Compiler invocation changed the requested $option setting."
@@ -68,7 +68,8 @@ $buildModule = Import-Module "$PSScriptRoot/../WindowsBuild.psm1" -Scope Local -
     $path = Invoke-InstallerCompiler $fixture.DirectoryName $layout Invoke-TestCompiler 6>$null
     if ($path -isnot [string] -or $path -cne $fixture.FullName) { throw 'Unexpected output without metrics.' }
     foreach ($requested in @(@{ W64devkitArchive = $false }, @{ W64devkitArchive = $true },
-                             @{ WinLibsArchive = $false }, @{ WinLibsArchive = $true })) {
+                             @{ WinLibsArchive = $false }, @{ WinLibsArchive = $true },
+                             @{ WinLibsArchive = $true; BenchmarkParallelRestore = $true })) {
         $null = Invoke-InstallerCompiler $fixture.DirectoryName $layout Invoke-TestCompiler @requested 6>$null
     }
     $requested = @{}

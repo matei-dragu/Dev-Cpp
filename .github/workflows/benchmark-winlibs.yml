@@ -45,6 +45,10 @@ on:
         description: Run full installer tests for release zlib and native ZIP restoration on both WinLibs kits (select alone)
         type: boolean
         default: false
+      compare_parallel_restore:
+        description: Compare sequential and parallel native ZIP restoration on both WinLibs kits (select alone)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -52,7 +56,8 @@ permissions:
 jobs:
   benchmark:
     name: >-
-      NSIS (${{ inputs.compare_native_archive && 'release zlib vs native ZIP lifecycle, both font variants' ||
+      NSIS (${{ inputs.compare_parallel_restore && 'sequential vs parallel ZIP lifecycle, both font variants' ||
+      inputs.compare_native_archive && 'release zlib vs native ZIP lifecycle, both font variants' ||
       inputs.compare_archive_reuse && 'release zlib vs ZIP reuse, both font variants' ||
       inputs.compare_lifecycle && 'release compression lifecycle, both font variants' ||
       inputs.compare_version_resource && inputs.compare_fonts && 'version resource, both font variants' ||
@@ -60,7 +65,7 @@ jobs:
       inputs.compare_version_readers && 'version readers' || inputs.compare_buffers && 'output buffers' ||
       inputs.compare_uninstall && 'uninstall include' || inputs.compare_fonts && 'paired fonts' || matrix.variant }})
     runs-on: windows-2022
-    timeout-minutes: ${{ (inputs.compare_lifecycle || inputs.compare_native_archive) && 120 || inputs.compare_archive_reuse && 60 || 45 }}
+    timeout-minutes: ${{ (inputs.compare_lifecycle || inputs.compare_native_archive || inputs.compare_parallel_restore) && 120 || inputs.compare_archive_reuse && 60 || 45 }}
     strategy:
       fail-fast: false
       matrix:
@@ -68,7 +73,7 @@ jobs:
         variant: >-
           ${{ fromJSON((inputs.compare_fonts || inputs.compare_uninstall || inputs.compare_buffers ||
           inputs.compare_version_readers || inputs.repeat_version_reads || inputs.compare_version_resource ||
-          inputs.compare_lifecycle || inputs.compare_archive_reuse || inputs.compare_native_archive)
+          inputs.compare_lifecycle || inputs.compare_archive_reuse || inputs.compare_native_archive || inputs.compare_parallel_restore)
           && '["winlibs-no-fonts"]' || '["winlibs-no-fonts","winlibs-fonts"]') }}
     defaults:
       run:
@@ -106,7 +111,10 @@ jobs:
           inputs.compare_version_readers || inputs.repeat_version_reads || inputs.compare_version_resource || inputs.compare_lifecycle)) ||
           (inputs.compare_native_archive && (inputs.compare_fonts || inputs.compare_uninstall || inputs.compare_buffers ||
           inputs.compare_version_readers || inputs.repeat_version_reads || inputs.compare_version_resource ||
-          inputs.compare_lifecycle || inputs.compare_archive_reuse))
+          inputs.compare_lifecycle || inputs.compare_archive_reuse)) ||
+          (inputs.compare_parallel_restore && (inputs.compare_fonts || inputs.compare_uninstall || inputs.compare_buffers ||
+          inputs.compare_version_readers || inputs.repeat_version_reads || inputs.compare_version_resource ||
+          inputs.compare_lifecycle || inputs.compare_archive_reuse || inputs.compare_native_archive))
         run: throw 'Only the fonts and PE version resource comparisons can run together.'
 
       - name: Restore NSIS and YAML parser downloads
@@ -150,8 +158,14 @@ jobs:
           Import-Module ./scripts/WinLibsLifecycle.psm1
           Invoke-WinLibsLifecycleBenchmark -Rounds $env:ROUNDS -CompareNativeArchive
 
+      - name: Compare sequential and parallel WinLibs ZIP restoration
+        if: inputs.compare_parallel_restore
+        run: |
+          Import-Module ./scripts/WinLibsLifecycle.psm1
+          Invoke-WinLibsLifecycleBenchmark -Rounds $env:ROUNDS -CompareParallelRestore
+
       - name: Benchmark WinLibs packaging
-        if: ${{ !inputs.compare_lifecycle && !inputs.compare_archive_reuse && !inputs.compare_native_archive }}
+        if: ${{ !inputs.compare_lifecycle && !inputs.compare_archive_reuse && !inputs.compare_native_archive && !inputs.compare_parallel_restore }}
         env:
           COMPARE_FONTS: ${{ inputs.compare_fonts }}
           COMPARE_UNINSTALL: ${{ inputs.compare_uninstall }}
