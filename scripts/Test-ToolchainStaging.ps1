@@ -24,12 +24,18 @@ function Assert-Rejected([scriptblock]$Action, [string]$Reason) {
     throw "Expected staging failure matching '$Reason'."
 }
 
+function Get-FixtureContent([string]$Path) {
+    # Exercise two full hash read buffers and a one-byte tail.
+    if ($Path -ceq 'kit/include/windows.h') { return ('h' * 32KB) + 'x' }
+    return $Path
+}
+
 function New-Archive([string]$Path, [string[]]$Files) {
     $archive = [IO.Compression.ZipFile]::Open($Path, [IO.Compression.ZipArchiveMode]::Create)
     try {
         foreach ($file in $Files) {
             $writer = [IO.StreamWriter]::new($archive.CreateEntry($file).Open())
-            try { $writer.Write($file) } finally { $writer.Dispose() }
+            try { $writer.Write((Get-FixtureContent $file)) } finally { $writer.Dispose() }
         }
     } finally { $archive.Dispose() }
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
@@ -122,7 +128,7 @@ try {
                     $rule = Get-Content -LiteralPath "$repo/installer/winlibs-$($spec.version).specs"
                     $expected["$prefix/$gcc/specs"] = ($rule -join "`n") + "`n`n"
                 }
-                foreach ($name in $names) { $expected["$prefix/$name"] = "kit/$name" }
+                foreach ($name in $names) { $expected["$prefix/$name"] = Get-FixtureContent "kit/$name" }
                 $pkg['sha256'] = New-Archive "$cache/$id/$archiveName.zip" ($names | ForEach-Object { "kit/$_" })
             }
         }
@@ -208,6 +214,15 @@ try {
     [IO.File]::WriteAllText($extraTool, 'extra')
     Assert-Rejected { Assert-PackagedToolchains $release $combined $installed $test } 'differ'
     [IO.File]::Delete($extraTool)
+    $header = "$installed/toolchains/test-clang/include/windows.h"
+    $stamp = [IO.File]::GetLastWriteTimeUtc($header)
+    $bytes = [IO.File]::ReadAllBytes($header)
+    $bytes[-1] = $bytes[-1] -bxor 1
+    [IO.File]::WriteAllBytes($header, $bytes)
+    [IO.File]::SetLastWriteTimeUtc($header, $stamp)
+    Assert-Rejected { Assert-PackagedToolchains $release $combined $installed $test } 'differ'
+    [IO.File]::Copy("$stage/payload/toolchains/test-clang/include/windows.h", $header, $true)
+    Assert-PackagedToolchains $release $combined $installed $test
     $notice = "$installed/toolchains/test-clang/COPYING"
     [IO.File]::WriteAllText($notice, 'kit/copying') # Same length as kit/COPYING.
     Assert-Rejected { Assert-PackagedToolchains $release $combined $installed $test } 'differ'

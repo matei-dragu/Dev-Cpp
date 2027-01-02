@@ -126,7 +126,9 @@ function Get-PayloadInventory([string]$Root, $Paths, [ValidateRange('Positive')]
         try {
             for ($i = $first; $i -lt $end; $i++) {
                 $relative = $names[$i]
-                $stream = [IO.File]::OpenRead([IO.Path]::Combine($using:Root, $relative))
+                # Buffer sequential SHA-256 reads to reduce I/O calls on large compiler files.
+                $stream = [IO.FileStream]::new([IO.Path]::Combine($using:Root, $relative),
+                    [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read, 16KB)
                 try {
                     $hash = [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '').ToLowerInvariant()
                     $size = $stream.Length
