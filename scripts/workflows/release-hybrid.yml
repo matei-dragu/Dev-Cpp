@@ -1,0 +1,141 @@
+# Install as .github/workflows/release-hybrid.yml in the private Dev-Cpp-Build repository only.
+name: Build Dev-C++ from a local Delphi export
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_sha:
+        description: Reviewed 40-character commit on matei-dragu/Dev-Cpp master
+        required: true
+        type: string
+      archive_sha256:
+        description: ZIP SHA-256 recorded on the development PC
+        required: true
+        type: string
+      release_id:
+        description: Private staging draft ID
+        required: true
+        type: string
+      archive_asset_id:
+        description: ZIP asset ID
+        required: true
+        type: string
+      checksum_asset_id:
+        description: Checksum asset ID
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: NSIS / no-compiler-no-fonts
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'matei-dragu/Dev-Cpp-Build' &&
+      github.event.repository.private == true &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: windows-2022
+    timeout-minutes: 15
+    env:
+      DEVCPP_BUILD_SHA: ${{ inputs.source_sha }}
+      ARCHIVE_SHA256: ${{ inputs.archive_sha256 }}
+      # Match the Windows source bytes in the local Delphi receipts.
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'true'
+    steps:
+      # Finish authenticated downloads before checking out any public scripts.
+      - name: Download the two private draft assets by ID
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          RELEASE_ID: ${{ inputs.release_id }}
+          ZIP_ID: ${{ inputs.archive_asset_id }}
+          SUM_ID: ${{ inputs.checksum_asset_id }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:DEVCPP_BUILD_SHA -cnotmatch '\A[0-9a-f]{40}\z' -or $env:ARCHIVE_SHA256 -notmatch '\A[0-9a-f]{64}\z' -or
+              $env:ZIP_ID -eq $env:SUM_ID -or !$env:GH_TOKEN) { throw 'Invalid transfer identity.' }
+          foreach ($id in $env:RELEASE_ID, $env:ZIP_ID, $env:SUM_ID) {
+            if ($id -cnotmatch '\A[1-9][0-9]*\z') { throw 'Expected numeric draft and asset IDs.' }
+          }
+          $api = 'https://api.github.com/repos/matei-dragu/Dev-Cpp-Build/releases'
+          $headers = @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' }
+          try {
+            $draft = Invoke-RestMethod -Uri "$api/$env:RELEASE_ID" -Headers $headers
+          } catch { throw 'Cannot read the private staging draft. Check the release ID and draft access.' }
+          $tag = "delphi-win32-$env:DEVCPP_BUILD_SHA"
+          if ($draft.draft -isnot [bool] -or !$draft.draft -or [string]$draft.id -cne $env:RELEASE_ID -or
+              $draft.tag_name -cne $tag -or $draft.name -cne $tag -or $draft.target_commitish -cne $env:DEFAULT_BRANCH -or
+              $draft.assets.Count -ne 2) { throw 'Unexpected staging draft.' }
+          $expected = @{ "$tag.zip" = $env:ZIP_ID; "$tag.zip.sha256" = $env:SUM_ID }
+          foreach ($asset in $draft.assets) {
+            if ($asset.name -cnotin $expected.Keys -or [string]$asset.id -cne $expected[$asset.name] -or
+                $asset.state -cne 'uploaded' -or $asset.size -le 0 -or $asset.digest -cnotmatch '\Asha256:[0-9a-f]{64}\z') {
+              throw 'Unexpected staging asset.'
+            }
+            $expected.Remove($asset.name)
+            if ($asset.name -ceq "$tag.zip" -and $asset.digest -ne "sha256:$env:ARCHIVE_SHA256") {
+              throw 'The draft differs from the approved ZIP digest.'
+            }
+          }
+          $folder = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'delphi-input')
+          $headers.Accept = 'application/octet-stream'
+          foreach ($asset in $draft.assets) {
+            $path = Join-Path $folder.FullName $asset.name
+            try {
+              Invoke-WebRequest -Uri "$api/assets/$($asset.id)" -Headers $headers -OutFile $path
+            } catch { throw 'Cannot download the private draft asset. Check asset access.' }
+            if ((Get-Item -LiteralPath $path).Length -ne $asset.size) { throw 'Incomplete asset download.' }
+            # The importer hashes the ZIP on the same stream it extracts.
+            if ($asset.name -ceq "$tag.zip.sha256" -and
+                "sha256:$((Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash)" -ne $asset.digest) {
+              throw 'Checksum file digest mismatch.'
+            }
+          }
+
+      - name: Check out Dev-Cpp master
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: matei-dragu/Dev-Cpp
+          ref: refs/heads/master
+          persist-credentials: false
+
+      - name: Confirm the approved source before running its scripts
+        shell: pwsh
+        run: |
+          $head = git rev-parse --verify HEAD
+          if ($LASTEXITCODE -or $head -cne $env:DEVCPP_BUILD_SHA) { throw 'Dev-Cpp master differs from the approved commit.' }
+
+      - name: Install the pinned YAML parser and NSIS
+        shell: pwsh
+        run: ./scripts/Install-DistributionDependencies.ps1 -UseParserArchive
+
+      - name: Verify and import both Win32 applications
+        shell: pwsh
+        run: |
+          ./scripts/Import-DelphiRelease.ps1 -InputDirectory "$env:RUNNER_TEMP/delphi-input" -ExpectedCommit $env:DEVCPP_BUILD_SHA -ExpectedSha256 $env:ARCHIVE_SHA256
+
+      - name: Build and inspect the release installer
+        id: package
+        shell: pwsh
+        run: |
+          ./scripts/Build-Installer.ps1 -Variant no-compiler-no-fonts
+          if ($LASTEXITCODE) { throw 'Installer build failed.' }
+          . ./scripts/Import-BuildModules.ps1
+          $layout = Get-InstallerLayout (Get-ReleaseMetadata) -Variant no-compiler-no-fonts
+          "installer=build/installers/$($layout.FileName)" >> $env:GITHUB_OUTPUT
+
+      - name: Save only the installer and checksum in this private run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nsis-no-compiler-no-fonts-${{ inputs.source_sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ steps.package.outputs.installer }}
+            ${{ steps.package.outputs.installer }}.sha256
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0

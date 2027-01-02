@@ -539,7 +539,8 @@ and waits for a key. **Stop** ends the paused run and its program.
 Phase 10.11.1 uses the configured Delphi IDE on the development PC. Leave the
 self-hosted runner and release workflows disabled for this path. The optional
 [private transfer](#stage-the-delphi-export-privately) reuses this export.
-GitHub-hosted packaging from the private draft is a later step.
+The [private workflow](#build-the-first-installer-on-github) packages it on
+a GitHub-hosted Windows runner.
 
 Use x64 PowerShell 7 on Windows, a working Delphi installation with Win32 VCL
 support, Git and the project-local YAML parser or its cached, pinned package.
@@ -629,17 +630,70 @@ private and review access to the linker maps. Drafts persist until removed.
 The offline Delphi release tests simulate GitHub CLI, including upload
 failures, collisions and altered assets.
 
+### Build the first installer on GitHub
+
+Phase 10.11.3 packages `no-compiler-no-fonts` with release compression on
+one GitHub-hosted Windows runner. Delphi stays on the development PC. The
+workflow creates a private installer artifact without publishing a release.
+
+**One-time setup.** Copy the reviewed [workflow template](scripts/workflows/release-hybrid.yml)
+to `.github/workflows/release-hybrid.yml` on the default branch of the
+private `matei-dragu/Dev-Cpp-Build` repository. Keep that branch restricted
+to trusted maintainers. The template is inactive in this public checkout.
+The private workflow uses its own read-only `GITHUB_TOKEN`. No self-hosted
+runner, Delphi installation on GitHub or personal token is required by the template.
+
+After merging the importer into `matei-dragu/Dev-Cpp`, export the reviewed
+`master` commit and stage it using the commands above. Use the original
+ZIP digest and the IDs returned by that successful transfer. The following
+command **starts a Windows Actions run** in the private repository.
+
+```powershell
+if (!$transfer.Uploaded -or $transfer.Commit -ne $approvedSha -or $transfer.Sha256 -ne $digest) {
+    throw 'Expected the verified transfer for the approved commit and ZIP.'
+}
+gh workflow run release-hybrid.yml --repo matei-dragu/Dev-Cpp-Build `
+    -f "source_sha=$approvedSha" -f "archive_sha256=$digest" `
+    -f "release_id=$($transfer.Draft.ReleaseId)" `
+    -f "archive_asset_id=$($transfer.Draft.ArchiveAssetId)" `
+    -f "checksum_asset_id=$($transfer.Draft.ChecksumAssetId)"
+```
+
+The workflow checks the unpublished draft and downloads the two assets by
+ID before checking out public code. The first live run must confirm that
+the repository token can read draft assets. If access is denied, the job
+stops before packaging. Check the IDs and draft permissions. Keep the
+staging draft unpublished.
+
+The runner checks out `matei-dragu/Dev-Cpp` at `master` and stops if its
+HEAD differs from the approved SHA. If `master` has advanced, review and
+export its new commit. `DEVCPP_BUILD_SHA` identifies the public source
+throughout packaging. `GITHUB_SHA` belongs to the private workflow repository.
+
+[Import-DelphiRelease.ps1](scripts/Import-DelphiRelease.ps1) verifies the
+ZIP against the recorded digest and checksum, checks all six entries and
+both build receipts, and restores the files to a fresh
+`build/delphi/Win32/Release` directory. The installer build rechecks the
+applications and inspects the packaged payload. After success, download
+the `nsis-no-compiler-no-fonts-<source SHA>-<attempt>` artifact from the
+private run within one day. It contains only the installer and its SHA-256
+file. The installer itself contains linker maps. Review them before sharing.
+
+For an offline test, run `./scripts/tests/Test-DelphiRelease.ps1` in x64
+PowerShell 7 on Windows with the project YAML parser installed. It simulates
+private downloads and packaging, and verifies the import in a separate
+temporary checkout without invoking Delphi or NSIS.
+
 ### Prepare a Delphi runner offline
 
 Phase 10.11.0 checks a dedicated Windows machine **before registration**.
 Skip this section when using the [local export](#export-a-local-delphi-build-for-github-packaging).
 Keep `DEVCPP_RELEASE_READINESS` and `DEVCPP_RELEASE_DELPHI` unset for now.
 GitHub [recommends private repositories for self-hosted runners](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/add-runners).
-The proposed private build repository is `matei-dragu/Dev-Cpp-Build`. The
-current workflows still require `matei-dragu/Dev-Cpp` and use its workflow
-commit as the source commit. Moving the workflows will require checking out
-and verifying the approved public source commit separately. Do not register
-the machine with the public fork.
+The existing self-hosted workflows still require `matei-dragu/Dev-Cpp`
+and use its workflow commit as the source commit. Do not register the
+machine with the public fork. The private hybrid workflow above runs on
+GitHub-hosted Windows.
 
 1. Prepare an isolated Windows 11 x64 VM or dedicated machine. Use a separate
    build account with its own profile, no personal credentials and no release
