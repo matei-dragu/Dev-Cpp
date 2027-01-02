@@ -698,13 +698,13 @@ The [selection rules](scripts/Get-BuildMode.ps1) use the most comprehensive
 mode required by any changed path, including both sides of a rename. Pushes
 to `master` and PRs with an empty or unavailable diff always use Full.
 
-Full validation runs up to ten Windows jobs in parallel on pull requests
-and eight on pushes to `master`. The core job tests both compiler-free kits
+As of Phase 10.10.0, Full validation runs up to ten Windows jobs in parallel
+on pull requests and pushes to `master`. The core job tests both compiler-free kits
 and runs the shared header, branding and upgrade checks once. Three jobs
 test the additional compiler distributions. Each w64devkit kit gets one
-installer job. On Full PRs, each WinLibs kit gets two parallel jobs for
-clean installation and upgrade/repair. Pushes and default manual runs
-combine both scenarios in one job per kit.
+installer job. Each WinLibs kit gets two parallel jobs for clean installation
+and upgrade/repair. Manual Full runs default to eight Windows jobs by
+combining both scenarios per kit.
 
 Each bundled installer runner checks out the repository's top-level files
 and the directories containing scripts, installer metadata, fonts and assets.
@@ -720,11 +720,12 @@ reports staging, packaging and installer test times separately.
 Separate runners keep tests from overwriting each other's registry entries,
 settings and shortcuts.
 
-In Full validation, pull requests use `-FastPackaging` for disposable installers.
-Pushes to `master` use release compression, the default for manual Full runs.
-Select **Use pull request packaging** (`fast_packaging`) on a manual Full run
-to match PR packaging across all six kits. Also enable `split_winlibs`
-to reproduce the Full PR job layout. Both policies run the same checks.
+Full validation uses release compression across all six disposable kits.
+To reproduce the automatic configuration on a manual Full run, enable
+`split_winlibs` and leave `fast_packaging` off. The optional `fast_packaging`
+input selects `-FastPackaging` for all six kits, with zlib as the fallback
+when an uncompressed kit would exceed the size budget. Both policies run
+the same checks.
 Each installer job reports the selected kit's compression mode, size in bytes
 and NSIS compile time separately from the total test duration.
 
@@ -788,9 +789,9 @@ and the cached 7-Zip reader, run
 
 As of Phase 10.9.9, `Build-Installer.ps1` and `Test-Installer.ps1` default
 to `w64devkit-7z` for `w64devkit-no-fonts` and `w64devkit-fonts`.
-This covers GitHub release builds and Full validation on `master`.
+This covers GitHub release builds and automatic Full validation.
 Pass `-W64devkitArchive:$false` to either script for grouped solid LZMA.
-Pull requests still use grouped files with `-FastPackaging`. Explicit
+The optional `-FastPackaging` mode uses grouped files. Explicit
 `-W64devkitArchive` requires a w64devkit kit without `-FastPackaging`.
 
 For offline native packaging, keep the pinned w64devkit archive in
@@ -854,25 +855,28 @@ timing and interrupted-repair fixtures without building or running setup.
 
 #### Compare WinLibs installer times
 
-Run two manual Full builds on the same commit with **Use pull request
-packaging** enabled for both. Leave **Benchmark separate WinLibs clean install
-and upgrade/repair tests** (`split_winlibs`) off for the first run and enable
-it for the second. Wait for each run to finish before starting the next.
-The validation summary shows the packaging policy and WinLibs layout.
-Quick and Fast skip installer tests and ignore both options.
+Use these manual Full configurations on the same commit. The packaging
+input affects all six kits. The layout input affects only WinLibs.
+
+| Configuration | `split_winlibs` | `fast_packaging` |
+|---|---|---|
+| Automatic PR and push settings | On | Off |
+| Combined release compression (manual default) | Off | Off |
+| Split uncompressed tests (previous PR settings) | On | On |
 
 For each WinLibs kit, `CleanInstall` tests the installed compiler, downgrade
 rejection and removal.
 `UpgradeRepair` starts from the compiler-free kit and tests upgrade, repair,
-file ownership and removal. Full PRs use this split to shorten the wait
-for the required checks. It adds two Windows jobs that repeat preparation
-and packaging, increasing total runner time. Pushes keep both scenarios
-together per kit.
+file ownership and removal. Splitting adds two Windows jobs that repeat
+preparation and packaging, trading more runner time for a shorter wait.
+Quick and Fast skip installer tests and ignore both options.
 
-Collect three pairs of runs with matching cache hits and NSIS modes. For each
-run, record elapsed workflow time, the duration of the slowest WinLibs installer
-job and the sum of all Windows job durations. Compare the medians for each
-layout to weigh time saved against extra runner minutes.
+Run three rounds, rotating the order and letting each run finish before
+starting the next. Check cache hits and the actual packaging modes. Compare
+median workflow time, the slowest WinLibs installer job in each run and the
+sum of Windows job durations. Compare the two split configurations to
+measure packaging changes and the two release configurations to measure
+the effect of splitting.
 
 #### Compare WinLibs installer lifecycles with release compression
 
@@ -943,11 +947,11 @@ apply to each kit independently.
 
 As of Phase 10.9.2, `Build-Installer.ps1` and `Test-Installer.ps1` use
 `winlibs-zip` for both WinLibs variants by default. This includes GitHub
-release builds and Full validation on `master`. To use the previous grouped
+release builds and automatic Full validation. To use the previous grouped
 zlib packaging, pass `-WinLibsArchive:$false` to either script. Missing or
 invalid ZIP inputs fail verification instead of silently changing modes.
 
-Pull request tests with `-FastPackaging` still use grouped files. Explicit
+The optional `-FastPackaging` mode uses grouped files. Explicit
 `-WinLibsArchive` requires a WinLibs kit and cannot be combined with
 `-FastPackaging`.
 
@@ -1014,7 +1018,7 @@ The comparison leaves PR, push and release settings unchanged.
 Under **Actions → Benchmark WinLibs packaging → Run workflow**, choose one
 round for a smoke test or three rounds for a comparison. Leave
 `compare_lifecycle`, `compare_archive_reuse` and `compare_native_archive` off for these measurements. They use
-uncompressed PR packaging and stop if the verified inputs exceed the
+uncompressed test packaging and stop if the verified inputs exceed the
 NSIS size budget. Choose one comparison at a time, or combine **both font
 variants** with **PE version resource reads** to test both readers on both kits.
 Ordinary PRs, pushes and release builds keep their existing settings.
@@ -1302,8 +1306,8 @@ archives are already cached. From the repository root, run
 .\scripts\Install-DistributionDependencies.ps1
 .\scripts\Test-Installer.ps1 -Variant w64devkit-no-fonts -PrepareBundle
 .\scripts\Test-Installer.ps1
-# Match the compiler installer checks and packaging settings used on pull requests.
-.\scripts\Test-Installer.ps1 -Variant winlibs-fonts -PrepareBundle -BundleOnly -FastPackaging
+# Match the WinLibs packaging used on pull requests and pushes.
+.\scripts\Test-Installer.ps1 -Variant winlibs-fonts -PrepareBundle -BundleOnly
 # A separate invocation verifies the existing stage again before packaging.
 .\scripts\Test-Installer.ps1 -Variant winlibs-fonts
 ```
@@ -1324,7 +1328,7 @@ report NSIS time and output size for the selected kit only.
 
 For each kit, the matrix tests upgrading to a bundle, rejecting a compiler-free
 downgrade, running the installed compiler, repairing and removing the bundle,
-and preserving user files. Full PRs distribute these checks across two
+and preserving user files. Full PRs and pushes distribute these checks across two
 runners per WinLibs kit. Omit `-BundleOnly` to include shared checks in a
 standalone run.
 
@@ -1432,9 +1436,9 @@ the same test executables as the installer tests. It never launches setup.
 .\scripts\Benchmark-InstallerCompression.ps1
 # Select a kit and the number of measured builds.
 .\scripts\Benchmark-InstallerCompression.ps1 -Variant winlibs-fonts -Iterations 3
-# Quick check of the existing pull request packaging policy.
+# Quick check of uncompressed test packaging.
 .\scripts\Benchmark-InstallerCompression.ps1 -Variant no-compiler-no-fonts -Iterations 1 -FastPackaging
-# Profile both staged bundles with pull request packaging, three times each.
+# Profile both staged bundles with fast packaging, three times each.
 .\scripts\Benchmark-InstallerCompression.ps1 -FastPackaging
 # One build per eligible setting for each staged compiler bundle.
 .\scripts\Benchmark-InstallerCompression.ps1 -Compare -Iterations 1

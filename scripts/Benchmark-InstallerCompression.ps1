@@ -9,7 +9,7 @@ Available NSIS kit IDs. Defaults to the two compiler bundles without fonts.
 .PARAMETER Iterations
 Number of measured builds per kit and compression mode, including the first build.
 .PARAMETER FastPackaging
-Use the existing pull request packaging policy, including its size fallback.
+Use uncompressed test packaging with the NSIS size fallback.
 This benchmark uses grouped files for both the WinLibs zlib and w64devkit solid LZMA baselines.
 .PARAMETER Compare
 Compare eligible compression settings against each kit's grouped-file baseline.
@@ -17,7 +17,7 @@ Writes separate reports in build/benchmarks/nsis/comparison/.
 .PARAMETER WinLibsPackaging
 Manual GitHub Actions only. By default one WinLibs variant compares Grouped and
 Recursive, and winlibs-no-fonts,winlibs-fonts compares fonts using Grouped.
-All trials use uncompressed PR packaging, CPU and output sampling, and sequential writes.
+All trials use uncompressed test packaging, CPU and output sampling, and sequential writes.
 .PARAMETER CompareUninstall
 With -WinLibsPackaging and winlibs-no-fonts, compare the generated uninstall
 macro with a direct include of the same commands. Both use Grouped installation.

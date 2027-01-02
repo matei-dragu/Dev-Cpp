@@ -184,14 +184,13 @@ if (($compilerCache.path.Trim() -split '\r?\n' -join ',') -cne 'build/downloads/
 $packaging = $workflow.on.workflow_dispatch.inputs.fast_packaging
 if ($packaging.type -cne 'boolean' -or $packaging.default -isnot [bool] -or $packaging.default -or
     $selector.env.FAST_PACKAGING -cne '${{ inputs.fast_packaging }}' -or
-    !$selector.run.Contains('$manual = $env:GITHUB_EVENT_NAME -eq ''workflow_dispatch''') -or
-    !$selector.run.Contains('$fastPackaging = $env:GITHUB_EVENT_NAME -eq ''pull_request'' -or ($manual -and $env:FAST_PACKAGING -eq ''true'')') -or
+    !$selector.run.Contains('$fastPackaging = $env:GITHUB_EVENT_NAME -eq ''workflow_dispatch'' -and $env:FAST_PACKAGING -eq ''true''') -or
     !$selector.run.Contains('"fast_packaging=$fastPackaging" >> $env:GITHUB_OUTPUT') -or
     $jobs.validation.outputs.fast_packaging -cne '${{ steps.select.outputs.fast_packaging }}' -or
     !$bundled.run.Contains('$fastPackaging = ''${{ needs.validation.outputs.fast_packaging }}'' -eq ''true''') -or
     !$bundled.run.Contains('-FastPackaging:$fastPackaging -PackagingMetrics $metrics') -or
     !$bundled.run.Contains('packaging=$($metrics.Mode), $($metrics.Bytes) bytes, $($metrics.Seconds)s')) {
-    throw 'Fast packaging requires a PR or an explicit manual opt-in. Report the actual NSIS mode, size and duration.'
+    throw 'Fast packaging requires an explicit manual opt-in. Report the actual NSIS mode, size and duration.'
 }
 
 # Both installer jobs share this step. A failing setup must still publish the
@@ -242,10 +241,10 @@ function Assert-InstallerMatrix {
         throw "Unexpected installer scenarios for $EventName $Mode (split=$SplitWinLibs): $actual"
     }
 }
-Assert-InstallerMatrix pull_request full -Expected $split
-Assert-InstallerMatrix pull_request full -SplitWinLibs -Expected $split
-Assert-InstallerMatrix push full
-Assert-InstallerMatrix push full -SplitWinLibs
+foreach ($eventName in 'pull_request', 'push') {
+    Assert-InstallerMatrix $eventName full -Expected $split
+    Assert-InstallerMatrix $eventName full -SplitWinLibs -Expected $split
+}
 Assert-InstallerMatrix workflow_dispatch full
 Assert-InstallerMatrix workflow_dispatch full -SplitWinLibs -Expected $split
 foreach ($eventName in 'push', 'pull_request', 'workflow_dispatch') {
@@ -255,7 +254,7 @@ foreach ($eventName in 'push', 'pull_request', 'workflow_dispatch') {
     }
 }
 Write-Host "[OK] Four protected checks, $($available.Count) NSIS kits and one shared installer suite in Full validation."
-Write-Host "[OK] $($split.Count) bundle jobs on Full PRs and opt-in manual runs, $($standard.Count) on pushes and default manual runs."
+Write-Host "[OK] $($split.Count) bundle jobs on Full PRs, pushes and opt-in manual runs, $($standard.Count) on default manual runs."
 
 $profiling = Read-DistributionYaml -Path "$PSScriptRoot/../.github/workflows/benchmark-winlibs.yml" -Offline
 $probe = $profiling.jobs.benchmark
