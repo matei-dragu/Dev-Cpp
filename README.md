@@ -763,9 +763,9 @@ variant and packaging order.
 The benchmark checks the download's SHA-256 on each reuse trial. After
 extracting the NSIS output, it checks the embedded archive against the
 same pin and expands it with the pinned 7-Zip reader. Both paths verify
-the IDE assets, uninstaller and complete compiler manifest. The workflow
-never launches the self-extractor or setup and uploads no packages.
-This measures packaging only. Production installers still use solid LZMA.
+the IDE assets, uninstaller and complete compiler manifest. The default
+packaging comparison never launches the self-extractor or setup and uploads
+no packages. Production w64devkit installers still use solid LZMA.
 
 The summary reports each kit separately. Packaging includes preparing
 NSIS inputs, compilation and installer size and version checks. Shared
@@ -809,6 +809,36 @@ expansion with `/SAFEPPO`. Neither test generates an installer.
 ```powershell
 .\scripts\tests\Test-W64devkitArchiveBenchmark.ps1 -Native -Preprocess
 ```
+
+#### Compare w64devkit installer lifecycles
+
+Phase 10.9.6 adds an opt-in mode to **Benchmark w64devkit packaging**.
+Start with one smoke round after the workflow reaches `master`.
+
+```powershell
+gh workflow run benchmark-w64devkit.yml --repo matei-dragu/Dev-Cpp --ref master -f rounds=1 -f compare_native_archive=true
+```
+
+This schedules two independent Windows jobs in parallel, one per font
+variant. Each job compares solid LZMA and native 7z on the same runner
+using release compression, the staged compiler and disposable stand-ins for
+Dev-C++ and Packman. Both methods run setup, test the x86 and x64 compiler
+targets, reject a downgrade, uninstall, upgrade a compiler-free kit and
+check the compiler files against the SHA-256 manifest. A locked file
+interrupts repair to test rollback. The retry must repair missing and
+damaged files, leave healthy files alone and preserve user data through
+uninstall. The workflow uploads no installers.
+
+Use `-f rounds=3` for a decision. Each job reverses the order in round two
+and reports the per-method medians and the median of paired differences
+(native 7z minus solid LZMA). Check both job summaries. For each kit, the
+target is median native packaging under 60 seconds and median paired size
+growth of at most 5%. Packaging includes NSIS input preparation, compilation
+and size and version verification. Review slower setup, upgrade, repair
+or removal times separately before changing any release defaults.
+
+Run `.\scripts\tests\Test-W64devkitLifecycle.ps1` for offline schedule,
+timing and interrupted-repair fixtures without building or running setup.
 
 #### Compare WinLibs installer times
 

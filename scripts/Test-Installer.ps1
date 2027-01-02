@@ -21,6 +21,9 @@ Both WinLibs kits use native ZIP restoration by default outside -FastPackaging.
 Use -WinLibsArchive:$false to test the grouped zlib fallback.
 .PARAMETER W64devkitArchive
 Opt in to offline 7z restoration for either w64devkit kit without -FastPackaging.
+.PARAMETER CheckRepairRollback
+For the manual w64devkit lifecycle comparison, deny the second backup and
+verify rollback before retrying the normal selective repair.
 .PARAMETER FastPackaging
 Store disposable test payloads without compression when they fit safely in NSIS.
 .PARAMETER PackagingMetrics
@@ -47,6 +50,7 @@ param(
     [switch]$FastPackaging,
     [switch]$WinLibsArchive,
     [switch]$W64devkitArchive,
+    [switch]$CheckRepairRollback,
     [hashtable]$PackagingMetrics,
     [Collections.Generic.List[object]]$LifecycleMetrics = [Collections.Generic.List[object]]::new(),
     [ValidateSet('Full', 'CleanInstall', 'UpgradeRepair')][string]$BundleScenario = 'Full',
@@ -55,6 +59,11 @@ param(
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
+if ($CheckRepairRollback -and (!$RunInstaller -or !$BundleOnly -or $FastPackaging -or
+    $BundleScenario -cne 'Full' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
+    $Variant -cnotin 'w64devkit-no-fonts','w64devkit-fonts')) {
+    throw 'Rollback checks require a manual full w64devkit bundle lifecycle with release compression.'
+}
 if ($BenchmarkVersionReader -ne 'Default' -and (!$RunInstaller -or !$BundleOnly -or $FastPackaging -or
     $BundleScenario -ne 'Full' -or $env:GITHUB_EVENT_NAME -cne 'workflow_dispatch' -or
     $Variant -cnotin 'winlibs-no-fonts','winlibs-fonts')) {
@@ -381,6 +390,28 @@ function Test-CleanBundleInstall {
     Uninstall-AndVerify 'Remove clean compiler bundle'
 }
 
+function Test-W64devkitRepairRollback([string]$Tools, [string]$HeaderPath) {
+    # README.md precedes include/windows.h in the ordinal repair index.
+    # Permit scanning both damaged files but prevent moving the second one.
+    $first = Join-Path $Tools 'README.md'
+    $marker = 'damaged w64devkit fixture'
+    [IO.File]::WriteAllText($first, $marker)
+    $before = (Get-FileHash -LiteralPath $HeaderPath).Hash
+    Measure-LifecycleStep 'Roll back interrupted repair' {
+        $locked = [IO.File]::Open($HeaderPath, 'Open', 'Read', 'Read')
+        try { Invoke-Setup $bundled.Setup "/S /D=$install" -ExpectRejection }
+        finally { $locked.Dispose() }
+    } -Verify {
+        if ([IO.File]::ReadAllText($first) -cne $marker -or
+            (Get-FileHash -LiteralPath $HeaderPath).Hash -cne $before -or
+            [IO.File]::Exists("$Tools/bin/gcc.exe") -or
+            [IO.File]::ReadAllText("$Tools/bin/user.txt") -cne 'user data') {
+            throw 'Interrupted w64devkit repair failed to preserve the original files.'
+        }
+    }
+    # Leave both damaged files for the timed retry and whole-tree check.
+}
+
 function Test-BundleUpgradeRepair {
     Write-Host 'Upgrade a compiler-free installation and repair the compiler'
     Install-AndVerify $current 'Install compiler-free baseline'
@@ -408,6 +439,7 @@ function Test-BundleUpgradeRepair {
     $bytes[0] = $bytes[0] -bxor 1
     [IO.File]::WriteAllBytes($headerPath, $bytes)
     [IO.File]::SetLastWriteTimeUtc($headerPath, $modified)
+    if ($CheckRepairRollback) { Test-W64devkitRepairRollback $tools $headerPath }
     if ($selected.Kit.Fonts) {
         [IO.File]::Delete("$install\BundledFonts\SourceCodePro-Regular.ttf")
         $preserve["$install\BundledFonts\user.txt"] = 'user data'
