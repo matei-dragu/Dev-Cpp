@@ -118,6 +118,7 @@ try {
         if (Compare-Object $expected $zip.Entries.FullName -CaseSensitive) { throw 'Unexpected transfer contents.' }
     } finally { $zip.Dispose() }
     Write-Host '[OK] One local Delphi build, six ZIP inputs, checkout gates, hash, collision and verification without rebuilding.'
+    & "$PSScriptRoot/Test-DelphiTransfer.ps1" -FixtureRoot $FixtureRoot -ApprovedCommit $ApprovedCommit
 
     [IO.File]::WriteAllText("$archive.sha256", '')
     Test-Export empty-sidecar 'regular Delphi ZIP' 'parser' -CheckOnly
