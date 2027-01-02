@@ -534,6 +534,58 @@ return** to keep a console open after the program exits. A separate instance
 of `devcpp.exe` hosts the console, displays elapsed time and the exit code,
 and waits for a key. **Stop** ends the paused run and its program.
 
+### Prepare a Delphi runner offline
+
+Phase 10.11.0 checks the proposed Windows machine **before registration**.
+Keep `DEVCPP_RELEASE_READINESS` and `DEVCPP_RELEASE_DELPHI` unset for now.
+GitHub [recommends private repositories for self-hosted runners](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/add-runners).
+The proposed private build repository is `matei-dragu/Dev-Cpp-Build`. The
+current workflows still require `matei-dragu/Dev-Cpp` and use its workflow
+commit as the source commit. Moving the workflows will require checking out
+and verifying the approved public source commit separately. Do not register
+the machine with the public fork.
+
+1. Prepare an isolated Windows 11 x64 VM or dedicated machine. Use a separate
+   build account with its own profile, no personal credentials and no release
+   write token. Install Git for Windows and x64 PowerShell 7. Keep Microsoft
+   Defender and real-time protection enabled.
+2. Configure Delphi 13 and its Win32 VCL tools under that account. Complete
+   activation and first-launch prompts. Set `BDS` and `BDSCOMMONDIR` in the
+   account environment if automatic discovery selects the wrong installation.
+3. Use a fresh, short checkout path such as `C:\src\Dev-Cpp`. Verify that
+   the code is from the reviewed `master` commit before running any scripts.
+   Leave existing development checkouts and their `build` directories intact.
+4. Optionally unpack the official Windows x64 Actions runner in a separate
+   directory such as `C:\actions-runner`. Verify the download independently.
+   Leave the runner unconfigured. Omit `-RunnerRoot` to check the host first.
+
+From the fresh checkout, run as the intended build account. Supply the full
+40-character SHA from the reviewed source commit.
+
+```powershell
+$approvedSha = Read-Host 'Approved Dev-Cpp source commit'
+pwsh -NoProfile -File .\scripts\Test-DelphiRunner.ps1 -ExpectedCommit $approvedSha -RunnerRoot C:\actions-runner
+```
+
+The [runner diagnostic](scripts/Test-DelphiRunner.ps1) checks Git status,
+the absence of previous build output, profile directories and
+[Defender status](https://learn.microsoft.com/en-us/powershell/module/defender/get-mpcomputerstatus).
+It checks the optional runner layout and looks for previous registration
+without opening credentials. It then runs the same Delphi input checks
+described below. Use `-BdsRoot` and `-BdsCommonDir` for diagnosis only.
+Repeat without overrides to confirm discovery in the runner account.
+
+On failure, correct the reported prerequisite and repeat. Use a new directory
+if earlier runner state is detected. A pass leaves the machine unregistered.
+Isolation, licensing and unattended AutoBuild still need independent
+verification. The planned runner label is `devcpp-delphi`.
+
+To test the diagnostic without a runner or Delphi installation, run
+`./scripts/tests/Test-ReleaseReadinessFixtures.ps1` on Windows with the
+project YAML parser available. It uses temporary files and simulated Git
+and Defender responses. The same fixtures run as part of
+`./scripts/Test-BuildMode.ps1 -CheckWorkflow`.
+
 ### Delphi release readiness
 
 [Delphi release readiness](.github/workflows/release-readiness.yml) is a
@@ -554,28 +606,18 @@ Packaging dependencies are checked separately by the Windows build.
 
 #### Before enabling the workflow
 
-Keep the repository variable `DEVCPP_RELEASE_READINESS` unset until the
-runner is isolated. GitHub [warns against attaching self-hosted runners to
-public repositories](https://docs.github.com/en/actions/reference/security/secure-use#hardening-for-self-hosted-runners).
-Labels route jobs. They cannot prevent another workflow from targeting
-the same machine. Keep personal machines and general-purpose runners out
-of this workflow.
+Keep both workflows disabled during [offline runner preparation](#prepare-a-delphi-runner-offline).
+Restrict runner access to trusted release workflows outside the workflow
+itself. Labels route jobs and cannot prevent another workflow from targeting
+the same machine. Follow GitHub's [runner isolation guidance](https://docs.github.com/en/actions/reference/security/secure-use#hardening-for-self-hosted-runners).
+Keep personal machines and general-purpose runners out of this workflow.
 
-1. Provide an isolated Windows x64 runner with the `devcpp-delphi` label and
-   a configured Delphi installation. Enforce access to this trusted workflow
-   outside the workflow itself. If that isolation is unavailable, leave the
-   job disabled.
-2. Configure the [`delphi-release` environment](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#deployment-branches-and-tags)
-   to allow only the `master` branch. Keep branch protection enabled.
-3. Set the **repository** Actions variable `DEVCPP_RELEASE_READINESS` to
-   `true`. In **Actions → Delphi release readiness → Run workflow**, select
-   `master` in `matei-dragu/Dev-Cpp`. The job checks out the dispatched
-   commit with read-only access. A skipped job gives no readiness result.
-
-For an offline test with temporary fixtures, run
-`./scripts/tests/Test-ReleaseReadinessFixtures.ps1` in x64 PowerShell 7 on
-Windows with the project-local YAML parser already installed. This test also
-runs as part of `./scripts/Test-BuildMode.ps1 -CheckWorkflow`.
+The existing job expects a `devcpp-delphi` Windows x64 runner and the
+[`delphi-release` environment](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments#deployment-branches-and-tags)
+restricted to `master`. It requires a manual dispatch on protected `master`
+in `matei-dragu/Dev-Cpp` with the **repository** variable
+`DEVCPP_RELEASE_READINESS` set to `true`. The job checks out the dispatched
+commit with read-only access. A skipped job gives no readiness result.
 
 ### Build both Delphi applications on GitHub
 
