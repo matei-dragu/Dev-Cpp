@@ -2,7 +2,11 @@
 # Exercise schedules and reports in memory. Never invoke setup or touch the registry.
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
-$module = Import-Module "$PSScriptRoot/../WinLibsLifecycle.psm1" -Scope Local -PassThru
+$entry = Import-Module "$PSScriptRoot/../WinLibsLifecycle.psm1" -Scope Local -PassThru
+if (!$entry.ExportedFunctions.ContainsKey('Invoke-WinLibsLifecycleBenchmark')) {
+    throw 'Missing WinLibs workflow entry point.'
+}
+$module = Import-Module "$PSScriptRoot/../InstallerLifecycle.psm1" -Scope Local -PassThru
 & $module {
     function Assert-Rejected([scriptblock]$Action, [string]$Reason) {
         try { $null = & $Action }

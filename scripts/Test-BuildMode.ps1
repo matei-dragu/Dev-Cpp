@@ -319,26 +319,44 @@ Write-Host '[OK] Manual WinLibs packaging benchmark isolated from normal validat
 $w64 = Read-DistributionYaml -Path "$PSScriptRoot/../.github/workflows/benchmark-w64devkit.yml" -Offline
 $job = $w64.jobs.benchmark
 $rounds = $w64.on.workflow_dispatch.inputs.rounds
+$native = $w64.on.workflow_dispatch.inputs.compare_native_archive
+$w64Matrix = '${{ fromJSON(inputs.compare_native_archive && ''["w64devkit-no-fonts","w64devkit-fonts"]'' || ''["both"]'') }}'
+$prepareW64 = @'
+./scripts/Install-DistributionDependencies.ps1 -UseParserArchive
+./scripts/Stage-Toolchains.ps1 -Variant w64devkit-no-fonts
+$live = '${{ inputs.compare_native_archive }}' -eq 'true'
+./scripts/tests/Test-W64devkitArchiveBenchmark.ps1 -Native:$live -Preprocess:$live
+'@
+$liveW64 = @'
+Import-Module ./scripts/InstallerLifecycle.psm1
+Invoke-W64devkitLifecycleBenchmark -Variant $env:VARIANT -Rounds $env:ROUNDS
+'@
 if ($w64.on.Count -ne 1 -or !$w64.on.Contains('workflow_dispatch') -or
-    $w64.on.workflow_dispatch.inputs.Count -ne 1 -or $rounds.type -cne 'choice' -or
+    $w64.on.workflow_dispatch.inputs.Count -ne 2 -or $rounds.type -cne 'choice' -or
+    $native.type -cne 'boolean' -or $native.default -isnot [bool] -or $native.default -or
     $rounds.default -cne '1' -or ($rounds.options -join ',') -cne '1,3' -or
     $w64.permissions.Count -ne 1 -or $w64.permissions.contents -cne 'read' -or
-    $w64.jobs.Count -ne 1 -or $job.'runs-on' -cne 'windows-2022' -or $job.Contains('strategy') -or
-    $job.Contains('permissions') -or $job.steps.Count -ne 5 -or
+    $w64.jobs.Count -ne 1 -or $job.'runs-on' -cne 'windows-2022' -or $job.'timeout-minutes' -ne 60 -or
+    $job.strategy.Count -ne 2 -or $job.strategy.'fail-fast' -ne $false -or
+    $job.strategy.matrix.Count -ne 1 -or $job.strategy.matrix.variant -cne $w64Matrix -or
+    $job.Contains('permissions') -or $job.steps.Count -ne 6 -or
     $job.steps[0].uses -cne $checkout.uses -or $job.steps[0].with.'persist-credentials' -ne $false -or
     (Compare-Object $inputs ($job.steps[0].with.'sparse-checkout'.Trim() -split '\r?\n') -CaseSensitive) -or
     $job.steps[1].uses -cne $probe.steps[2].uses -or $job.steps[2].uses -cne $probe.steps[3].uses -or
-    $job.env.ROUNDS -cne '${{ inputs.rounds }}' -or
+    $job.env.ROUNDS -cne '${{ inputs.rounds }}' -or $job.env.VARIANT -cne '${{ matrix.variant }}' -or
     $release.Installers['w64devkit-fonts'].StageId -cne 'w64devkit-no-fonts' -or
-    !$job.steps[3].run.Contains('./scripts/Stage-Toolchains.ps1 -Variant w64devkit-no-fonts') -or
-    !$job.steps[3].run.Contains('./scripts/tests/Test-W64devkitArchiveBenchmark.ps1') -or
-    $job.steps[4].run -cne './scripts/Benchmark-InstallerCompression.ps1 -CompareW64devkitArchive -Iterations $env:ROUNDS') {
-    throw 'The w64devkit benchmark must be manual, read-only and compare both kits on one Windows runner.'
+    ($job.steps[3].run.Trim() -replace '\r') -cne ($prepareW64 -replace '\r') -or
+    $job.steps[4].if -cne '${{ !inputs.compare_native_archive }}' -or
+    $job.steps[4].run -cne './scripts/Benchmark-InstallerCompression.ps1 -CompareW64devkitArchive -Iterations $env:ROUNDS' -or
+    $job.steps[5].if -cne 'inputs.compare_native_archive' -or
+    ($job.steps[5].run.Trim() -replace '\r') -cne ($liveW64 -replace '\r')) {
+    throw 'The manual w64devkit benchmark must be read-only and split only live comparisons by kit.'
 }
-Write-Host '[OK] Manual w64devkit archive benchmark uses one runner and a shared stage.'
+Write-Host '[OK] Manual w64devkit benchmark uses one packaging job or two independent lifecycle jobs.'
 & "$PSScriptRoot/tests/Test-VersionResource.ps1"
 & "$PSScriptRoot/tests/Test-WinLibsPackaging.ps1"
 & "$PSScriptRoot/tests/Test-WinLibsLifecycle.ps1"
+& "$PSScriptRoot/tests/Test-W64devkitLifecycle.ps1"
 & "$PSScriptRoot/tests/Test-WinLibsArchiveBenchmark.ps1"
 & "$PSScriptRoot/tests/Test-ReleaseReadinessFixtures.ps1"
 & "$PSScriptRoot/tests/Test-DelphiRelease.ps1"
