@@ -536,10 +536,10 @@ and waits for a key. **Stop** ends the paused run and its program.
 
 ### Export a local Delphi build for GitHub packaging
 
-Phase 10.11.1 is the local part of the hybrid release. It uses the configured
-Delphi IDE on the development PC. Leave the self-hosted runner and release
-workflows disabled for this path. Upload and GitHub packaging are separate
-steps that are not wired to the local export yet.
+Phase 10.11.1 uses the configured Delphi IDE on the development PC. Leave the
+self-hosted runner and release workflows disabled for this path. The optional
+[private transfer](#stage-the-delphi-export-privately) reuses this export.
+GitHub-hosted packaging from the private draft is a later step.
 
 Use x64 PowerShell 7 on Windows, a working Delphi installation with Win32 VCL
 support, Git and the project-local YAML parser or its cached, pinned package.
@@ -586,6 +586,48 @@ source commit without starting Delphi, use
 For offline tests, run `./scripts/tests/Test-DelphiRelease.ps1` with the
 project YAML parser installed. The tests use a temporary checkout, synthetic
 headers and simulated Git and AutoBuild commands. They do not require Delphi.
+
+### Stage the Delphi export privately
+
+Phase 10.11.2 uses [Send-DelphiRelease.ps1](scripts/Send-DelphiRelease.ps1)
+to stage the ZIP and its checksum for later packaging. Start in the same
+clean `master` checkout with the reviewed commit and the ZIP digest saved
+from the export. The following preview runs offline and leaves `Uploaded`
+set to `False`.
+
+```powershell
+$approvedSha = Read-Host 'Approved Dev-Cpp source commit'
+$digest = Read-Host 'SHA-256 recorded when the ZIP was exported'
+.\scripts\Send-DelphiRelease.ps1 -ExpectedCommit $approvedSha -ExpectedSha256 $digest
+```
+
+Both modes call `Export-DelphiRelease.ps1 -CheckOnly`. They verify the
+checkout, archive contents and receipts without starting Delphi. The optional
+`-ExpectedSha256` also checks the ZIP against the independently recorded digest.
+
+**Only use `-Upload` when ready to transfer both files.** This requires an
+initialized, private `matei-dragu/Dev-Cpp-Build` repository on GitHub.com and
+a current GitHub CLI authenticated with permission to create releases there.
+The script checks the destination and refuses existing tags, releases and
+drafts for `delphi-win32-<full source SHA>`. It never creates a repository.
+
+```powershell
+$transfer = .\scripts\Send-DelphiRelease.ps1 -ExpectedCommit $approvedSha -ExpectedSha256 $digest -Upload
+$transfer.Draft
+```
+
+The upload creates an **unpublished draft** on the private repository's
+default branch. The draft name identifies the public source commit. The
+script compares both uploaded names, sizes, states and SHA-256 digests with
+the local files. Keep the verified draft URL, release ID, both asset IDs,
+source commit and original ZIP digest for the import step. This command
+does not dispatch packaging or publish a release.
+
+If an upload or verification fails, inspect the private draft before retrying.
+The script never replaces or deletes a draft. Keep the staging repository
+private and review access to the linker maps. Drafts persist until removed.
+The offline Delphi release tests simulate GitHub CLI, including upload
+failures, collisions and altered assets.
 
 ### Prepare a Delphi runner offline
 
