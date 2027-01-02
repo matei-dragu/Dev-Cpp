@@ -539,8 +539,8 @@ and waits for a key. **Stop** ends the paused run and its program.
 Phase 10.11.1 uses the configured Delphi IDE on the development PC. Leave the
 self-hosted runner and release workflows disabled for this path. The optional
 [private transfer](#stage-the-delphi-export-privately) reuses this export.
-The [private workflow](#build-the-first-installer-on-github) packages it on
-a GitHub-hosted Windows runner.
+The [private workflow](#build-all-six-installers-on-github) packages the same
+export on six GitHub-hosted Windows runners.
 
 Use x64 PowerShell 7 on Windows, a working Delphi installation with Win32 VCL
 support, Git and the project-local YAML parser or its cached, pinned package.
@@ -630,23 +630,35 @@ private and review access to the linker maps. Drafts persist until removed.
 The offline Delphi release tests simulate GitHub CLI, including upload
 failures, collisions and altered assets.
 
-### Build the first installer on GitHub
+### Build all six installers on GitHub
 
-Phase 10.11.3 packages `no-compiler-no-fonts` with release compression on
-one GitHub-hosted Windows runner. Delphi stays on the development PC. The
-workflow creates a private installer artifact without publishing a release.
+Phase 10.11.5 uses one local Delphi export for all six release installers.
+One manual dispatch starts the following Windows jobs in parallel, subject
+to runner availability. The entire run stays private and publishes no release.
 
-**One-time setup.** Copy the reviewed [workflow template](scripts/workflows/release-hybrid.yml)
+| Compiler | Without bundled fonts | With bundled fonts |
+| --- | --- | --- |
+| None | `no-compiler-no-fonts` | `no-compiler-fonts` |
+| w64devkit | `w64devkit-no-fonts` | `w64devkit-fonts` |
+| WinLibs | `winlibs-no-fonts` | `winlibs-fonts` |
+
+**Setup and upgrades.** Copy the reviewed [workflow template](scripts/workflows/release-hybrid.yml)
 to `.github/workflows/release-hybrid.yml` on the default branch of the
 private `matei-dragu/Dev-Cpp-Build` repository. Keep that branch restricted
-to trusted maintainers. The template is inactive in this public checkout.
-The private workflow uses its own read-only `GITHUB_TOKEN`. No self-hosted
-runner, Delphi installation on GitHub or personal token is required by the template.
+to trusted maintainers. Updating this public template leaves the installed
+private workflow unchanged until you copy it again.
 
-After merging the importer into `matei-dragu/Dev-Cpp`, export the reviewed
-`master` commit and stage it using the commands above. Use the original
-ZIP digest and the IDs returned by that successful transfer. The following
-command **starts a Windows Actions run** in the private repository.
+Only the isolated Linux download job has `contents: write` on the private
+repository for access to the unpublished draft. It checks the draft and
+both asset IDs, downloads the ZIP and checksum once, verifies their sizes
+and digests, and shares just those files for one day. It never checks out
+the public source. Packaging and final verification have read-only access.
+The workflow needs no personal token, self-hosted runner or Delphi on GitHub.
+
+Export the reviewed `matei-dragu/Dev-Cpp` master commit and stage it using
+the commands above. Use the original ZIP digest and the IDs returned by that
+transfer. The following command **starts the full private Actions run**
+and consumes runner minutes.
 
 ```powershell
 if (!$transfer.Uploaded -or $transfer.Commit -ne $approvedSha -or $transfer.Sha256 -ne $digest) {
@@ -659,30 +671,40 @@ gh workflow run release-hybrid.yml --repo matei-dragu/Dev-Cpp-Build `
     -f "checksum_asset_id=$($transfer.Draft.ChecksumAssetId)"
 ```
 
-The workflow checks the unpublished draft and downloads the two assets by
-ID before checking out public code. The first live run must confirm that
-the repository token can read draft assets. If access is denied, the job
-stops before packaging. Check the IDs and draft permissions. Keep the
-staging draft unpublished.
+Each Windows job and the final verification job check out public `master`
+and confirm its HEAD matches the approved SHA before running its scripts.
+If `master` advances, review and export its new commit. `DEVCPP_BUILD_SHA`
+identifies the public source throughout. `GITHUB_SHA` belongs to the private
+workflow repository.
 
-The runner checks out `matei-dragu/Dev-Cpp` at `master` and stops if its
-HEAD differs from the approved SHA. If `master` has advanced, review and
-export its new commit. `DEVCPP_BUILD_SHA` identifies the public source
-throughout packaging. `GITHUB_SHA` belongs to the private workflow repository.
+Each Windows job downloads the same input artifact by ID.
+[Import-DelphiRelease.ps1](scripts/Import-DelphiRelease.ps1) verifies the ZIP
+against the original digest and checksum, checks all six entries and both
+build receipts, and restores the files to a fresh `build/delphi/Win32/Release`.
+The build rechecks the applications and inspects the packaged payload.
+Only pinned NSIS, YAML parser, 7-Zip and compiler downloads are cached.
+Both font variants share their compiler cache key. Cache failures allow
+normal downloads and every archive still undergoes SHA-256 verification.
 
-[Import-DelphiRelease.ps1](scripts/Import-DelphiRelease.ps1) verifies the
-ZIP against the recorded digest and checksum, checks all six entries and
-both build receipts, and restores the files to a fresh
-`build/delphi/Win32/Release` directory. The installer build rechecks the
-applications and inspects the packaged payload. After success, download
-the `nsis-no-compiler-no-fonts-<source SHA>-<attempt>` artifact from the
-private run within one day. It contains only the installer and its SHA-256
-file. The installer itself contains linker maps. Review them before sharing.
+**Download the results within one day.** Each successful job saves its
+installer and checksum in `nsis-<input artifact ID>-<variant>`. If a job
+fails, its siblings can finish, but the workflow produces no release report.
+Keep the staging draft unpublished. To retry the full set while the approved
+commit is still current, dispatch again with the same five inputs.
 
-For an offline test, run `./scripts/tests/Test-DelphiRelease.ps1` in x64
-PowerShell 7 on Windows with the project YAML parser installed. It simulates
-private downloads and packaging, and verifies the import in a separate
-temporary checkout without invoking Delphi or NSIS.
+After all six jobs succeed, [New-ReleaseManifest.ps1](scripts/New-ReleaseManifest.ps1)
+verifies the six separate artifacts from that input ID, rejects duplicate
+contents and checks every SHA-256 record. Download
+`release-manifest-<input artifact ID>-<attempt>` for `release-manifest.json`
+and `SHA256SUMS.txt`. Together the six kits and report contain 14 files.
+The separate Delphi input artifact stays private. The installers themselves
+contain linker maps. Review them before sharing.
+
+For offline testing with the project YAML parser installed, run
+`./scripts/tests/Test-DelphiRelease.ps1` and `./scripts/tests/Test-ReleaseManifest.ps1`
+in x64 PowerShell 7 on Windows. They simulate the transfer and packaging,
+check the workflow permissions and matrix, and verify plain-text samples
+without invoking Delphi, NSIS or GitHub.
 
 ### Prepare a Delphi runner offline
 
