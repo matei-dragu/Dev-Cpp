@@ -184,9 +184,9 @@ Both `winlibs-no-fonts` and `winlibs-fonts` use
 Offline builds and `-CheckOnly` need both pinned ZIPs in `build/downloads/winlibs/`
 even when the compiler stage exists.
 
-Both w64devkit kits default to solid LZMA. The experimental
-[native 7z restoration](#native-w64devkit-7z-restoration) path requires
-`-W64devkitArchive`.
+Both w64devkit kits use [native 7z restoration](#native-w64devkit-7z-restoration)
+by default. Offline builds and `-CheckOnly` need the pinned w64devkit
+archive and x64 7-Zip reader even when the compiler stage exists.
 
 Compiler kits require 64-bit Windows. Setup installs w64devkit in
 `toolchains\w64devkit` or the x86 and x64 WinLibs packages in
@@ -711,9 +711,10 @@ and the directories containing scripts, installer metadata, fonts and assets.
 It uses test fixtures for the IDE, so it can skip the Delphi source tree.
 The runner verifies its downloads and stages the selected compiler.
 Before NSIS runs, the test compares the staged file names with the verified
-manifest in memory without hashing the files again. WinLibs release builds
-reuse the compressed ZIP entries. Other compiler builds group files by
-directory in nonrecursive NSIS commands. The uninstaller removes
+manifest in memory without hashing the files again. Release builds reuse
+the compressed ZIP entries for WinLibs and the pinned 7z archive for
+w64devkit. Fast packaging groups compiler files by directory in
+nonrecursive NSIS commands. The uninstaller removes
 only the individual files listed in the manifest. The job summary
 reports staging, packaging and installer test times separately.
 Separate runners keep tests from overwriting each other's registry entries,
@@ -758,7 +759,7 @@ workflow is on `master`.
 gh workflow run benchmark-w64devkit.yml --repo matei-dragu/Dev-Cpp --ref master -f rounds=3
 ```
 
-Each round compares the current solid LZMA installer with a disposable
+Each round compares the grouped solid LZMA fallback with a disposable
 package that stores the pinned `.7z.exe` unchanged and uses non-solid zlib
 for the other files. Both font variants share the verified compiler stage
 and use stand-ins for Dev-C++ and Packman. Round two reverses both the
@@ -769,7 +770,8 @@ extracting the NSIS output, it checks the embedded archive against the
 same pin and expands it with the pinned 7-Zip reader. Both paths verify
 the IDE assets, uninstaller and complete compiler manifest. The default
 packaging comparison never launches the self-extractor or setup and uploads
-no packages. Production w64devkit installers still use solid LZMA.
+no packages. Use the [lifecycle comparison](#compare-w64devkit-installer-lifecycles)
+to measure the native release path.
 
 The summary reports each kit separately. Packaging includes preparing
 NSIS inputs, compilation and installer size and version checks. Shared
@@ -784,12 +786,18 @@ and the cached 7-Zip reader, run
 
 #### Native w64devkit 7z restoration
 
-Phase 10.9.5 adds `-W64devkitArchive` to `Build-Installer.ps1` and
-`Test-Installer.ps1` for `w64devkit-no-fonts` and `w64devkit-fonts`.
-The switch is incompatible with `-FastPackaging`. Offline packaging requires
-the pinned w64devkit archive and x64 7-Zip distribution in
-`build/downloads/w64devkit/` and `build/downloads/7zip/` respectively.
-The existing packaging benchmark stays separate from this setup path.
+As of Phase 10.9.9, `Build-Installer.ps1` and `Test-Installer.ps1` default
+to `w64devkit-7z` for `w64devkit-no-fonts` and `w64devkit-fonts`.
+This covers GitHub release builds and Full validation on `master`.
+Pass `-W64devkitArchive:$false` to either script for grouped solid LZMA.
+Pull requests still use grouped files with `-FastPackaging`. Explicit
+`-W64devkitArchive` requires a w64devkit kit without `-FastPackaging`.
+
+For offline native packaging, keep the pinned w64devkit archive in
+`build/downloads/w64devkit/` and the x64 7-Zip distribution in
+`build/downloads/7zip/`. Missing or invalid cached inputs fail offline
+verification. The build never switches compression modes automatically
+to recover from an archive error.
 
 The build matches archive members and sizes against the staged manifest
 and records their stream order in the private scanner. NSIS stores the
@@ -1305,7 +1313,8 @@ time. Allow extra temporary disk space, about 2 GB for a WinLibs test installer.
 If the staged files leave less than 128 MiB below the NSIS 2 GiB limit, the
 test uses non-solid zlib instead. File checks and installer CRCs stay enabled.
 The default test command, `Build-Installer.ps1` and `Build-All.ps1` use
-solid LZMA for smaller kits and native ZIP restoration for WinLibs.
+solid LZMA for compiler-free kits, native 7z restoration for w64devkit
+and native ZIP restoration for WinLibs.
 
 Use `-BundleOnly` with a compiler variant to compile just the selected kit
 and the current compiler-free installer. With `-FastPackaging`, the same
@@ -1432,9 +1441,10 @@ the same test executables as the installer tests. It never launches setup.
 ```
 
 The local compression benchmark keeps grouped inputs for all compressors.
-For WinLibs this means the zlib baseline. Use the
-[native ZIP lifecycle comparison](#compare-native-zip-and-zlib-installer-lifecycles)
-to measure the release default on GitHub.
+The baselines are solid LZMA for w64devkit and zlib for WinLibs.
+Measure the release defaults on GitHub with the
+[w64devkit lifecycle comparison](#compare-w64devkit-installer-lifecycles)
+or the [WinLibs lifecycle comparison](#compare-native-zip-and-zlib-installer-lifecycles).
 
 Use `-Compare` to measure each kit's baseline first, then test the other
 eligible settings on the same inputs. The comparison covers uncompressed

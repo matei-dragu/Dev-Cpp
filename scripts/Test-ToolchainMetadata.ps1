@@ -84,7 +84,14 @@ foreach ($option in $available) {
         $layout.FileName -cne "$($release.Slug)-$($release.Version)-$($layout.Kit.Tag)-Setup.exe") {
         throw "Mismatched NSIS layout for $($option.Variant)."
     }
+    $id = $option.Variant
+    $w64 = $id -cin 'w64devkit-no-fonts','w64devkit-fonts'
+    if ((Resolve-W64devkitArchive $id) -ne $w64 -or (Resolve-W64devkitArchive $id -FastPackaging) -or
+        (Resolve-W64devkitArchive $id -Requested $false) -or ($w64 -and !(Resolve-W64devkitArchive $id -Requested $true))) {
+        throw "Incorrect w64devkit release, fast or fallback policy for $id."
+    }
 }
+Write-Host '[OK] Only w64devkit release kits default to 7z. Fast packaging and explicit fallback keep grouped files.'
 foreach ($id in 'mingw-builds-fonts', 'tdm-gcc-no-fonts', 'all-compilers-no-fonts', 'unknown') {
     try { $null = Get-InstallerLayout $release -Variant $id; throw "Unexpected layout for $id." }
     catch { if ($_.Exception.Message -notmatch 'planned only|Unknown installer variant') { throw } }
