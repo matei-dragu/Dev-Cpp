@@ -10,7 +10,15 @@ $buildModule = Import-Module "$PSScriptRoot/../WindowsBuild.psm1" -Scope Local -
         FileName = $fixture.Name
         Metadata = @{ Name = 'Test'; FileVersion = '1.0.0.0'; Version = '1.0' }
     }
-    function Get-InstallerCompilerPlan {
+    $requested = @{}
+    function Get-InstallerCompilerPlan($Stage, $Layout, $Manifest, [switch]$FastPackaging,
+        [switch]$WinLibsArchive, [switch]$W64devkitArchive) {
+        foreach ($option in 'WinLibsArchive','W64devkitArchive') {
+            if ($PSBoundParameters.ContainsKey($option) -ne $requested.ContainsKey($option) -or
+                $PSBoundParameters[$option] -ne $requested[$option]) {
+                throw "Compiler invocation changed the requested $option setting."
+            }
+        }
         if ($failAt -eq 1) { throw 'Test plan failure' }
         [pscustomobject]@{ Mode = 'store'; Arguments = @() }
     }
@@ -59,6 +67,11 @@ $buildModule = Import-Module "$PSScriptRoot/../WindowsBuild.psm1" -Scope Local -
     }
     $path = Invoke-InstallerCompiler $fixture.DirectoryName $layout Invoke-TestCompiler 6>$null
     if ($path -isnot [string] -or $path -cne $fixture.FullName) { throw 'Unexpected output without metrics.' }
+    foreach ($requested in @(@{ W64devkitArchive = $false }, @{ W64devkitArchive = $true },
+                             @{ WinLibsArchive = $false }, @{ WinLibsArchive = $true })) {
+        $null = Invoke-InstallerCompiler $fixture.DirectoryName $layout Invoke-TestCompiler @requested 6>$null
+    }
+    $requested = @{}
 
     function Measure-ReleaseBinaryVersion($File, $Metadata, $Reader) {
         if ($File.FullName -cne $fixture.FullName -or $Metadata -ne $layout.Metadata) { throw 'Unexpected benchmark input.' }

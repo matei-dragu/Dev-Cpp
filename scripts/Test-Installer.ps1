@@ -20,7 +20,8 @@ Optional hashtable for preparation status and timings.
 Both WinLibs kits use native ZIP restoration by default outside -FastPackaging.
 Use -WinLibsArchive:$false to test the grouped zlib fallback.
 .PARAMETER W64devkitArchive
-Opt in to offline 7z restoration for either w64devkit kit without -FastPackaging.
+Both w64devkit kits use native 7z restoration by default outside -FastPackaging.
+Use -W64devkitArchive:$false to test the grouped solid LZMA fallback.
 .PARAMETER CheckRepairRollback
 For the manual w64devkit lifecycle comparison, deny the second backup and
 verify rollback before retrying the normal selective repair.
@@ -91,7 +92,7 @@ $build = Join-Path $repo 'build'
 $metadata = Get-ReleaseMetadata
 $layout = Get-InstallerLayout $metadata
 $selected = Get-InstallerLayout $metadata -Variant $Variant
-if ($W64devkitArchive) { Assert-W64devkitArchiveOption $selected.Kit.Id -FastPackaging:$FastPackaging }
+$W64devkitArchive = Resolve-W64devkitArchive $selected.Kit.Id -Requested $PSBoundParameters['W64devkitArchive'] -FastPackaging:$FastPackaging
 $WinLibsArchive = Resolve-WinLibsArchive $selected.Kit.Id -Requested $PSBoundParameters['WinLibsArchive'] -FastPackaging:$FastPackaging
 if ($BundleOnly -and !$selected.Kit.Toolchains.Count) {
     throw '-BundleOnly requires a compiler bundle. Select one with -Variant.'

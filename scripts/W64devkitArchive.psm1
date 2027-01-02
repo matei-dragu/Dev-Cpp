@@ -4,10 +4,12 @@ $ErrorActionPreference = 'Stop'
 Import-Module "$PSScriptRoot/ToolchainArchives.psm1" -Scope Local
 Import-Module "$PSScriptRoot/ToolchainMetadata.psm1" -Scope Local
 
-function Assert-W64devkitArchiveOption([string]$Variant, [switch]$FastPackaging) {
-    if ($FastPackaging -or $Variant -cnotin 'w64devkit-no-fonts','w64devkit-fonts') {
+function Resolve-W64devkitArchive([string]$Variant, [Nullable[bool]]$Requested, [switch]$FastPackaging) {
+    $eligible = !$FastPackaging -and $Variant -cin 'w64devkit-no-fonts','w64devkit-fonts'
+    if ($Requested -and !$eligible) {
         throw '-W64devkitArchive requires a w64devkit kit without -FastPackaging.'
     }
+    return $Requested ?? $eligible
 }
 
 # 7-Zip streams selected members in archive order. Bind that order to the
@@ -103,4 +105,4 @@ function Expand-W64devkitInstaller([string]$Root, $Archive, [string]$Reader) {
     # Build-Installer compares the complete result with the staged manifest.
 }
 
-Export-ModuleMember -Function Assert-W64devkitArchiveOption, New-W64devkitInstallerInputs, Expand-W64devkitInstaller
+Export-ModuleMember -Function Resolve-W64devkitArchive, New-W64devkitInstallerInputs, Expand-W64devkitInstaller

@@ -455,7 +455,7 @@ function New-WinLibsInstallerInputs([string]$Stage, $Kit, $Manifest, [string]$Pa
 
 function Get-InstallerCompilerPlan([string]$Stage, $Layout, $Manifest, [switch]$FastPackaging,
     [switch]$WinLibsArchive, [switch]$W64devkitArchive) {
-    if ($W64devkitArchive) { Assert-W64devkitArchiveOption $Layout.Kit.Id -FastPackaging:$FastPackaging }
+    $W64devkitArchive = Resolve-W64devkitArchive $Layout.Kit.Id -Requested $PSBoundParameters['W64devkitArchive'] -FastPackaging:$FastPackaging
     $WinLibsArchive = Resolve-WinLibsArchive $Layout.Kit.Id -Requested $PSBoundParameters['WinLibsArchive'] -FastPackaging:$FastPackaging
     $archive = $null
     $options = @('/V2', "/DDEVCPP_VARIANT=$($Layout.Kit.Tag)")
@@ -529,8 +529,11 @@ function Invoke-InstallerCompiler([string]$Stage, $Layout, [string]$Compiler, $M
     [switch]$W64devkitArchive,
     [ValidateSet('Default','PowerShell','Resource')][string]$BenchmarkVersionReader = 'Default') {
     $Metrics ??= @{}
-    $archiveOption = @{ W64devkitArchive = $W64devkitArchive }
-    if ($PSBoundParameters.ContainsKey('WinLibsArchive')) { $archiveOption.WinLibsArchive = $WinLibsArchive }
+    # Omitted switches use the kit default. Explicit false selects grouped files.
+    $archiveOption = @{}
+    foreach ($option in 'WinLibsArchive','W64devkitArchive') {
+        if ($PSBoundParameters.ContainsKey($option)) { $archiveOption[$option] = $PSBoundParameters[$option] }
+    }
     $plan = Measure-InstallerPackagingStep $Metrics 'Prepare NSIS inputs' {
         Get-InstallerCompilerPlan $Stage $Layout $Manifest -FastPackaging:$FastPackaging @archiveOption
     }

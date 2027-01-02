@@ -10,7 +10,7 @@ Available NSIS kit IDs. Defaults to the two compiler bundles without fonts.
 Number of measured builds per kit and compression mode, including the first build.
 .PARAMETER FastPackaging
 Use the existing pull request packaging policy, including its size fallback.
-This compression benchmark uses grouped files, including the WinLibs zlib baseline.
+This benchmark uses grouped files for both the WinLibs zlib and w64devkit solid LZMA baselines.
 .PARAMETER Compare
 Compare eligible compression settings against each kit's grouped-file baseline.
 Writes separate reports in build/benchmarks/nsis/comparison/.
@@ -262,9 +262,10 @@ function Measure-InstallerKit($Prepared, [string]$Reader, $PackagingTrial) {
     # Use the first measured plan to include the index and scanner in the
     # NSIS size budget without building the scanner an extra time.
     $iteration = [Diagnostics.Stopwatch]::StartNew()
-    # Compare NSIS compressors on the same files. The archive probe replaces
-    # grouped commands itself and must not start from a native ZIP plan.
-    $plan = Get-InstallerCompilerPlan $Stage $Layout $manifest -FastPackaging:$FastPackaging -WinLibsArchive:$false
+    # Both archive probes replace grouped commands themselves. Keep this
+    # baseline independent of the native archive defaults on every iteration.
+    $grouped = @{ WinLibsArchive = $false; W64devkitArchive = $false }
+    $plan = Get-InstallerCompilerPlan $Stage $Layout $manifest -FastPackaging:$FastPackaging @grouped
     if ($WinLibsPackaging -and $plan.Mode -ne 'store') {
         throw 'WinLibs exceeds the uncompressed size budget. Cannot compare store builds.'
     }
@@ -284,7 +285,7 @@ function Measure-InstallerKit($Prepared, [string]$Reader, $PackagingTrial) {
             # Recheck files covered by NSIS wildcards for each subsequent build.
             if (!$plan) {
                 $iteration = [Diagnostics.Stopwatch]::StartNew()
-                $plan = Get-InstallerCompilerPlan $Stage $Layout $manifest -WinLibsArchive:$false `
+                $plan = Get-InstallerCompilerPlan $Stage $Layout $manifest @grouped `
                     -FastPackaging:($FastPackaging -or $mode -eq 'store')
             }
             if ($plan.Mode -ne $mode) {

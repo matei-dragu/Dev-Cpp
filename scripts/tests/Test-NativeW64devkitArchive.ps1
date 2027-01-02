@@ -58,7 +58,7 @@ foreach ($id in 'w64devkit-no-fonts','w64devkit-fonts') {
     $plan = & (Get-Module WindowsBuild) {
         param($repo,$stage,$layout,$manifest,$compilerBin)
         function Get-ScannerBin { $compilerBin }
-        Get-InstallerCompilerPlan $stage $layout $manifest -W64devkitArchive
+        Get-InstallerCompilerPlan $stage $layout $manifest
     } $Work $stage $layout $Manifest $bin
     $indexPin = $plan.Archive.Digests['ToolchainRepair.dat']
     $before = [IO.File]::ReadAllText("$Work/$id/installer/ToolchainFiles.nsh")

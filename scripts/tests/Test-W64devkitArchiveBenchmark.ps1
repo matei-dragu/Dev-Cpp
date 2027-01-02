@@ -132,17 +132,25 @@ try {
         $layout = Get-InstallerLayout $release $id
         $stage = Join-Path $work $id
         $null = [IO.Directory]::CreateDirectory("$stage/installer")
-        # Use the real plan generator with only the scanner replaced by text.
+        # Exercise both grouped paths without NSIS or a compiler.
         $plan = & (Get-Module WindowsBuild) {
             param($repo,$stage,$layout,$manifest)
             function Build-ToolchainScanner { [IO.File]::WriteAllText("$stage/installer/ToolchainScan.dll", 'fixture') }
-            Get-InstallerCompilerPlan $stage $layout $manifest -WinLibsArchive:$false
+            function Get-InstallerPayload { 'installer/ToolchainFiles.nsh' }
+            $fast = Get-InstallerCompilerPlan $stage $layout $manifest -FastPackaging
+            if ($fast.Mode -cne 'store' -or $fast.Archive -or '/DDEVCPP_FAST_PACKAGING' -cnotin $fast.Arguments -or
+                '/DDEVCPP_W64DEVKIT_ARCHIVE' -cin $fast.Arguments) {
+                throw "Unexpected fast packaging for $($layout.Kit.Id)."
+            }
+            Get-InstallerCompilerPlan $stage $layout $manifest -W64devkitArchive:$false
         } $work $stage $layout $manifest
         $include = "$stage/installer/ToolchainFiles.nsh"
         $before = [IO.File]::ReadAllText($include)
         $index = (Get-FileHash -LiteralPath "$stage/installer/ToolchainRepair.dat").Hash
         $prepare = { New-W64devkitArchiveProbe $stage $manifest $spec.packages $cache $plan }
-        if ($plan.Mode -cne 'solid-lzma') { throw "Unexpected release mode for $id." }
+        if ($plan.Mode -cne 'solid-lzma' -or $plan.Archive -or '/DDEVCPP_W64DEVKIT_ARCHIVE' -cin $plan.Arguments) {
+            throw "Expected the grouped solid LZMA fallback for $id."
+        }
         $wrongPin = $pkg.Clone()
         $wrongPin.sha256 = '0' * 64
         Assert-Rejected { New-W64devkitArchiveProbe $stage $manifest @($wrongPin) $cache $plan } 'archive identity'

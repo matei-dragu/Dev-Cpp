@@ -14,7 +14,8 @@ Use only cached compiler archives and the pinned archive reader.
 Both WinLibs kits restore the two pinned ZIPs by default. Use -WinLibsArchive:$false
 to package grouped files with zlib instead.
 .PARAMETER W64devkitArchive
-Opt in to offline 7z restoration for either w64devkit kit. The default is solid LZMA.
+Both w64devkit kits restore the pinned 7z archive by default.
+Use -W64devkitArchive:$false to package grouped files with solid LZMA.
 #>
 [CmdletBinding(DefaultParameterSetName='Build')]
 param(
@@ -36,7 +37,7 @@ if ($List) {
 }
 if (!$IsWindows -or ![Environment]::Is64BitProcess) { throw 'Use 64-bit PowerShell 7 on Windows.' }
 $layout = Get-InstallerLayout $metadata -Variant $Variant
-if ($W64devkitArchive) { Assert-W64devkitArchiveOption $layout.Kit.Id }
+$W64devkitArchive = Resolve-W64devkitArchive $layout.Kit.Id -Requested $PSBoundParameters['W64devkitArchive']
 $WinLibsArchive = Resolve-WinLibsArchive $layout.Kit.Id -Requested $PSBoundParameters['WinLibsArchive']
 $repo = Split-Path -Parent $PSScriptRoot
 $build = Join-Path $repo 'build'
