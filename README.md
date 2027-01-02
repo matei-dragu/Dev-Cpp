@@ -534,9 +534,63 @@ return** to keep a console open after the program exits. A separate instance
 of `devcpp.exe` hosts the console, displays elapsed time and the exit code,
 and waits for a key. **Stop** ends the paused run and its program.
 
+### Export a local Delphi build for GitHub packaging
+
+Phase 10.11.1 is the local part of the hybrid release. It uses the configured
+Delphi IDE on the development PC. Leave the self-hosted runner and release
+workflows disabled for this path. Upload and GitHub packaging are separate
+steps that are not wired to the local export yet.
+
+Use x64 PowerShell 7 on Windows, a working Delphi installation with Win32 VCL
+support, Git and the project-local YAML parser or its cached, pinned package.
+If the parser is missing, prepare it once with
+`Import-Module .\scripts\DistributionYaml.psm1` followed by
+`Import-DistributionYamlParser -UseArchive`. The export uses offline mode.
+
+Start with a clean `master` checkout. Copy the **full 40-character commit
+SHA** from the reviewed merge on `matei-dragu/Dev-Cpp`. Check it against
+your checkout before running code. The script checks the local branch, HEAD
+and working tree before and after the export. It does not contact GitHub
+to decide which commit is approved.
+
+```powershell
+$approvedSha = Read-Host 'Approved Dev-Cpp source commit'
+.\scripts\Export-DelphiRelease.ps1 -ExpectedCommit $approvedSha
+```
+
+[Export-DelphiRelease.ps1](scripts/Export-DelphiRelease.ps1) checks the
+Delphi inputs and uses AutoBuild to compile each Win32 Release project once.
+It uses fresh output and leaves `build/delphi/Win32/Release` untouched.
+It reads back the ZIP, checks the exact file list and uses the installer's
+verifier to check both executable versions, x86 headers, linker maps, source
+hashes and build receipts. A successful export prints the archive path and
+SHA-256 and publishes the following pair under `build/delphi-exports/<sha>/`
+
+- `delphi-win32-<sha>.zip` contains `devcpp` and `Packman`, each with
+  `.exe`, `.map` and `.build.json` files under the full commit SHA.
+- `delphi-win32-<sha>.zip.sha256` records the archive digest and filename.
+
+Keep both files private. The linker maps support crash diagnostics and can
+contain symbol names and local paths. The current installers also include
+the maps, so review them before publication. Keep the digest independently
+for later transfer verification. A checksum stored alongside a ZIP cannot
+authenticate its origin.
+
+An existing export is never replaced. To recheck it against the same clean
+source commit without starting Delphi, use
+
+```powershell
+.\scripts\Export-DelphiRelease.ps1 -ExpectedCommit $approvedSha -CheckOnly
+```
+
+For offline tests, run `./scripts/tests/Test-DelphiRelease.ps1` with the
+project YAML parser installed. The tests use a temporary checkout, synthetic
+headers and simulated Git and AutoBuild commands. They do not require Delphi.
+
 ### Prepare a Delphi runner offline
 
-Phase 10.11.0 checks the proposed Windows machine **before registration**.
+Phase 10.11.0 checks a dedicated Windows machine **before registration**.
+Skip this section when using the [local export](#export-a-local-delphi-build-for-github-packaging).
 Keep `DEVCPP_RELEASE_READINESS` and `DEVCPP_RELEASE_DELPHI` unset for now.
 GitHub [recommends private repositories for self-hosted runners](https://docs.github.com/en/actions/how-tos/manage-runners/self-hosted-runners/add-runners).
 The proposed private build repository is `matei-dragu/Dev-Cpp-Build`. The
