@@ -13,9 +13,12 @@ function Assert-W64devkitArchiveOption([string]$Variant, [switch]$FastPackaging)
 # 7-Zip streams selected members in archive order. Bind that order to the
 # verified repair rows at build time. Setup never uses an archive path to write.
 function Get-W64devkitArchiveOrder($Manifest, $Entries) {
-    $rows = [Collections.Generic.Dictionary[string,int]]::new([StringComparer]::Ordinal)
+    # Staging merges directory aliases such as share/nsis/Bin and bin.
+    # Keep the original repair paths and consume each Windows path exactly once.
+    $rows = [Collections.Generic.Dictionary[string,int]]::new([StringComparer]::OrdinalIgnoreCase)
     for ($i = 0; $i -lt $Manifest.files.Count; $i++) {
-        $rows.Add($Manifest.files[$i].path, $i)
+        $name = $Manifest.files[$i].path
+        if (!$rows.TryAdd($name, $i)) { throw "Duplicate w64devkit manifest path '$name'." }
     }
     foreach ($entry in $Entries) {
         $path = $entry.Groups[1].Value.Replace('\','/')
@@ -26,7 +29,7 @@ function Get-W64devkitArchiveOrder($Manifest, $Entries) {
         }
         $name = "toolchains/$path"
         $row = 0
-        if (!$rows.TryGetValue($name, [ref]$row) -or !$rows.Remove($name) -or
+        if (!$path.StartsWith('w64devkit/', [StringComparison]::Ordinal) -or !$rows.Remove($name, [ref]$row) -or
             $fields -match '(?m)^Encrypted = \+' -or $fields -cnotmatch '(?m)^Size = ([0-9]+)\r?$' -or
             [long]$Matches[1] -ne $Manifest.files[$row].size) {
             throw "Unexpected w64devkit archive member '$path'."

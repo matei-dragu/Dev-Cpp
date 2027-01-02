@@ -125,6 +125,17 @@ foreach ($id in 'w64devkit-no-fonts','w64devkit-fonts') {
     [IO.File]::SetLastWriteTimeUtc($healthy, $marker)
     [IO.File]::WriteAllText("$root/user.txt", 'preserve')
     Assert-Install '0 0 0'
+    # The repair index uses the staged directory spelling. Request only
+    # the member stored under the other spelling in the original 7z.
+    $alias = "$root/share/nsis/Bin/makensis.exe"
+    $sibling = "$root/share/nsis/Bin/RegTool-amd64.bin"
+    [IO.File]::SetLastWriteTimeUtc($sibling, $marker)
+    [IO.File]::Delete($alias)
+    Assert-Install '1 0 1'
+    if ([IO.File]::ReadAllText($alias) -cne 'second text member' -or
+        [IO.File]::GetLastWriteTimeUtc($sibling) -ne $marker) {
+        throw 'Selective repair did not respect the mixed-case directory.'
+    }
     [IO.File]::Delete("$root/include/empty.h")
     Assert-Install '1 0 1'
     if ([IO.FileInfo]::new("$root/include/empty.h").Length -ne 0) { throw 'Empty member was not restored.' }

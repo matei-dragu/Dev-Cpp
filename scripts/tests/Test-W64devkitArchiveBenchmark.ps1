@@ -74,6 +74,9 @@ try {
     Copy-Item -LiteralPath "$build/downloads/7zip" -Destination "$work/downloads" -Recurse
     $reader = Get-ArchiveReader (Get-ToolchainMetadata -Offline).sevenZip "$work/downloads" $work -Offline
     $null = [IO.Directory]::CreateDirectory("$work/w64devkit/include")
+    $null = [IO.Directory]::CreateDirectory("$work/w64devkit/share/nsis/Bin")
+    [IO.File]::WriteAllText("$work/w64devkit/share/nsis/Bin/RegTool-amd64.bin", 'first text member')
+    [IO.File]::WriteAllText("$work/w64devkit/share/nsis/Bin/makensis.exe", 'second text member')
     foreach ($name in 'README.md','Dockerfile','COPYING.MinGW-w64-runtime.txt','include/windows.h','include/with spaces.h') {
         [IO.File]::WriteAllText("$work/w64devkit/$name", "fixture $name")
     }
@@ -83,12 +86,46 @@ try {
     try {
         & $reader a -t7z -bso0 data.7z w64devkit
         if ($LASTEXITCODE) { throw 'Cannot create the tiny 7z fixture.' }
+        # Windows cannot create the two directory spellings on disk. Reproduce
+        # the upstream NSIS layout by renaming just one member inside the 7z.
+        if ($IsWindows) {
+            & $reader rn -bso0 data.7z w64devkit/share/nsis/Bin/makensis.exe w64devkit/share/nsis/bin/makensis.exe
+            if ($LASTEXITCODE) { throw 'Cannot create the mixed-case directory fixture.' }
+        }
     } finally { Pop-Location }
     # A text prefix simulates a nonzero 7z offset without creating an executable.
     $archive = "$cache/fixture.7z"
     [IO.File]::WriteAllBytes($archive, [Text.Encoding]::ASCII.GetBytes('test prefix') + [IO.File]::ReadAllBytes("$work/data.7z"))
     $pkg.sha256 = (Get-FileHash -LiteralPath $archive).Hash.ToLowerInvariant()
     $manifest = Invoke-ToolchainStaging -Release $release -Variant w64devkit-no-fonts -Build $work -Offline -PassThru
+    $entries = Get-CheckedArchiveEntries $reader '-t7z' $archive ([Diagnostics.Stopwatch]::StartNew())
+    $names = @($entries | ForEach-Object { $_.Groups[1].Value.Replace('\','/') })
+    if ($IsWindows -and ($names -cnotcontains 'w64devkit/share/nsis/Bin/RegTool-amd64.bin' -or
+        $names -cnotcontains 'w64devkit/share/nsis/bin/makensis.exe')) {
+        throw 'Expected both Bin and bin in the archive.'
+    }
+    $archiveModule = Get-Module W64devkitArchive
+    $order = @(& $archiveModule { Get-W64devkitArchiveOrder @args } $manifest $entries)
+    if ($order.Count -ne $manifest.fileCount -or
+        (Compare-Object (0..($manifest.fileCount - 1)) $order)) { throw 'Expected each repair row exactly once.' }
+
+    # Even a second spelling with the correct size must not claim the same row.
+    $alias = 'w64devkit/share/nsis/BIN/makensis.exe'
+    $size = ($manifest.files | Where-Object path -IEQ "toolchains/$alias").size
+    $extra = @{ path = "toolchains/$alias"; size = $size }
+    $duplicate = @{ files = @($manifest.files) + $extra }
+    Assert-Rejected {
+        & $archiveModule { Get-W64devkitArchiveOrder @args } $duplicate $entries
+    } 'Duplicate w64devkit manifest path'
+    $second = [regex]::Match("Path = $alias`nSize = $size", '(?s)^Path = ([^\n]+)(\n.*)$')
+    Assert-Rejected {
+        & $archiveModule { Get-W64devkitArchiveOrder @args } $manifest (@($entries) + $second)
+    } 'Unexpected w64devkit archive member'
+    $extra.size++
+    Assert-Rejected {
+        & $archiveModule { Get-W64devkitArchiveOrder @args } @{ files = @($extra) } @($second)
+    } 'Unexpected w64devkit archive member'
+    Write-Host '[OK] Mixed-case NSIS directories map once per repair row. Duplicate paths and incorrect sizes rejected.'
     $null = [IO.Directory]::CreateDirectory("$work/build")
     Copy-Item -LiteralPath "$work/staging" -Destination "$work/build" -Recurse
     foreach ($id in 'w64devkit-no-fonts','w64devkit-fonts') {
