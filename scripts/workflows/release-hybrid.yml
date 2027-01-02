@@ -24,6 +24,11 @@ on:
         description: Checksum asset ID
         required: true
         type: string
+      winlibs_rounds:
+        description: '0 builds the six release kits. 1 or 3 runs only the WinLibs comparison.'
+        type: choice
+        options: ['0', '1', '3']
+        default: '0'
 
 permissions:
   contents: read
@@ -115,7 +120,7 @@ jobs:
   package:
     name: NSIS / ${{ matrix.variant }}
     needs: fetch
-    if: needs.fetch.result == 'success' && needs.fetch.outputs.artifact_id != ''
+    if: inputs.winlibs_rounds == '0' && needs.fetch.result == 'success' && needs.fetch.outputs.artifact_id != ''
     permissions:
       contents: read
     runs-on: windows-2022
@@ -130,7 +135,7 @@ jobs:
           - {variant: w64devkit-fonts, toolchain: w64devkit}
           - {variant: winlibs-no-fonts, toolchain: winlibs}
           - {variant: winlibs-fonts, toolchain: winlibs}
-    env:
+    env: &package-env
       DEVCPP_BUILD_SHA: ${{ inputs.source_sha }}
       ARCHIVE_SHA256: ${{ inputs.archive_sha256 }}
       # Match the Windows source bytes in the local Delphi receipts.
@@ -138,7 +143,8 @@ jobs:
       GIT_CONFIG_KEY_0: core.autocrlf
       GIT_CONFIG_VALUE_0: 'true'
     steps:
-      - name: Restore the verified export from this run
+      - &receive
+        name: Restore the verified export from this run
         uses: &download actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           artifact-ids: ${{ needs.fetch.outputs.artifact_id || 'missing' }}
@@ -146,7 +152,8 @@ jobs:
           digest-mismatch: error
           path: ${{ runner.temp }}/delphi-input
 
-      - name: Check out Dev-Cpp master
+      - &source
+        name: Check out Dev-Cpp master
         uses: &checkout actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: matei-dragu/Dev-Cpp
@@ -161,7 +168,8 @@ jobs:
           if ($LASTEXITCODE -or $head -cne $env:DEVCPP_BUILD_SHA) { throw 'Dev-Cpp master differs from the approved commit.' }
 
       # Only original archives are cached. The build checks their pinned hashes.
-      - name: Restore NSIS, YAML parser and 7-Zip downloads
+      - &restore-tools
+        name: Restore NSIS, YAML parser and 7-Zip downloads
         id: tools
         uses: &restore actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         continue-on-error: true
@@ -187,7 +195,8 @@ jobs:
         shell: pwsh
         run: &install-dependencies ./scripts/Install-DistributionDependencies.ps1 -UseParserArchive
 
-      - name: Verify and import both Win32 applications
+      - &import-apps
+        name: Verify and import both Win32 applications
         shell: pwsh
         run: |
           ./scripts/Import-DelphiRelease.ps1 -InputDirectory "$env:RUNNER_TEMP/delphi-input" -ExpectedCommit $env:DEVCPP_BUILD_SHA -ExpectedSha256 $env:ARCHIVE_SHA256
@@ -208,7 +217,7 @@ jobs:
         uses: *upload
         with:
           name: nsis-${{ needs.fetch.outputs.artifact_id }}-${{ matrix.variant }}
-          path: |
+          path: &kit-paths |
             ${{ steps.package.outputs.installer }}
             ${{ steps.package.outputs.installer }}.sha256
           if-no-files-found: error
@@ -241,7 +250,8 @@ jobs:
     env:
       DEVCPP_BUILD_SHA: ${{ inputs.source_sha }}
     steps:
-      - name: Check out Dev-Cpp release scripts and metadata
+      - &report-source
+        name: Check out Dev-Cpp release scripts and metadata
         uses: *checkout
         with:
           repository: matei-dragu/Dev-Cpp
@@ -282,3 +292,153 @@ jobs:
             build/release-report/SHA256SUMS.txt
           if-no-files-found: error
           retention-days: 1
+
+  # Separate experiment. No release manifest, publication or cache writes.
+  prepare:
+    name: Prepare shared WinLibs release inputs
+    needs: fetch
+    if: >-
+      (inputs.winlibs_rounds == '1' || inputs.winlibs_rounds == '3') &&
+      needs.fetch.result == 'success' && needs.fetch.outputs.artifact_id != ''
+    permissions:
+      contents: read
+    runs-on: windows-2022
+    timeout-minutes: 15
+    env:
+      DEVCPP_BUILD_SHA: ${{ inputs.source_sha }}
+    outputs:
+      sha256: ${{ steps.prepare.outputs.sha256 }}
+      artifact_id: ${{ steps.share.outputs.artifact-id }}
+    steps:
+      - name: Check out only preparation scripts and installer sources
+        uses: *checkout
+        with:
+          repository: matei-dragu/Dev-Cpp
+          ref: refs/heads/master
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+            installer
+      - *confirm-source
+      - *restore-tools
+      - name: Install pinned dependencies
+        shell: pwsh
+        run: *install-dependencies
+      - name: Prepare both architectures from the pinned downloads
+        id: prepare
+        shell: pwsh
+        run: |
+          Import-Module ./scripts/WinLibsInputBenchmark.psm1
+          $pin = New-WinLibsPreparedBundle
+          if ($pin -isnot [string] -or $pin -notmatch '\A[0-9a-f]{64}\z') { throw 'Missing prepared input digest.' }
+          "sha256=$pin" >> $env:GITHUB_OUTPUT
+      - name: Share compiler inputs for this attempt
+        uses: *upload
+        id: share
+        with:
+          name: winlibs-inputs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: build/winlibs-inputs.zip
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  trials:
+    name: WinLibs / ${{ matrix.variant }} / ${{ matrix.mode }} / ${{ matrix.round }}
+    needs: [fetch, prepare]
+    permissions:
+      contents: read
+    runs-on: windows-2022
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        round: ${{ fromJSON(inputs.winlibs_rounds == '3' && '[1,2,3]' || '[1]') }}
+        variant: [winlibs-no-fonts, winlibs-fonts]
+        mode: [baseline, direct, parallel, prepared]
+        toolchain: [winlibs]
+    env: *package-env
+    steps:
+      - *receive
+      - *source
+      - *confirm-source
+      - *restore-tools
+      - name: Restore baseline compiler downloads
+        id: compiler
+        if: matrix.mode == 'baseline'
+        uses: *restore
+        continue-on-error: true
+        timeout-minutes: 2
+        with: *compiler
+      - name: Restore shared WinLibs inputs
+        if: matrix.mode == 'prepared'
+        uses: *download
+        with:
+          artifact-ids: ${{ needs.prepare.outputs.artifact_id || 'missing' }}
+          merge-multiple: true
+          digest-mismatch: error
+          path: build
+      - name: Install pinned dependencies after compiler cache hit
+        if: matrix.mode == 'baseline' && steps.compiler.outputs.cache-hit == 'true'
+        shell: pwsh
+        run: *install-dependencies
+      - name: Install pinned dependencies without compiler cache hit
+        if: matrix.mode != 'baseline' || steps.compiler.outputs.cache-hit != 'true'
+        shell: pwsh
+        run: *install-dependencies
+      - *import-apps
+      - name: Build and inspect the WinLibs release installer
+        id: package
+        shell: pwsh
+        env:
+          VARIANT: ${{ matrix.variant }}
+          MODE: ${{ matrix.mode }}
+          PREPARED_SHA256: ${{ needs.prepare.outputs.sha256 }}
+        run: |
+          $options = @{}
+          if ($env:MODE -cnotin 'baseline','direct','parallel','prepared') { throw 'Invalid trial mode.' }
+          if ($env:MODE -cin 'parallel','prepared') { $options.BenchmarkParallelInspection = $true }
+          if ($env:MODE -ceq 'prepared') {
+            if ($env:PREPARED_SHA256 -notmatch '\A[0-9a-f]{64}\z') { throw 'Missing independent input digest.' }
+            $options.BenchmarkInputsSha256 = $env:PREPARED_SHA256
+          }
+          ./scripts/Build-Installer.ps1 -Variant $env:VARIANT @options
+          if ($LASTEXITCODE) { throw 'Installer build failed.' }
+          . ./scripts/Import-BuildModules.ps1
+          $layout = Get-InstallerLayout (Get-ReleaseMetadata) -Variant $env:VARIANT
+          "installer=build/installers/$($layout.FileName)" >> $env:GITHUB_OUTPUT
+      - name: Save the trial installer and checksum
+        uses: *upload
+        with:
+          name: trial-${{ needs.fetch.outputs.artifact_id }}-${{ matrix.variant }}-${{ matrix.mode }}-${{ matrix.round }}
+          path: *kit-paths
+          if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
+
+  compare:
+    name: Compare WinLibs release jobs
+    needs: [prepare, trials]
+    permissions:
+      contents: read
+      actions: read
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    env:
+      DEVCPP_BUILD_SHA: ${{ inputs.source_sha }}
+    steps:
+      - *report-source
+      - *confirm-source
+      - name: Report complete jobs from this attempt
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ROUNDS: ${{ inputs.winlibs_rounds }}
+        run: |
+          Import-Module ./scripts/WinLibsInputBenchmark.psm1
+          $path = "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:GITHUB_RUN_ID/attempts/$env:GITHUB_RUN_ATTEMPT/jobs?per_page=100"
+          $response = gh api $path
+          if ($LASTEXITCODE) { throw 'Cannot read the benchmark jobs.' }
+          $summary = Format-WinLibsReleaseReport -Jobs ($response | ConvertFrom-Json).jobs -Rounds $env:ROUNDS
+          $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+          $summary | Write-Host

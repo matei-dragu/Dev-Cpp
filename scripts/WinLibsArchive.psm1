@@ -96,7 +96,27 @@ function New-WinLibsArchiveInputs([string]$Directory, $Manifest, $Packages, [str
     }
 }
 
-function Expand-WinLibsArchiveInputs([string]$Root, [string]$Directory, $Archive) {
+function Expand-WinLibsZip($Package, [string]$Root, [string]$Directory) {
+    $prefix = "$($Package.root)/"
+    $zip = [IO.Compression.ZipFile]::OpenRead((Join-Path $Directory "$($Package.host).zip"))
+    try {
+        $bytes = 0L
+        foreach ($entry in $zip.Entries) {
+            if (!$entry.FullName.StartsWith($prefix, [StringComparison]::Ordinal) -or
+                $entry.FullName -match '[:\\]|/(\.{0,2}/|[^/]*[. ](/|$))|/$') {
+                throw "Unexpected retained ZIP path '$($entry.FullName)'."
+            }
+            $relative = "$($Package.installDirectory)/" + $entry.FullName.Substring($prefix.Length)
+            $destination = [IO.Path]::Combine($Root, $relative)
+            $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
+            [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $destination, $false)
+            $bytes += $entry.CompressedLength
+        }
+        [pscustomobject]@{ Files = $zip.Entries.Count; Bytes = $bytes; Failure = $null }
+    } finally { $zip.Dispose() }
+}
+
+function Expand-WinLibsArchiveInputs([string]$Root, [string]$Directory, $Archive, [switch]$Parallel) {
     # Bind every ZIP and the copy instructions to the files validated before
     # compilation. Never extract arbitrary archive names or overwrite an output.
     foreach ($name in $Archive.Digests.Keys) {
@@ -104,22 +124,30 @@ function Expand-WinLibsArchiveInputs([string]$Root, [string]$Directory, $Archive
             throw "Changed WinLibs archive input '$name'."
         }
     }
-    $count = 0
-    $bytes = 0L
+    if (($Archive.Packages.host | Sort-Object) -join ',' -cne 'x64,x86') { throw 'Expected two distinct WinLibs hosts.' }
     foreach ($pkg in $Archive.Packages) {
-        $zip = [IO.Compression.ZipFile]::OpenRead((Join-Path $directory "$($pkg.host).zip"))
-        try {
-            foreach ($entry in $zip.Entries) {
-                $relative = "$($pkg.installDirectory)/" + $entry.FullName.Substring($pkg.root.Length + 1)
-                $destination = [IO.Path]::Combine($Root, $relative)
-                $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($destination))
-                [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $destination, $false)
-                $count++
-                $bytes += $entry.CompressedLength
-            }
-        } finally { $zip.Dispose() }
+        if ($pkg.installDirectory -cne "toolchains/winlibs/ucrt/$($pkg.host)") { throw 'Unexpected WinLibs extraction root.' }
     }
-    if ($count -ne $Archive.UniqueFiles -or $bytes -ne $Archive.CompressedBytes) {
+    # Copies can depend on files from either ZIP. Join both disjoint trees
+    # before applying the map, propagating errors or removing the scratch tree.
+    if ($Parallel) {
+        $modulePath = $PSCommandPath
+        $results = @($Archive.Packages | ForEach-Object -ThrottleLimit 2 -Parallel {
+            $ErrorActionPreference = 'Stop'
+            try {
+                $module = Import-Module $using:modulePath -PassThru -Scope Local
+                & $module { Expand-WinLibsZip @args } $_ $using:Root $using:Directory
+            } catch { [pscustomobject]@{ Failure = $_.Exception.Message } }
+        })
+    } else {
+        $results = @(foreach ($pkg in $Archive.Packages) { Expand-WinLibsZip $pkg $Root $Directory })
+    }
+    if ($results.Count -ne 2) { throw 'Incomplete WinLibs ZIP extraction.' }
+    foreach ($result in $results) {
+        if ($result.Failure) { throw "WinLibs extraction failed. $($result.Failure)" }
+    }
+    if ($results[0].Files + $results[1].Files -ne $Archive.UniqueFiles -or
+        $results[0].Bytes + $results[1].Bytes -ne $Archive.CompressedBytes) {
         throw 'Unexpected retained WinLibs ZIP inventory.'
     }
     $copies = [IO.File]::ReadAllLines((Join-Path $directory 'copies.tsv'))
@@ -133,7 +161,7 @@ function Expand-WinLibsArchiveInputs([string]$Root, [string]$Directory, $Archive
     # The caller performs the full staged tree comparison.
 }
 
-function Expand-WinLibsInstaller([string]$Root, $Archive) {
+function Expand-WinLibsInstaller([string]$Root, $Archive, [switch]$Parallel) {
     # 7-Zip exposes NSIS private files as archive entries. Authenticate the
     # extracted bytes, never execute the extracted DLLs or inspect the originals.
     $zips = @(Get-ChildItem -LiteralPath $Root -File -Recurse -Filter 'x86.zip')
@@ -144,7 +172,7 @@ function Expand-WinLibsInstaller([string]$Root, $Archive) {
         throw 'Unexpected WinLibs installer payload or scanner.'
     }
     $directory = $zips[0].DirectoryName
-    Expand-WinLibsArchiveInputs $Root $directory $Archive
+    Expand-WinLibsArchiveInputs $Root $directory $Archive -Parallel:$Parallel
     foreach ($name in $Archive.Extras.Keys) {
         $target = Join-Path $Root $Archive.Extras[$name]
         $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target))

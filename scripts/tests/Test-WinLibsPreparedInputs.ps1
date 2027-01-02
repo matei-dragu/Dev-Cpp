@@ -69,9 +69,37 @@ try {
             }
         }
         Assert-PackagedToolchains $Release $id $Reference "$consumer/build"
+        # Stand in for the extracted NSIS private directory. Exercise the
+        # release inspector, including copies with a source in the other ZIP.
+        foreach ($parallel in $false,$true) {
+            $root = "$consumer/inspected $parallel"
+            $null = [IO.Directory]::CreateDirectory($root)
+            Copy-Item -LiteralPath "$stage/WinLibs" -Destination $root -Recurse
+            [IO.File]::Copy("$stage/installer/ToolchainRepair.dat", "$root/WinLibs/ToolchainRepair.dat")
+            [IO.File]::Copy("$stage/installer/ToolchainScan.dll", "$root/ToolchainScan.dll")
+            Expand-WinLibsInstaller $root $restored.Archive -Parallel:$parallel
+            Assert-PackagedToolchains $Release $id $root "$consumer/build"
+        }
+        $broken = "$consumer/broken"
+        $null = [IO.Directory]::CreateDirectory($broken)
+        [IO.File]::Copy("$root/ToolchainScan.dll", "$broken/ToolchainScan.dll")
+        Copy-Item -LiteralPath "$root/WinLibs" -Destination $broken -Recurse
+        [IO.File]::AppendAllText("$broken/WinLibs/x64.zip", 'altered')
+        Assert-Rejected { Expand-WinLibsInstaller $broken $restored.Archive -Parallel } 'Changed WinLibs archive input'
+        if (Test-Path -LiteralPath "$broken/toolchains") { throw 'Worker started before both ZIPs were authenticated.' }
+        [IO.File]::Copy("$root/WinLibs/x64.zip", "$broken/WinLibs/x64.zip", $true)
+        $collision = "$broken/toolchains/winlibs/ucrt/x64/version_info.txt"
+        $null = [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($collision))
+        [IO.File]::WriteAllText($collision, 'keep')
+        Assert-Rejected { Expand-WinLibsArchiveInputs $broken "$broken/WinLibs" $restored.Archive -Parallel } 'extraction failed'
+        if ([IO.File]::ReadAllText($collision) -cne 'keep' -or
+            (Test-Path -LiteralPath "$broken/toolchains/winlibs/ucrt/x64/include/other.h")) {
+            throw 'Worker overwrote a file or copied duplicates after a failure.'
+        }
         Assert-Rejected { Restore-WinLibsPreparedInputs "$consumer/build" $stage $layout $hash $commit } 'fresh runner'
     }
 } finally { $env:DEVCPP_BUILD_SHA = $oldCommit }
+Write-Host '[OK] Serial and parallel release inspection matched both compiler trees. Corruption and worker failures stopped restoration.'
 
 $bad = "$Work/rejected"
 $null = [IO.Directory]::CreateDirectory("$bad/installer")
@@ -79,6 +107,31 @@ Assert-Rejected { Get-InstallerCompilerPlan $bad $layout $Manifest -BenchmarkInp
 Assert-Rejected { Get-InstallerCompilerPlan $bad $layout -WinLibsParallelRestore:$false -BenchmarkInputsSha256 $hash } 'parallel WinLibs'
 Assert-Rejected { Restore-WinLibsPreparedInputs $producer $bad $layout $hash ('b' * 40) } 'Unexpected or duplicate'
 Assert-Rejected { Restore-WinLibsPreparedInputs $producer $bad $layout ('0' * 64) $commit } 'SHA-256 mismatch'
+# Model a malformed producer record even when the transport digest matches.
+foreach ($fault in 'pins','counts','path') {
+    $scratch = "$Work/bad-$fault"
+    $null = [IO.Directory]::CreateDirectory("$scratch/stage/installer")
+    $copy = "$scratch/winlibs-inputs.zip"
+    [IO.File]::Copy($file,$copy)
+    $zip = [IO.Compression.ZipFile]::Open($copy,[IO.Compression.ZipArchiveMode]::Update)
+    try {
+        $entry = $zip.GetEntry('inspection.json')
+        $reader = [IO.StreamReader]::new($entry.Open())
+        try { $record = $reader.ReadToEnd() | ConvertFrom-Json -AsHashtable } finally { $reader.Dispose() }
+        $entry.Delete()
+        $reason = switch ($fault) {
+            pins { $record.Digests['x64.zip'] = 'missing'; 'inspection pin' }
+            counts { $record.UniqueFiles++; 'inspection inventory' }
+            path { $record.Extras['x86.specs'] = '../escape'; 'destination' }
+        }
+        $writer = [IO.StreamWriter]::new($zip.CreateEntry('inspection.json').Open())
+        try { $writer.Write(($record | ConvertTo-Json -Depth 4 -Compress)) } finally { $writer.Dispose() }
+    } finally { $zip.Dispose() }
+    $digest = (Get-FileHash -LiteralPath $copy).Hash
+    Assert-Rejected { Restore-WinLibsPreparedInputs $scratch "$scratch/stage" $layout $digest $commit } $reason
+    if (Test-Path -LiteralPath "$scratch/staging") { throw 'Invalid metadata created a staging inventory.' }
+}
+Write-Host '[OK] Invalid inspection pins, inventory counts and destinations rejected even with a matching outer digest.'
 $zip = [IO.Compression.ZipFile]::Open($file,[IO.Compression.ZipArchiveMode]::Update)
 try { $zip.GetEntry('installer/ToolchainRepair.dat').Delete() } finally { $zip.Dispose() }
 $incomplete = (Get-FileHash -LiteralPath $file).Hash
