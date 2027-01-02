@@ -259,7 +259,7 @@ Write-Host "[OK] $($split.Count) bundle jobs on Full PRs, pushes and opt-in manu
 $profiling = Read-DistributionYaml -Path "$PSScriptRoot/../.github/workflows/benchmark-winlibs.yml" -Offline
 $probe = $profiling.jobs.benchmark
 $options = 'compare_fonts','compare_uninstall','compare_buffers','compare_version_readers','repeat_version_reads',
-    'compare_version_resource','compare_lifecycle','compare_archive_reuse','compare_native_archive'
+    'compare_version_resource','compare_lifecycle','compare_archive_reuse','compare_native_archive','compare_parallel_restore'
 foreach ($option in $options) {
     $setting = $profiling.on.workflow_dispatch.inputs[$option]
     if ($setting.type -cne 'boolean' -or $setting.default -isnot [bool] -or $setting.default) {
@@ -302,15 +302,17 @@ if ($profiling.on.Count -ne 1 -or !$profiling.on.Contains('workflow_dispatch') -
     $release.Installers['winlibs-fonts'].StageId -cne 'winlibs-no-fonts' -or
     (Compare-Object @('1','3') $profiling.on.workflow_dispatch.inputs.rounds.options) -or
     $probe.env.VARIANT -cne '${{ matrix.variant }}' -or $probe.env.ROUNDS -cne '${{ inputs.rounds }}' -or
-    $probe.steps.Count -ne 9 -or
-    !$probe.steps[-5].run.Contains('./scripts/Stage-Toolchains.ps1 -Variant $env:VARIANT') -or
-    $probe.steps[-4].if -cne 'inputs.compare_archive_reuse' -or
-    $probe.steps[-4].run -cne './scripts/Benchmark-InstallerCompression.ps1 -CompareArchiveReuse -Iterations $env:ROUNDS' -or
-    $probe.steps[-3].if -cne 'inputs.compare_lifecycle' -or
-    ($probe.steps[-3].run.Trim() -replace '\r') -cne ($liveStep -replace '\r') -or
-    $probe.steps[-2].if -cne 'inputs.compare_native_archive' -or
-    ($probe.steps[-2].run.Trim() -replace '\r') -cne (($liveStep -replace '\r') + ' -CompareNativeArchive') -or
-    $probe.steps[-1].if -cne '${{ !inputs.compare_lifecycle && !inputs.compare_archive_reuse && !inputs.compare_native_archive }}' -or
+    $probe.steps.Count -ne 10 -or
+    !$probe.steps[-6].run.Contains('./scripts/Stage-Toolchains.ps1 -Variant $env:VARIANT') -or
+    $probe.steps[-5].if -cne 'inputs.compare_archive_reuse' -or
+    $probe.steps[-5].run -cne './scripts/Benchmark-InstallerCompression.ps1 -CompareArchiveReuse -Iterations $env:ROUNDS' -or
+    $probe.steps[-4].if -cne 'inputs.compare_lifecycle' -or
+    ($probe.steps[-4].run.Trim() -replace '\r') -cne ($liveStep -replace '\r') -or
+    $probe.steps[-3].if -cne 'inputs.compare_native_archive' -or
+    ($probe.steps[-3].run.Trim() -replace '\r') -cne (($liveStep -replace '\r') + ' -CompareNativeArchive') -or
+    $probe.steps[-2].if -cne 'inputs.compare_parallel_restore' -or
+    ($probe.steps[-2].run.Trim() -replace '\r') -cne (($liveStep -replace '\r') + ' -CompareParallelRestore') -or
+    $probe.steps[-1].if -cne '${{ !inputs.compare_lifecycle && !inputs.compare_archive_reuse && !inputs.compare_native_archive && !inputs.compare_parallel_restore }}' -or
     $probe.steps[-1].env.COMPARE_FONTS -cne '${{ inputs.compare_fonts }}' -or
     $probe.steps[-1].env.COMPARE_UNINSTALL -cne '${{ inputs.compare_uninstall }}' -or
     $probe.steps[-1].env.COMPARE_BUFFERS -cne '${{ inputs.compare_buffers }}' -or

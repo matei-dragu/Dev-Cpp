@@ -6,7 +6,8 @@ param(
     [Parameter(Mandatory)][string]$Stage,
     [Parameter(Mandatory)]$Probe,
     [Parameter(Mandatory)]$Release,
-    [Parameter(Mandatory)][string]$Reference
+    [Parameter(Mandatory)][string]$Reference,
+    [switch]$ParallelRestore
 )
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
@@ -37,7 +38,9 @@ function Invoke-FixtureTool([string]$Program, [string[]]$Arguments, [switch]$Sys
 $flags = '-m32','-std=c11','-Os','-Wall','-Wextra','-Werror','-static-libgcc'
 $dll = Join-Path $Work 'WinLibsArchive.dll'
 $driver = Join-Path $Work 'WinLibsArchiveHost.exe'
-$null = Invoke-FixtureTool "$bin/gcc.exe" ($flags + @('-shared','-Wl,--kill-at',
+$readerFlags = $flags
+if ($ParallelRestore) { $readerFlags += '-DDEVCPP_BENCHMARK_PARALLEL_RESTORE' }
+$null = Invoke-FixtureTool "$bin/gcc.exe" ($readerFlags + @('-shared','-Wl,--kill-at',
     "$repo/installer/WinLibsArchive.c","$bin/libarchive-13.dll",'-lbcrypt','-o',$dll))
 $null = Invoke-FixtureTool "$bin/gcc.exe" ($flags + @('-municode',"$PSScriptRoot/WinLibsArchiveHost.c",'-o',$driver))
 
@@ -160,6 +163,19 @@ Assert-InvalidInput 'x64.zip' -6 'Truncated second ZIP' {
     param($file)
     [IO.File]::WriteAllBytes($file, [byte[]](0..9))
 }
+if ($ParallelRestore) {
+    # Neither worker reaches a file. Remove the shared directory and prefer the x86 error.
+    $broken = $pins.Clone()
+    try {
+        foreach ($name in 'x86.zip','x64.zip') {
+            [IO.File]::WriteAllBytes("$source/$name", [byte[]](0..9))
+            $broken[$name] = (Get-FileHash -LiteralPath "$source/$name").Hash
+        }
+        Assert-Restore -5 'Both ZIPs truncated' $broken
+    } finally {
+        foreach ($name in 'x86.zip','x64.zip') { [IO.File]::Copy("$($Probe.Directory)/$name","$source/$name",$true) }
+    }
+}
 Write-Host '[OK] Invalid inventories, ZIP paths, duplicate entries, wrong sizes and changed bytes rejected without partial output.'
 
 $prefix = 'toolchains/winlibs/ucrt'
@@ -219,13 +235,14 @@ foreach ($variant in 'winlibs-no-fonts','winlibs-fonts') {
         if (!(Get-Item -LiteralPath "$output/installer/ToolchainScan.dll").Length) { throw 'Empty scanner.' }
     }
     $plan = & (Get-Module WindowsBuild) {
-        param($repo,$compilerBin,$toolStage,$stage,$layout,$manifest)
+        param($repo,$compilerBin,$toolStage,$stage,$layout,$manifest,$parallel)
         $copyRuntime = ${function:Copy-WinLibsRuntime}
         function Get-ScannerBin { $compilerBin }
         function Copy-WinLibsRuntime { & $copyRuntime $args[0] $toolStage $args[2] }
-        Get-InstallerCompilerPlan $stage $layout $manifest
-    } $fixture $bin $tools $output $layout $inventory
-    if ($plan.Mode -cne 'winlibs-zip' -or '/DDEVCPP_WINLIBS_ARCHIVE' -cnotin $plan.Arguments -or
+        Get-InstallerCompilerPlan $stage $layout $manifest -BenchmarkParallelRestore:$parallel
+    } $fixture $bin $tools $output $layout $inventory $ParallelRestore
+    $expectedMode = if ($ParallelRestore) { 'winlibs-zip-parallel' } else { 'winlibs-zip' }
+    if ($plan.Mode -cne $expectedMode -or '/DDEVCPP_WINLIBS_ARCHIVE' -cnotin $plan.Arguments -or
         '/DDEVCPP_LARGE_PAYLOAD' -cnotin $plan.Arguments -or
         ('/DDEVCPP_FONTS' -cin $plan.Arguments) -ne $layout.Kit.Fonts) { throw "Wrong flags for $variant." }
     # Recreate 7-Zip's private file tree from the exact generated file list.

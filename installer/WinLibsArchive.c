@@ -338,6 +338,49 @@ done:
     return archive_read_free(zip) == ARCHIVE_OK && ok;
 }
 
+#ifdef DEVCPP_BENCHMARK_PARALLEL_RESTORE
+typedef struct {
+    Restore reader;
+    int fd;
+    BOOL ok;
+} X64Work;
+
+static void CALLBACK extract_x64(PTP_CALLBACK_INSTANCE instance, void *context, PTP_WORK work)
+{
+    (void)instance;
+    (void)work;
+    X64Work *job = context;
+    job->ok = extract_zip(&job->reader, job->fd, "mingw64/", "ucrt/x64/");
+}
+
+/* The sorted names are immutable. Each reader can change only rows in its
+   own architecture subtree. Copies across subtrees wait for both readers. */
+static int extract_parallel(Restore *r, int x86, int x64)
+{
+    X64Work *job = calloc(1, sizeof *job);
+    if (!job) return WINLIBS_INIT_ERROR;
+    job->reader.root = r->root;
+    job->reader.files = r->files;
+    job->reader.count = r->count;
+    job->fd = x64;
+    int result = WINLIBS_INIT_ERROR;
+    if (!BCRYPT_SUCCESS(BCryptCreateHash(r->provider, &job->reader.hash, NULL, 0, NULL, 0,
+                                        BCRYPT_HASH_REUSABLE_FLAG))) goto done;
+    PTP_WORK work = CreateThreadpoolWork(extract_x64, job, NULL);
+    if (!work) goto done;
+    SubmitThreadpoolWork(work);
+    BOOL ok = extract_zip(r, x86, "mingw32/", "ucrt/x86/");
+    /* Even on failure, join before closing inputs, rolling back or unloading. */
+    WaitForThreadpoolWorkCallbacks(work, FALSE);
+    CloseThreadpoolWork(work);
+    result = !ok ? WINLIBS_X86_ERROR : !job->ok ? WINLIBS_X64_ERROR : WINLIBS_RESTORED;
+done:
+    if (job->reader.hash) BCryptDestroyHash(job->reader.hash);
+    free(job);
+    return result;
+}
+#endif
+
 static BOOL copies(Restore *r, char *map)
 {
     const char prefix[] = "toolchains/winlibs/";
@@ -395,7 +438,6 @@ static void cleanup(Restore *r)
             if (!RemoveDirectoryW(path)) break;
         }
     }
-    if (r->created) RemoveDirectoryW(r->root);
 }
 
 static int restore(const WCHAR *source, const WCHAR *root,
@@ -420,11 +462,34 @@ static int restore(const WCHAR *source, const WCHAR *root,
         (x64 = pinned(r, source, L"x64.zip", x64_sha, NULL)) < 0) goto done;
     result = WINLIBS_INVALID_ROOT;
     if (!prepare_root(r, existing)) goto done;
-    if (!extract_zip(r, x86, "mingw32/", "ucrt/x86/")) result = WINLIBS_X86_ERROR;
-    else if (!extract_zip(r, x64, "mingw64/", "ucrt/x64/")) result = WINLIBS_X64_ERROR;
-    else if (!copies(r, map) || (pending && !install_extras(r, source))) result = WINLIBS_COPY_ERROR;
-    else result = WINLIBS_RESTORED;
-    if (result != WINLIBS_RESTORED) cleanup(r);
+#ifdef DEVCPP_BENCHMARK_PARALLEL_RESTORE
+    /* Create the only shared parent before either reader starts. Keep
+       selective repairs on the normal path, even for a missing root. */
+    WCHAR shared[MAX_PATH];
+    BOOL made_shared = FALSE;
+    if (!existing) {
+        if (wcslen(root) + 5 < MAX_PATH) {
+            wcscpy(shared, root);
+            wcscat(shared, L"\\ucrt");
+            made_shared = CreateDirectoryW(shared, NULL);
+        }
+        if (made_shared) result = extract_parallel(r, x86, x64);
+    } else
+#endif
+    {
+        if (!extract_zip(r, x86, "mingw32/", "ucrt/x86/")) result = WINLIBS_X86_ERROR;
+        else if (!extract_zip(r, x64, "mingw64/", "ucrt/x64/")) result = WINLIBS_X64_ERROR;
+        else result = WINLIBS_RESTORED;
+    }
+    if (result == WINLIBS_RESTORED && (!copies(r, map) || (pending && !install_extras(r, source))))
+        result = WINLIBS_COPY_ERROR;
+    if (result != WINLIBS_RESTORED) {
+        cleanup(r);
+#ifdef DEVCPP_BENCHMARK_PARALLEL_RESTORE
+        if (made_shared) RemoveDirectoryW(shared);
+#endif
+        if (r->created) RemoveDirectoryW(r->root);
+    }
 done:
     if (x86 >= 0) _close(x86);
     if (x64 >= 0) _close(x64);

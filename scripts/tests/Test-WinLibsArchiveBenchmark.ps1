@@ -1,11 +1,13 @@
 #requires -Version 7.0
 # Synthetic timings, text-only compiler trees and tiny ZIPs. Never run NSIS.
 # -Native also builds and exercises the x86 reader with staged WinLibs tools.
+# Add -ParallelRestore to exercise the opt-in two-reader build.
 [CmdletBinding()]
-param([switch]$Native)
+param([switch]$Native, [switch]$ParallelRestore)
 
 Set-StrictMode -Version 3.0
 $ErrorActionPreference = 'Stop'
+if ($ParallelRestore -and !$Native) { throw 'Parallel restoration fixtures require -Native.' }
 $scripts = Split-Path -Parent $PSScriptRoot
 . "$scripts/Import-BuildModules.ps1"
 Import-Module "$scripts/WinLibsArchiveBenchmark.psm1" -Scope Local
@@ -141,6 +143,8 @@ try {
     foreach ($id in 'winlibs-no-fonts','winlibs-fonts') {
         $layout = Get-InstallerLayout $release $id
         Assert-Rejected { Get-InstallerCompilerPlan $stage $layout $manifest -FastPackaging -WinLibsArchive } 'without -FastPackaging'
+        Assert-Rejected { Get-InstallerCompilerPlan $stage $layout $manifest -WinLibsArchive:$false -BenchmarkParallelRestore } 'requires native WinLibs ZIPs'
+        Assert-Rejected { Get-InstallerCompilerPlan $stage $layout $manifest -FastPackaging -BenchmarkParallelRestore } 'requires native WinLibs ZIPs'
         & $windows { Write-ToolchainInclude @args -WinLibsArchive } $stage $layout.Kit $manifest $payload
         $nativeInclude = [IO.File]::ReadAllText("$stage/installer/ToolchainFiles.nsh")
         if (!$nativeInclude.Contains('!insertmacro RestoreWinLibsArchive') -or
@@ -154,6 +158,7 @@ try {
     foreach ($id in 'no-compiler-no-fonts','w64devkit-no-fonts') {
         $layout = Get-InstallerLayout $release $id
         Assert-Rejected { Get-InstallerCompilerPlan $stage $layout $manifest -WinLibsArchive } 'requires a WinLibs kit'
+        Assert-Rejected { Get-InstallerCompilerPlan $stage $layout $manifest -BenchmarkParallelRestore } 'requires native WinLibs ZIPs'
     }
     & $prepare
     Write-Host '[OK] Both WinLibs defaults preserve the grouped fallback repair, ownership and removal commands.'
@@ -190,7 +195,8 @@ try {
     Assert-PackagedToolchains $release 'winlibs-no-fonts' $extracted $work
     Assert-PackagedToolchains $release 'winlibs-fonts' $extracted $work
     if ($Native) {
-        & "$PSScriptRoot/Test-NativeWinLibsArchive.ps1" -Work $work -Stage $stage -Probe $probe -Release $release -Reference $extracted
+        & "$PSScriptRoot/Test-NativeWinLibsArchive.ps1" -Work $work -Stage $stage -Probe $probe -Release $release `
+            -Reference $extracted -ParallelRestore:$ParallelRestore
     }
     [IO.File]::WriteAllText("$extracted/toolchains/winlibs/ucrt/x64/include/other.h", 'changed')
     Assert-Rejected { Assert-PackagedToolchains $release 'winlibs-fonts' $extracted $work } 'differ from the verified'
